@@ -1,0 +1,77 @@
+# ADR-0005 — Persistence: Repository Traits; File MVP → PostgreSQL; Redis Ephemeral-Only
+
+- **Status:** Proposed
+- **Date:** 2026-12-08
+
+## Context
+
+Durable data: users, sessions, games (history + active state for recovery).
+Ephemeral: presence, matchmaking, future event relay. Verified: sqlx 0.9.1
+(2026-11-18), redis 1.8.4 stable / 2.0.0-rc (redis-rs, BSD-3-Clause),
+tokio-tungstenite 0.30.0. The project brief requires provider switching to
+never silently destroy or overwrite data.
+
+## Decision
+
+### 1. Repository traits in `game-server`
+
+```text
+UserRepository      — users, credentials, guest flag
+SessionRepository   — session tokens, ws-ticket issuance bookkeeping
+GameRepository      — event log append, snapshot load, GameRecord upsert,
+                      query (finished games, unfinished-for-recovery)
+MatchmakerRepository— queue ops (MVP: in-memory impl)
+```
+
+Async traits (`async-trait`); domain/session code depends only on traits.
+Adapters selected at startup by validated config + Cargo features
+(`storage-file` default, `storage-postgres`, later `matchmaker-redis`).
+
+### 2. MVP provider: files
+
+- Layout: `<data>/users/`, `<data>/sessions/`, `<data>/games/<id>/events.jsonl`
+  + `record.json` on terminal state; a `_meta/format` file records layout
+  version.
+- Durability rules: single writer (tokio mutex around all file IO), atomic
+  writes (temp + `fsync` + rename), append-only event logs (crash-safe by
+  truncating a torn tail line on load), format version header.
+- Why files first: zero infrastructure for development and single-node
+  deployment; the JSONL event log is *exactly* the authoritative structure
+  the protocol already appends to; recovery-by-replay is trivial.
+
+### 3. Production provider: PostgreSQL (sqlx)
+
+- sqlx 0.9 with **SQLx migrations** (`sqlx::migrate!`, migrations checked in
+  under `crates/game-server/migrations/`). No separate migration tool in MVP.
+- Schema v1: `users`, `sessions`, `games` (metadata + status + clocks),
+  `game_events` (append-only, `(game_id, seq)` unique), `game_records`.
+- Transactions for atomic operations (finish + record + stats).
+- `GameRepository::append_event` semantics identical across providers —
+  session logic never learns which adapter is active.
+
+### 4. Redis: ephemeral roles only (later phase)
+
+- Presence, matchmaking queue, cross-node event relay (multiplayer.md §8).
+- Redis *persistence* (RDB/AOF) is explicitly **not** a durability strategy
+  for game data; if Redis persistence mode is ever enabled it is a cache,
+  and the durable path remains PG/file. Documented caveat per the brief's
+  storage-provider rule.
+
+### 5. Provider switching safety (the no-data-loss rule)
+
+- Selection is config (`STORAGE_PROVIDER`) + feature flag; both adapters
+  implement the same traits.
+- Providers **refuse to initialize** over an unrecognized/incompatible
+  layout (fail-fast with a clear error; never `create_dir_all` + overwrite).
+- Switching is an **explicit operator migration**: documented
+  `export file → postgres` / `import postgres → file` commands, versioned
+  formats, dry-run + checksum report. No implicit migration, ever.
+
+## Consequences
+
+- MVP needs no running database for dev; `dx serve` + file provider works
+  out of the box.
+- sqlx compile-time-checked queries require a database at compile time or
+  `SQLX_OFFLINE` mode — migrations + `.sqlx/` offline data committed.
+- Risk: file provider write amplification under load. Accepted (MVP scale;
+  PG is the escape hatch).
