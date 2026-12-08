@@ -13,11 +13,17 @@ Do not create unnecessary crates."*
 
 ## Decision
 
-Add exactly three crates to the existing workspace:
+Add exactly three crates to the existing workspace. Membership is an
+**explicit list, not globs**:
 
 ```toml
 [workspace]
-members = ["packages/*", "crates/*"]
+# P0: the five existing packages. Each new crate is appended as a single
+# explicit entry together with its manifest (no crates/* glob — see below).
+members = [
+  "packages/api", "packages/desktop", "packages/mobile",
+  "packages/ui", "packages/web",
+]
 ```
 
 | Crate | Depends on | Depends on (server only) | Contents |
@@ -53,8 +59,13 @@ Wiring changes (minimal):
 
 ## Consequences
 
-- Workspace members become `packages/*` + `crates/*` (verified glob-friendly
-  with the current template layout).
+- Workspace membership stays an **explicit list** (P0: the five existing
+  packages; `crates/chess-core`, `chess-models`, `game-server` appended one
+  per phase, each with its manifest). Rationale: `crates/chess-core` has no
+  `Cargo.toml` today, so a `crates/*` glob would match a manifest-less
+  directory — Cargo's glob behaviour for such entries is an implementation
+  detail we choose not to rely on. Explicit entries are self-documenting
+  and every addition is a reviewable one-liner.
 - `Cargo.lock` gets committed (never existed — first `cargo` run creates it;
   Phase 0).
 - Risk: one more crate to keep consistent; accepted as the minimum clean

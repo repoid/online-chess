@@ -125,8 +125,11 @@ client → server:  hello | cmd | ping
 server → client:  welcome | event | ack | snapshot | pong | error
 ```
 
-`cmd` body: `{ cmd_id: uuid, game_id, kind, payload }` where `kind` ∈
-`move{from,to,promotion?} | resign | draw_offer | draw_accept | ...`.
+`cmd` body: `{ cmd_id: uuid, game_id, expected_pos?, kind, payload }` where
+`kind` ∈ `move{from,to,promotion?} | resign | draw_offer | draw_accept |
+draw_claim{rule} | ...`. `expected_pos` is the client's current **position
+version** (§5.2) and is present on position-dependent kinds (`move`); it is
+absent on kinds with no position precondition (resign, offers).
 
 ### 5.2 Identifier semantics (defined precisely)
 
@@ -134,9 +137,18 @@ server → client:  welcome | event | ack | snapshot | pong | error
 |---|---|---|---|
 | `ConnectionId` | server | per connection | routing, `replaced` events, logs |
 | `cmd_id` | **client** | per client session | **idempotency key**: ack correlation + duplicate suppression |
-| client `seq` | client | per game | `hello.last_seq` — highest server event `seq` the client has applied |
-| server event `seq` | server | **per game**, monotonic from 1 | total order of authoritative events; resync anchor |
-| `ack` | server | per command | `{ cmd_id, ok \| error, applied_seq? }` — echoed `cmd_id`, so the client correlates without counting |
+| client `seq` | client | per game | `hello.last_seq` — highest server **event** `seq` the client has applied |
+| server event `seq` | server | **per game**, monotonic from 1 | total order of **all** authoritative events; resync anchor; ack watermark |
+| `pos_version` | server | **per game**, monotonic from 0 | **position/game-status version**: increments *only* on state-changing events (`start`, `move`, `resign`, `draw_result`, `timeout`) — **not** on clock ticks, presence, or other non-mutating events. Staleness anchor for `move` commands and optimistic-move checks |
+| `ack` | server | per command | `{ cmd_id, ok \| error, applied_seq?, applied_pos? }` — echoed `cmd_id`, so the client correlates without counting |
+
+**Two versions, distinct roles.** Event `seq` orders *every* authoritative
+event and is the resync/watermark anchor (`hello.last_seq`, deltas,
+snapshots). `pos_version` orders only *position/game-status-changing*
+events. Consequences: a clock tick, presence change, or draw-offer event
+advancing `seq` must **never** make a client's pending `move` stale — move
+staleness is judged solely by `expected_pos` vs `pos_version`. `hello`,
+deltas, and acks still track `seq`; snapshots carry both.
 
 ### 5.3 hello / welcome / sync decision
 
@@ -147,7 +159,7 @@ server → client:  welcome | event | ack | snapshot | pong | error
   - `game_id` absent → no game yet (lobby mode); nothing to sync.
   - `last_seq` absent, or `last_seq == 0`, or the server no longer retains
     events from `last_seq + 1` (retention window/pruning) → **full
-    `snapshot`** (authoritative state + `as_of_seq`).
+    `snapshot`** (authoritative state + `as_of_seq` + `pos_version`).
   - Retained events `last_seq+1 ..= current_seq` exist → **delta**: those
     events only, in order.
   - `last_seq > current_seq` (client ahead — corrupt/bogus) → full snapshot.
@@ -165,17 +177,21 @@ recv cmd
  → seat check: user ∈ seats of game?
  → status check: game Active?  (per-kind rules, e.g. resign needs Active)
  → turn check (move kinds): color to move == user's seat?
- → stale check: cmd client_seq < server_seq → error(stale, {server_seq})
-      (client resyncs; the move is NOT auto-replayed)
+ → stale check (position-dependent kinds, i.e. `move`):
+      cmd.expected_pos != pos_version → error(stale, {pos_version})
+      (compared against the POSITION version, not event seq — clock/presence
+       events never make a move stale; the move is NOT auto-replayed)
  → legality check via chess-core (authoritative)
  → PERSIST event (fsync — §7) → append + assign seq
+      (state-changing kinds also bump pos_version)
  → in-memory state update (session)
  → broadcast event to sink; store ack; send ack to command's connection
 ```
 
 **Acknowledgements:** every `cmd` gets exactly one `ack` (or a protocol
-error). `applied_seq` lets the client fold the ack into its applied-seq
-watermark. Fire-and-forget commands are not used in v1.
+error). `applied_seq` + `applied_pos` let the client fold the ack into its
+event watermark **and** confirm/refresh its optimistic-move position
+version. Fire-and-forget commands are not used in v1.
 
 ### 5.5 Duplicates, stale commands, evicted idempotency entries
 
@@ -184,16 +200,24 @@ watermark. Fire-and-forget commands are not used in v1.
   **command not re-executed**.
 - **After cache eviction:** a replayed old `cmd_id` falls through to the
   normal pipeline and is rejected by the *semantic* checks — turn check
-  (opponent already moved) or stale `client_seq` — so it can never apply
+  (opponent already moved) or stale `expected_pos` — so it can never apply
   twice. At-most-once *application* is guaranteed by the pipeline checks;
   the cache only guarantees at-most-once *ack* semantics. Documented
   honestly: an evicted duplicate produces a *rejection ack*, not a replayed
   success ack.
 - **Duplicate events on the client:** client discards any event with
   `seq <= last_applied` (network replay, resync overlap).
-- **Stale command:** `client_seq` behind server ⇒ `error(stale)`; client
-  rolls back optimistic state and resyncs from `last_seq` (delta if
-  retained, else snapshot).
+- **Stale command:** `expected_pos` ≠ current `pos_version` ⇒
+  `error(stale, {pos_version})`; the client rolls back its optimistic move,
+  applies what it missed (delta by `seq`, else snapshot), and the player may
+  replay — no server-side auto-replay. An unrelated event that advanced
+  `seq` but not `pos_version` never triggers this.
+- **Optimistic-move interplay:** the client applies the move locally and
+  bumps its `pos_version`; `ack(ok)` with `applied_pos` confirms it; on
+  `error(stale)` — or a post-reconnect `pos_version` mismatch in the
+  snapshot/welcome — the optimistic move rolls back to server state
+  (overview §6). Reconnect sync is anchored on `seq` (hello/deltas);
+  `pos_version` only gates further moves.
 
 ### 5.6 Ping/pong
 
@@ -272,6 +296,12 @@ watermark.
   global) — games are independent; per-game serialization keeps unrelated
   games from queueing behind each other. The ordering that matters is
   per-`seq`, guaranteed by the session task itself.
+- File-write classes (file provider): **event-log appends** hold the
+  per-game writer lock; **record/snapshot/metadata replacement**
+  (`record.json`, snapshot cache, user/session files) uses atomic
+  temp+fsync+rename and needs **no** game-log lock — rename is atomic, so
+  an independent game and a metadata write never block each other
+  (ADR-0005 §2 states the same model).
 - PG provider: `append_event` runs in a transaction with the unique
   `(game_id, seq)` constraint; a duplicate-key violation on retry means the
   event was already persisted (idempotent append).
@@ -349,7 +379,7 @@ zero-change distribution.
 
 | Level | Tests |
 |---|---|
-| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; dead positions; SAN/PGN round-trips |
+| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw claims evaluated on the **intended move**; SAN/PGN round-trips |
 | Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); seq assignment; snapshot-vs-delta decision; clock expiry + recovery clamp; idempotency cache |
 | Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping |
 | E2E (two real WS clients, tokio-tungstenite dev-dep) | full game to checkmate; drop/reconnect mid-game with delta sync; drop + server restart with snapshot resync; duplicate cmd_id after ack loss |

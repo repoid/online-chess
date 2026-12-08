@@ -32,9 +32,21 @@ Adapters selected at startup by validated config + Cargo features
 - Layout: `<data>/users/`, `<data>/sessions/`, `<data>/games/<id>/events.jsonl`
   + `record.json` on terminal state; a `_meta/format` file records layout
   version.
-- Durability rules: single writer (tokio mutex around all file IO), atomic
-  writes (temp + `fsync` + rename), append-only event logs (crash-safe by
-  truncating a torn tail line on load), format version header.
+- Durability rules — **two write classes, per ADR-consistent model with
+  multiplayer.md §7.3**:
+  1. **`events.jsonl` appends** — guarded by a **per-game writer mutex**
+     (a registry keyed by game id): independent games persist concurrently;
+     per-`seq` ordering is guaranteed by the single `GameSession` task, not
+     by the lock. Torn-tail crash safety: truncate the incomplete final line
+     on load.
+  2. **Record/snapshot/metadata replacement** (`record.json`, snapshot
+     cache, user/session files, `_meta/format`) — **atomic replacement**:
+     temp file + `fsync` + rename. Rename is atomic, so these need no
+     game-log lock and never block an unrelated game's append.
+  Durability guarantee is unchanged from either model: fsync before
+  ack/broadcast (multiplayer.md §7.2). (An earlier revision said "single
+  global tokio mutex around all file IO"; that over-serialized independent
+  games and is superseded by this two-class model.)
 - Why files first: zero infrastructure for development and single-node
   deployment; the JSONL event log is *exactly* the authoritative structure
   the protocol already appends to; recovery-by-replay is trivial.

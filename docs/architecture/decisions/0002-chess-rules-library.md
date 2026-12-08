@@ -48,11 +48,20 @@ chessprogramming.org "Perft" page, CC BY-SA 3.0.)
 **cozy-chess risks (recorded honestly):** dormancy (~2.7 years without
 commits) means no upstream fixes if our perft suite finds a bug — we would
 patch/fork; its serialization surface is less verified than shakmaty's;
-smaller community. **shakmaty risks:** GPL-3.0-or-later propagates to any
-distributed artifact containing it — including the **WASM client bundle**
-(rules run client-side for optimistic validation), i.e., shipping shakmaty
-makes the whole distributed application GPL-covered. Precedent exists
-(Lichess is GPL), but only the project owner can accept that.
+smaller community. **shakmaty licensing risk (stated precisely):**
+GPL-3.0-or-later obligations attach when a **combined work is
+distributed**. A rules library statically linked into our client/server
+binaries is ordinarily treated as part of a combined work with them (the
+standard conservative reading — this is engineering documentation, not
+legal advice), so the practical trigger is *distribution*: the WASM client
+bundle, desktop bundles, and server images we ship. Note what that does
+**not** mean: GPL-3 has **no network clause** — running shakmaty purely
+server-side, behind our own API, is not AGPL-style network use and creates
+no disclosure obligation by itself (an AGPL §13 trigger would apply only to
+AGPL-licensed code). Because we *do* distribute client bundles and server
+images, the conservative combined-work reading is the one that bites.
+Precedent exists (Lichess is GPL), but only the project owner can accept
+it.
 
 ## Decision (proposed)
 

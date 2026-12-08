@@ -60,11 +60,21 @@ party runs their own Arasan. Server-only deployment still triggers the
 trivial MIT notice duty if we ship the binary. General point, recorded for
 future engines: **running an engine on our server does not by itself remove
 distribution obligations** when the binary is part of our product/
-deployment; and had the engine been GPL (e.g., Stockfish), server-side use
-would still carry GPL compliance for every distributed server image —
-server-only is an operational choice, not a license escape hatch.
-(Stockfish is not AGPL, so no network clause — but its GPL-3.0 obligations
-and stronger strength are exactly the trade-off the owner weighs here.)
+deployment. Had the engine been GPL (e.g., Stockfish), the trigger would
+still be **distribution** of our binaries/images — GPL-3 has no network
+clause, so engine use behind our own API is not itself a disclosure
+obligation (that would be an AGPL §13 trigger, and Stockfish is not AGPL) —
+but we distribute the server, so the obligation attaches anyway. Server-
+only is an operational choice, not a license escape hatch; Stockfish's
+strength-vs-GPL trade-off is exactly what the owner weighs here.
+
+**Bundled assets require independent verification:** Arasan ships a neural
+network (`network/`) and an opening book (`book/`) next to the binary. The
+LICENSE text claims MIT over those directories, but a permissive engine
+license does not automatically cover third-party assets bundled alongside
+it — **every asset (net files, book data, any endgame tablebases added
+later) is verified individually at P6** before vendoring, and the license
+texts are archived with the binary.
 
 ## Alternatives considered
 

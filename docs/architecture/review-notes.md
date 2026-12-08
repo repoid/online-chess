@@ -155,8 +155,8 @@ time (no `Cargo.lock` existed), so *nothing* is claimed as build-verified.
 
 | ADR | Decision | Approval weight |
 |---|---|---|
-| **0002** | Chess rules library: **cozy-chess 0.3.4 (MIT)** behind facade vs shakmaty (GPL-3.0-or-later) | **Explicit — license + library.** The GPL question cannot be assumed: shakmaty in `chess-core` propagates to the distributed WASM bundle. cozy-chess accepted *with* recorded dormancy risk and P1 reopen condition |
-| **0008** | AI opponent: **Arasan 26.1 (MIT)**, server-side UCI child process | **Explicit — license + engine.** Stockfish is stronger but GPL-3.0-or-later; server-only ≠ license-free. P6 binary-level verification |
+| **0002** | Chess rules library: **cozy-chess 0.3.4 (MIT)** behind facade vs shakmaty (GPL-3.0-or-later) | **Explicit — license + library.** The GPL question cannot be assumed: under the standard combined-work reading, distributing shakmaty-linked binaries (WASM bundle, desktop, server image) carries GPL obligations — distribution-triggered, **not** AGPL-style network disclosure (GPL-3 has no network clause). cozy-chess accepted *with* recorded dormancy risk and P1 reopen condition |
+| **0008** | AI opponent: **Arasan 26.1 (MIT)**, server-side UCI child process | **Explicit — license + engine.** Stockfish is stronger but GPL-3.0-or-later; server-only ≠ license-free (we distribute the server binary/image). Arasan's bundled nets/book/assets verified **individually** at P6. P6 binary-level verification |
 | 0001 | Single axum server; Dioxus mounted via `DioxusRouterExt` fallback | Standard proposal (P0 gate) |
 | 0003 | Crate layout: `chess-core`, `chess-models`, `game-server` | Standard proposal (P0 gate) |
 | 0004 | 2D DOM renderer first; Bevy 3D gated behind seam | Standard proposal |
@@ -197,6 +197,11 @@ cross-phase rules: **P0 requires 0001/0003/0007 + this table; P1 requires
   data (CC0). Nalimov egtb **not distributed in source repo**.
 - Release assets (v26.1, 2026-10-12): Linux tar.gz, Intel/ARM dmg,
   Windows 32/64-bit exe (~29 MB).
+- **Bundled assets:** neural nets (`network/`) and the opening book
+  (`book/`) require **independent license verification at P6** — the
+  LICENSE text claims MIT over those directories, but each asset is
+  verified individually before vendoring (a permissive engine license does
+  not automatically cover third-party assets bundled beside it).
 - Obligation if adopted: retain copyright + license text alongside the
   vendored binary (server images and any desktop bundle).
 
@@ -216,3 +221,60 @@ startpos 20 / 400 / 8,902 / 197,281 / 4,865,609; Kiwipete
 
 Later gates (P1 conformance, P4 E2E, P6 Arasan binary) are phase acceptance
 criteria, not pre-Phase-0 spikes.
+
+---
+
+## 7. Final correction round (round 3 — independent review)
+
+Six issues from the independent review, all resolved in-place (documentation
+only; no manifests or source touched):
+
+1. **Workspace membership (roadmap P0, ADR-0003):** P0 no longer proposes
+   `members = ["packages/*", "crates/*"]` — `crates/chess-core` has no
+   manifest, and the glob would match a manifest-less directory. **Chosen:
+   explicit member list** (the five existing packages at P0); each new crate
+   is appended as a one-line explicit entry together with its manifest.
+   Cargo's glob behaviour for manifest-less directories is deliberately not
+   relied upon.
+2. **Dependency graph (overview §3):** the dotted edge was inverted
+   (`GS -. server feature .-> API`); corrected to
+   `API -. server feature .-> GS` — `packages/api` depends on `game-server`
+   under its `server` feature, not the reverse. An explicit arrow convention
+   note now accompanies the graph (source → dependency).
+3. **WebSocket command sequencing (multiplayer.md §5, ADR-0006 D-3):** the
+   `cmd` schema now carries `expected_pos` (the field the pipeline's stale
+   check referenced as `client_seq` but never defined). Two distinct
+   versions are defined: per-game **event `seq`** (all events; resync
+   anchor/watermark) vs per-game **`pos_version`** (only position/game-
+   status-changing events — `start`, `move`, `resign`, `draw_result`,
+   `timeout`). A clock tick or presence event advancing `seq` can no longer
+   make a pending move stale. Acks carry `applied_seq` + `applied_pos`;
+   optimistic-move, stale, and reconnect interplay spelled out in §5.3–5.5.
+4. **Persistence concurrency (ADR-0005 §2 ↔ multiplayer.md §7.3):** the
+   "single global tokio mutex around all file IO" wording (which
+   contradicted the per-game writer mutex) is superseded by a **two-class
+   model**: per-game writer mutex for `events.jsonl` appends (independent
+   games persist concurrently; ordering via the session task) vs atomic
+   temp+fsync+rename replacement for record/snapshot/metadata files (no
+   lock needed). The fsync-before-ack durability guarantee is unchanged.
+5. **Draw rules (overview §4, roadmap P1, multiplayer §10):** threefold/
+   fifty-move **claims are evaluated on the intended move** (turn-checked,
+   replayed into a copy of `GameHistory`, not applied until granted);
+   dead positions (FIDE 5.2.2 automatic) are distinguished from broader
+   insufficient-material heuristics (K+N+N v K not auto-drawn — backlog);
+   explicit P1 acceptance tests added for both claim paths and the KNN case.
+6. **Licensing precision (ADR-0002, ADR-0008, review-notes §3/§5):**
+   categorical "GPL propagates to the whole application" wording replaced by
+   the distribution-triggered combined-work reading, with an explicit note
+   that GPL-3 has **no network clause** (server-side use is not AGPL-style
+   disclosure; AGPL §13 would apply only to AGPL code). Both ADR-0002 and
+   ADR-0008 remain **Proposed — pending explicit owner approval**. New
+   requirement recorded: Arasan's bundled networks, opening book, and other
+   assets are **verified individually at P6** before vendoring.
+
+**Files changed in round 3:** `overview.md`, `multiplayer.md`,
+`implementation-roadmap.md`, `decisions/0002-chess-rules-library.md`,
+`decisions/0003-crate-layout.md`, `decisions/0005-persistence.md`,
+`decisions/0006-protocol-and-auth.md`, `decisions/0008-ai-opponent-engine.md`,
+`review-notes.md`. (No change to `platform-support.md`, ADR-0001, ADR-0004,
+ADR-0007, `Cargo.toml`, `Cargo.lock`, or any source.)

@@ -27,8 +27,15 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 - **Objective:** the template workspace builds, lints, and tests on all
   targets; the two gating spikes run.
-- **Scope:** add `members = ["packages/*", "crates/*"]` (manifest edit only,
-  no new code); `cargo fetch/build/check/test/fmt/clippy --workspace
+- **Scope:** workspace membership — **explicit list, not globs:**
+  `members = ["packages/api", "packages/desktop", "packages/mobile",
+  "packages/ui", "packages/web"]`. *Documented choice:* `crates/chess-core`
+  currently has **no manifest**, and a `crates/*` glob would match a
+  manifest-less directory (Cargo's glob behaviour there is an implementation
+  detail we choose not to rely on) — so P0 lists the five existing packages
+  explicitly, and each new crate (P1 `chess-core`, then `chess-models`,
+  `game-server`) is appended as a one-line explicit entry **together with
+  its manifest**. Then: `cargo fetch/build/check/test/fmt/clippy --workspace
   --all-targets`; first `Cargo.lock` committed; CI workflow (fmt, clippy,
   test, per-target check); GitHub Actions matrix linux/macos/windows +
   wasm32 target add; record `dx` version. **Spikes:** S-S1 shared-state
@@ -57,8 +64,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 - **Scope:** facade types (`Position`, `Square`, `Piece`, `Color`, `Move`,
   `San`, `Uci`, FEN parse/print, `GameResult`, `GameStatus`, errors);
   **`GameHistory`** (Zobrist hashes per ply, halfmove/fullmove counters,
-  repetition index); draw-rule policy (claimable threefold/fifty vs
-  automatic fivefold/75-move/dead-position, **mate precedence over 75-move**);
+  repetition index); draw-rule policy (claimable threefold/fifty — claims
+  evaluated on the **intended move** — vs automatic fivefold/75-move/FIDE
+  5.2.2 dead positions, **mate precedence over 75-move**);
   SAN/PGN import/export; `no_std`-safe surface; no Dioxus/async/IO deps.
 - **Dependencies:** P0; ADR-0002 approval (library choice).
 - **Files/crates:** `crates/chess-core/` (manifest + src + tests).
@@ -73,8 +81,14 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     ep), promotion (all pieces, capture-promo), FEN round-trips, SAN
     disambiguation, PGN round-trips.
   - Repetition: threefold/fivefold via `GameHistory` (not library status
-    alone); 50/75-move; dead positions (K v K, K+B v K, K+N v K, K+B v K+B
-    same-color); **test: 75th move delivers mate ⇒ mate wins**.
+    alone); 50/75-move; FIDE 5.2.2 dead positions (K v K, K+B v K, K+N v K,
+    K+B v K+B same-colour) with **K+N+N v K NOT auto-drawn**;
+    **test: 75th move delivers mate ⇒ mate wins**.
+  - Draw claims evaluated on the **intended move**: threefold claim whose
+    repetition only completes *after* the intended move ⇒ granted; claim
+    with an illegal intended move ⇒ rejected; fifty-move claim at the
+    halfmove-clock-100 boundary, including a claim whose intended move
+    crosses it ⇒ granted.
   - Facade boundary test: no third-party type appears in any public signature
     (`cargo public-api` or manual review gate).
 - **Tests:** all of the above; perft run in CI (d5 startpos ≈ seconds).

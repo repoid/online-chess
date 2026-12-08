@@ -55,8 +55,13 @@ resolves it and pins every sequence semantic.
   reject the replay — at-most-once *application* always holds;
   replayed-success-ack holds only within cache lifetime. Documented
   honestly (multiplayer.md §5.5, §7.5).
-- Stale `cmd` (`client_seq < server_seq`) ⇒ `error(stale)`; client rolls
-  back optimistic state and resyncs — no server-side auto-replay.
+- **Two versions:** per-game **event `seq`** (every event — resync anchor,
+  ack watermark) vs per-game **`pos_version`** (only position/game-status-
+  changing events; clock/presence events do not advance it). Stale `cmd`
+  (`expected_pos != pos_version`, position-dependent kinds only) ⇒
+  `error(stale, {pos_version})`; client rolls back optimistic state and
+  resyncs by `seq` — no server-side auto-replay. An unrelated clock or
+  presence event never makes a pending move stale.
 - Snapshot-vs-delta decision and reconnection: multiplayer.md §5.3, §4.2–4.3.
 
 ### D-4. Identity model

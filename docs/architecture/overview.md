@@ -165,7 +165,7 @@ graph BT
     GS --> CM
     API --> CH
     API --> CM
-    GS -. server feature .-> API
+    API -. server feature .-> GS
     UI --> CH
     UI --> CM
     UI --> API
@@ -176,6 +176,11 @@ graph BT
     MOB --> UI
     MOB --> API
 ```
+
+> Convention: every arrow points **source → dependency** (`A --> B` reads
+> "A depends on B"). The dotted edge is feature-gated: `packages/api`
+> depends on `game-server` **only** under its `server` feature; client
+> builds never see `game-server`.
 
 ### Dependency direction rules
 
@@ -243,19 +248,29 @@ helpers); **history management and rule policy are application-owned**:
 
 | Rule | Kind | Behavior |
 |---|---|---|
-| Threefold repetition | **Claimable** | 3× same position (same side to move, same castling/ep rights) ⇒ claimable draw. MVP applies it automatically; player claims are a later refinement (detection is identical) |
-| Fifty-move rule | **Claimable** | 50 moves without pawn move/capture ⇒ claimable draw (same MVP auto-apply note) |
+| Threefold repetition | **Claimable** | 3× the same position (side to move + castling/ep rights equal) ⇒ claimable. **A claim is evaluated on the position after the claimer's *intended* move**: the move is turn-checked and replayed into a copy of `GameHistory` (not applied until the claim is granted). MVP additionally auto-applies the draw after every move (detection is identical); the claim command remains the protocol path |
+| Fifty-move rule | **Claimable** | Halfmove clock reaches 100 (50 moves without pawn move/capture) ⇒ claimable — evaluated on the position after the intended move, same auto-apply note |
 | Fivefold repetition | **Automatic** | 5× ⇒ immediate draw |
-| Seventy-five-move rule | **Automatic** | 75 moves without pawn move/capture ⇒ draw — **checked after checkmate**: if the move delivers mate, mate wins |
-| Insufficient mating material | **Automatic** | Dead position: K vs K, K+B vs K, K+N vs K, K+B vs K+B (same bishop color) — FIDE 5.2.2 table |
+| Seventy-five-move rule | **Automatic** | Halfmove clock 150 ⇒ draw — **checked after checkmate**: if the move delivers mate, mate wins |
+| Dead position | **Automatic** | FIDE 5.2.2: K v K, K v K+B, K v K+N, K+B v K+B (same bishop colour) — **no sequence of legal moves can deliver mate** |
+
+**Dead position vs insufficient-material heuristics.** The four FIDE 5.2.2
+entries are *dead positions* — mate is impossible for **any** legal
+continuation — and end the game automatically. Broader "insufficient
+material" heuristics (e.g. K+N+N v K, where mate is *possible* with
+cooperation, or bare-bishop pairs of opposite colour) are **not** automatic
+draws; games continue and may be resolved by claim/adjudication later.
+MVP implements exactly the FIDE table; heuristic extensions are backlog.
 
 **Precedence rule (must be an explicit test):** after each move evaluate in
-order: (1) checkmate/stalemate — game over; (2) automatic draws
-(fivefold, 75-move, dead position); (3) set claimable flags (threefold,
-fifty-move). Mate takes precedence over the 75-move rule when both conditions
-arise from the same move (e.g., the 75th move delivers mate). cozy-chess's
-`Game Status` enum records a v0.3.3 fix for exactly this precedence
-(V — CHANGELOG), but we verify through the facade, not trust the enum.
+order: (1) checkmate/stalemate — game over; (2) automatic draws (fivefold,
+75-move, dead position); (3) set claimable flags (threefold, fifty-move).
+Mate takes precedence over the 75-move rule when both conditions arise from
+the same move (e.g., the 75th move delivers mate). Player claims follow the
+same evaluation path — intended move → replay into a copy of `GameHistory`
+→ resulting counts (multiplayer.md §5.4). cozy-chess's `Game Status` enum
+records a v0.3.3 fix for exactly this precedence (V — CHANGELOG), but we
+verify through the facade, not trust the enum.
 
 ### Authoritative state machine (server)
 
