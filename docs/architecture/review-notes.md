@@ -278,3 +278,51 @@ only; no manifests or source touched):
 `decisions/0006-protocol-and-auth.md`, `decisions/0008-ai-opponent-engine.md`,
 `review-notes.md`. (No change to `platform-support.md`, ADR-0001, ADR-0004,
 ADR-0007, `Cargo.toml`, `Cargo.lock`, or any source.)
+
+---
+
+## 8. Chess-rules & persistence consistency round (round 4)
+
+Three remaining issues from the independent review, resolved in-place
+(documentation only; no manifests or source touched):
+
+1. **Claimable draws corrected — claim-only.** Overview §4 had classified
+   threefold/fifty-move as claimable while *also* auto-applying them after
+   every move; standard FIDE ends the game for neither without a claim.
+   Corrections: automatic application removed (fivefold, 75-move, and
+   dead-position termination remain automatic); claims supported in two
+   modes — **current position** and **intended legal move** producing the
+   repetition/halfmove threshold. Protocol: `draw_claim` kind extended to
+   `draw_claim{rule: threefold|fifty_move, move?: {from,to,promotion?}}`
+   (the old `draw_claim{rule}` shape could not communicate the intended
+   move). New **multiplayer.md §5.7** specifies turn ownership (player to
+   move, FIDE 9.3.b), validation via copy-of-history simulation with zero
+   mutation until grant, grant events (`move` + terminal `draw_claimed`),
+   rejection acks (no event, no log, no broadcast — recorded MVP
+   simplification), and interaction with `expected_pos`/precedence. Round-3
+   item 5's auto-apply wording is **superseded** by this item. Nine P1
+   acceptance tests added (current-position ×2, intended-move ×2, illegal
+   intended move, wrong player, failed-claim invariance, automatic
+   fivefold/75-move, mate-over-75-move precedence).
+2. **Rename durability (ADR-0005 §2, multiplayer.md §7.3).** The POSIX
+   procedure is now spelled out: temp write → `fsync`(file) → `rename` →
+   **`fsync`(parent directory)** when the rename itself must survive power
+   loss. Three guarantees explicitly distinguished: atomic *visibility* of
+   a rename (POSIX and Windows alike), *content* durability (`fsync` /
+   `FlushFileBuffers`), and *directory-entry* durability (POSIX step 4; on
+   Windows delegated to NTFS journaling — no separate directory fsync, not
+   claimed to equal the POSIX procedure). Overview §8 persistence summary
+   cross-references ADR-0005 §2.
+3. **Dead-position wording (overview §4).** The four FIDE 5.2.2 material
+   configurations are now stated as the **recognized dead-position cases
+   covered by the MVP**, not an exhaustive material-only implementation of
+   Article 5.2.2 (the article's general principle is undecidable in general
+   and not claimed). True dead position (no legal sequence can mate) vs
+   material heuristics that prove nothing (K+N+N v K) remains explicitly
+   distinguished.
+
+**Files changed in round 4:** `overview.md`, `multiplayer.md`,
+`implementation-roadmap.md`, `decisions/0005-persistence.md`,
+`review-notes.md`. (ADR-0006, ADR-0002, and `platform-support.md` already
+consistent — the two-version D-3 note and the licensing wording were
+round-3 work and needed no change.)

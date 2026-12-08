@@ -127,9 +127,12 @@ server → client:  welcome | event | ack | snapshot | pong | error
 
 `cmd` body: `{ cmd_id: uuid, game_id, expected_pos?, kind, payload }` where
 `kind` ∈ `move{from,to,promotion?} | resign | draw_offer | draw_accept |
-draw_claim{rule} | ...`. `expected_pos` is the client's current **position
-version** (§5.2) and is present on position-dependent kinds (`move`); it is
-absent on kinds with no position precondition (resign, offers).
+draw_claim{rule: threefold|fifty_move, move?: {from,to,promotion?}} | ...`.
+`expected_pos` is the client's current **position version** (§5.2) and is
+present on position-dependent kinds (`move`, `draw_claim`); it is absent on
+kinds with no position precondition (resign, offers). The `draw_claim`
+`move` field carries the **intended move** for an intended-move claim; its
+absence means a current-position claim (§5.7).
 
 ### 5.2 Identifier semantics (defined precisely)
 
@@ -139,7 +142,7 @@ absent on kinds with no position precondition (resign, offers).
 | `cmd_id` | **client** | per client session | **idempotency key**: ack correlation + duplicate suppression |
 | client `seq` | client | per game | `hello.last_seq` — highest server **event** `seq` the client has applied |
 | server event `seq` | server | **per game**, monotonic from 1 | total order of **all** authoritative events; resync anchor; ack watermark |
-| `pos_version` | server | **per game**, monotonic from 0 | **position/game-status version**: increments *only* on state-changing events (`start`, `move`, `resign`, `draw_result`, `timeout`) — **not** on clock ticks, presence, or other non-mutating events. Staleness anchor for `move` commands and optimistic-move checks |
+| `pos_version` | server | **per game**, monotonic from 0 | **position/game-status version**: increments *only* on state-changing events (`start`, `move`, `resign`, `draw_result`, `draw_claimed`, `timeout`) — **not** on clock ticks, presence, or other non-mutating events. Staleness anchor for `move` commands and optimistic-move checks |
 | `ack` | server | per command | `{ cmd_id, ok \| error, applied_seq?, applied_pos? }` — echoed `cmd_id`, so the client correlates without counting |
 
 **Two versions, distinct roles.** Event `seq` orders *every* authoritative
@@ -182,6 +185,8 @@ recv cmd
       (compared against the POSITION version, not event seq — clock/presence
        events never make a move stale; the move is NOT auto-replayed)
  → legality check via chess-core (authoritative)
+ → draw_claim kinds: claim validation (§5.7) — simulated on a copy of
+      position/history; authoritative state untouched unless granted
  → PERSIST event (fsync — §7) → append + assign seq
       (state-changing kinds also bump pos_version)
  → in-memory state update (session)
@@ -224,6 +229,63 @@ version. Fire-and-forget commands are not used in v1.
 Client `ping` every ~25 s; server `pong`. Server also pings; pong timeout
 (2× interval) closes the connection (dead-socket detection). Idle timeout
 configurable.
+
+### 5.7 Draw claims — threefold repetition & fifty-move rule
+
+Both rules are **claimable, not auto-applied** (standard FIDE: neither ends
+the game on its own; overview §4). The server sets claimable flags after
+each move (overview §4 precedence step 3), but flags never terminate the
+game — only a **granted claim** does.
+
+**Command:** `draw_claim { rule: threefold | fifty_move, move? }`
+- `move` absent ⇒ claim against the **current position**.
+- `move` present ⇒ claim against the position **after the intended move**;
+  the intended move is played as part of granting.
+
+**Turn ownership:** only the player **to move** may claim, in both modes
+(FIDE 9.3.b). Claim by the other player ⇒ `error(not_to_move)`.
+
+**Server-side validation (chess-core; zero mutation of authoritative state
+until grant):**
+
+```text
+ 1. standard checks (§5.4): auth, idempotency, seat, Active
+ 2. turn ownership: claimer's color == side to move?
+ 3. target position:
+      no intended move  → the current position
+      intended move     → check legality (turn + facade legality check);
+                          replay into a COPY of Position + GameHistory;
+                          target = the copy's resulting position
+ 4. evaluate on the target position:
+      threefold  → count occurrences (placement + side to move + castling
+                   + ep rights; the target itself counts as one occurrence)
+                   ≥ 3 ?  grant : error(no_repetition)
+      fifty_move → halfmove clock ≥ 100 ?  grant : error(halfmove_below_threshold)
+```
+
+Illegal intended move ⇒ `error(illegal_intended_move)` (detected in step 3).
+The intended move is never applied, and `GameHistory` never touched, unless
+step 4 grants.
+
+**On grant** (the only mutating path): append the `move` event first (if an
+intended move was given — this *is* the move played), then the terminal
+event `draw_claimed { rule, claimer, intended_move? }`;
+`GameStatus → Finished(Draw)`; `pos_version` bumps; normal persist →
+memory → broadcast → ack(`ok`, `applied_seq`, `applied_pos`).
+
+**On rejection:** `error` ack with a reason
+(`no_repetition | halfmove_below_threshold | illegal_intended_move |
+not_to_move`) — **no event appended, no log entry, no broadcast**; the
+claimant may retry or simply play. Failed claims are invisible to spectators
+and the event log; recorded as an accepted MVP simplification. A rejected
+claim leaves position, `GameHistory`, clocks, and the event log byte-identical
+(P1 acceptance test).
+
+**Interactions:** claims carry `expected_pos` and pass the §5.4 staleness
+check (a granted claim's move event bumps `pos_version`); a claim arriving
+after a terminal condition already arose fails the Active status check (e.g.
+mate was delivered first — mate wins); a granted intended-move claim ends
+the game before any further precedence evaluation.
 ---
 
 ## 6. Clocks (server-authoritative)
@@ -299,9 +361,11 @@ watermark.
 - File-write classes (file provider): **event-log appends** hold the
   per-game writer lock; **record/snapshot/metadata replacement**
   (`record.json`, snapshot cache, user/session files) uses atomic
-  temp+fsync+rename and needs **no** game-log lock — rename is atomic, so
-  an independent game and a metadata write never block each other
-  (ADR-0005 §2 states the same model).
+  temp → `fsync`(file) → `rename` → **`fsync`(parent dir)** (POSIX; the
+  Windows equivalent and its caveats are documented in ADR-0005 §2 —
+  rename visibility is atomic on both platforms, explicit directory-entry
+  durability is POSIX-only) and needs **no** game-log lock — rename is
+  atomic, so an independent game and a metadata write never block each other.
 - PG provider: `append_event` runs in a transaction with the unique
   `(game_id, seq)` constraint; a duplicate-key violation on retry means the
   event was already persisted (idempotent append).
@@ -379,7 +443,7 @@ zero-change distribution.
 
 | Level | Tests |
 |---|---|
-| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw claims evaluated on the **intended move**; SAN/PGN round-trips |
+| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw claims (§5.7): current-position and intended-move modes, wrong-player and illegal-intended-move rejections, failed-claim invariance; SAN/PGN round-trips |
 | Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); seq assignment; snapshot-vs-delta decision; clock expiry + recovery clamp; idempotency cache |
 | Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping |
 | E2E (two real WS clients, tokio-tungstenite dev-dep) | full game to checkmate; drop/reconnect mid-game with delta sync; drop + server restart with snapshot resync; duplicate cmd_id after ack loss |

@@ -64,9 +64,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 - **Scope:** facade types (`Position`, `Square`, `Piece`, `Color`, `Move`,
   `San`, `Uci`, FEN parse/print, `GameResult`, `GameStatus`, errors);
   **`GameHistory`** (Zobrist hashes per ply, halfmove/fullmove counters,
-  repetition index); draw-rule policy (claimable threefold/fifty — claims
-  evaluated on the **intended move** — vs automatic fivefold/75-move/FIDE
-  5.2.2 dead positions, **mate precedence over 75-move**);
+  repetition index); draw-rule policy (threefold/fifty-move are
+  **claimable only** — current-position or intended-move claims; automatic
+  fivefold/75-move/recognized FIDE 5.2.2 dead positions, **mate precedence
+  over 75-move**);
   SAN/PGN import/export; `no_std`-safe surface; no Dioxus/async/IO deps.
 - **Dependencies:** P0; ADR-0002 approval (library choice).
 - **Files/crates:** `crates/chess-core/` (manifest + src + tests).
@@ -84,11 +85,24 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     alone); 50/75-move; FIDE 5.2.2 dead positions (K v K, K+B v K, K+N v K,
     K+B v K+B same-colour) with **K+N+N v K NOT auto-drawn**;
     **test: 75th move delivers mate ⇒ mate wins**.
-  - Draw claims evaluated on the **intended move**: threefold claim whose
-    repetition only completes *after* the intended move ⇒ granted; claim
-    with an illegal intended move ⇒ rejected; fifty-move claim at the
-    halfmove-clock-100 boundary, including a claim whose intended move
-    crosses it ⇒ granted.
+  - **Draw claims** (engine-level detection per multiplayer.md §5.7 —
+    current-position and intended-move modes; simulated on a copy of
+    `GameHistory`; authoritative state untouched unless granted):
+    - threefold claim in the **current position** ⇒ granted;
+    - threefold claim based on an **intended move** (repetition completes
+      only after the move) ⇒ move + `draw_claimed` events, game drawn;
+    - fifty-move claim in the **current position** (halfmove clock 100) ⇒
+      granted;
+    - fifty-move claim based on an **intended move** crossing the threshold
+      ⇒ granted;
+    - **illegal intended move** ⇒ `error(illegal_intended_move)`;
+    - **claim by the wrong player** (not to move) ⇒ `error(not_to_move)`;
+    - **failed claim leaves state unchanged** — position, `GameHistory`,
+      clocks, and event log byte-identical after the rejection;
+    - automatic **fivefold** and **75-move** draws end the game without any
+      claim;
+    - **checkmate takes precedence over the 75-move rule** (75th move
+      delivers mate ⇒ mate wins).
   - Facade boundary test: no third-party type appears in any public signature
     (`cargo public-api` or manual review gate).
 - **Tests:** all of the above; perft run in CI (d5 startpos ≈ seconds).

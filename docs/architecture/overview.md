@@ -248,29 +248,35 @@ helpers); **history management and rule policy are application-owned**:
 
 | Rule | Kind | Behavior |
 |---|---|---|
-| Threefold repetition | **Claimable** | 3× the same position (side to move + castling/ep rights equal) ⇒ claimable. **A claim is evaluated on the position after the claimer's *intended* move**: the move is turn-checked and replayed into a copy of `GameHistory` (not applied until the claim is granted). MVP additionally auto-applies the draw after every move (detection is identical); the claim command remains the protocol path |
-| Fifty-move rule | **Claimable** | Halfmove clock reaches 100 (50 moves without pawn move/capture) ⇒ claimable — evaluated on the position after the intended move, same auto-apply note |
-| Fivefold repetition | **Automatic** | 5× ⇒ immediate draw |
+| Threefold repetition | **Claimable** | Ends the game **only on a granted claim** (standard FIDE — it is not automatic). Two claim modes: (a) **current position** — the same position (placement + side to move + castling/ep rights) has already occurred 3×; (b) **intended move** — the claimer's intended legal move would produce the 3rd occurrence; that move is then played as part of granting. Evaluation replays the intended move into a *copy* of `GameHistory`; **nothing mutates until the claim is granted** (multiplayer.md §5.7) |
+| Fifty-move rule | **Claimable** | Halfmove clock ≥ 100 (50 moves without pawn move/capture) ⇒ claimable — same current-position and intended-move claim modes as threefold, same no-mutation-until-granted rule |
+| Fivefold repetition | **Automatic** | 5× ⇒ immediate draw (no claim needed) |
 | Seventy-five-move rule | **Automatic** | Halfmove clock 150 ⇒ draw — **checked after checkmate**: if the move delivers mate, mate wins |
-| Dead position | **Automatic** | FIDE 5.2.2: K v K, K v K+B, K v K+N, K+B v K+B (same bishop colour) — **no sequence of legal moves can deliver mate** |
+| Dead position | **Automatic** | **Recognized dead-position cases covered by the MVP** (FIDE 5.2.2): K v K, K v K+B, K v K+N, K+B v K+B (same bishop colour) — no sequence of legal moves can deliver mate |
 
-**Dead position vs insufficient-material heuristics.** The four FIDE 5.2.2
-entries are *dead positions* — mate is impossible for **any** legal
-continuation — and end the game automatically. Broader "insufficient
-material" heuristics (e.g. K+N+N v K, where mate is *possible* with
-cooperation, or bare-bishop pairs of opposite colour) are **not** automatic
-draws; games continue and may be resolved by claim/adjudication later.
-MVP implements exactly the FIDE table; heuristic extensions are backlog.
+**Dead position vs insufficient-material heuristics.** The four listed
+configurations are the **recognized dead-position cases the MVP covers** —
+not an exhaustive material-only implementation of FIDE Article 5.2.2. The
+article also states the *general principle* (a position is dead if mate is
+impossible by any possible sequence of legal moves), which is undecidable in
+general and is not claimed here. A **true dead position** (mate impossible
+for any legal continuation — the four listed cases) ends the game
+automatically; **material heuristics** do not prove death — e.g. K+N+N v K,
+where mate is *possible* with cooperation, is not an automatic draw and the
+game continues (resolution by later claim/adjudication is backlog). MVP:
+exactly the four recognized cases terminate automatically.
 
 **Precedence rule (must be an explicit test):** after each move evaluate in
 order: (1) checkmate/stalemate — game over; (2) automatic draws (fivefold,
-75-move, dead position); (3) set claimable flags (threefold, fifty-move).
+75-move, dead position); (3) set claimable flags (threefold, fifty-move —
+flags mark claims *available*; they never end the game by themselves).
 Mate takes precedence over the 75-move rule when both conditions arise from
-the same move (e.g., the 75th move delivers mate). Player claims follow the
-same evaluation path — intended move → replay into a copy of `GameHistory`
-→ resulting counts (multiplayer.md §5.4). cozy-chess's `Game Status` enum
-records a v0.3.3 fix for exactly this precedence (V — CHANGELOG), but we
-verify through the facade, not trust the enum.
+the same move (e.g., the 75th move delivers mate). Player claims of
+threefold/fifty-move are evaluated **on demand** (multiplayer.md §5.7):
+current position, or the position after the claimer's intended legal move —
+simulated on a copy of `GameHistory`, applied only on grant. cozy-chess's
+`Game Status` enum records a v0.3.3 fix for exactly this precedence
+(V — CHANGELOG), but we verify through the facade, not trust the enum.
 
 ### Authoritative state machine (server)
 
@@ -421,7 +427,8 @@ Rules of the boundary:
 Repository traits (`UserRepository`, `SessionRepository`, `GameRepository`,
 `MatchmakerRepository`) in `game-server`; adapters chosen by validated
 config. File provider: single writer per game (tokio mutex), atomic
-temp+fsync+rename writes, format-version header, torn-tail truncation on
+temp+fsync+rename writes (POSIX procedure incl. parent-directory fsync —
+ADR-0005 §2), format-version header, torn-tail truncation on
 recovery. **Redis is ephemeral-only** — never a durability strategy for game
 data. Provider switching is an explicit, checksummed operator migration;
 providers refuse foreign layouts (no silent overwrite).
