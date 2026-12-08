@@ -67,7 +67,7 @@ Notable facts:
   call into `game-server`. It does *not* own the listener, router, or WS route.
 - **`packages/web`** owns the **server composition root** under its `server`
   feature: config loading, the custom `axum::Router`, the Dioxus mount, the
-  WS route, shared `AppState` construction (§4), and `main()`. It depends on
+  WS route, shared `AppState` construction (§5), and `main()`. It depends on
   `game-server` + axum + tokio.
 - `packages/desktop`/`mobile` are client-only composition roots (their
   `server` features exist as template scaffolding for dev SSR).
@@ -130,7 +130,7 @@ graph TB
 
 One process hosts:
 
-1. **Dioxus fullstack** — SSR, hydration, server functions (§4 documents the
+1. **Dioxus fullstack** — SSR, hydration, server functions (§5 documents the
    exact injection mechanism).
 2. **A custom axum router** with the Dioxus application mounted as a *fallback*
    via `DioxusRouterExt::serve_dioxus_application()` **(V — dioxus-server
@@ -216,3 +216,252 @@ option analysis: ADR-0002.
   `game-server` must not depend on `api` (inversion; `api` server functions
   call `game-server` ⇒ cycle).
 - `chess-models` was already recommended in the project README — not new.
+
+---
+
+## 4. Domain model
+
+Core concepts (wire shapes live in `chess-models`):
+
+| Concept | Description |
+|---|---|
+| `GameId`, `UserId`, `ConnectionId` | Newtype identifiers (UUIDv7 games; monotonic per-game `seq`) |
+| `Position` | Facade type: board + side-to-move + castling rights + ep square + halfmove/fullmove counters |
+| `GameHistory` | **Position history** managed with the game: Zobrist hash per ply (repetition detection), halfmove clock, move list. *A current board position alone is NOT sufficient* — repetition rules require prior-position hashes |
+| `Move` | Facade move; wire form UCI (+promotion); SAN derived |
+| `GameEvent` | Append-only authoritative event; per-game `seq: u64` |
+| `GameStatus` | Waiting / Active / Finished (+result) / Aborted |
+| `TimeControl`, `Clock` | Server-authoritative clocks (multiplayer.md §6) |
+| `PlayerSeat` | White / Black / Spectator, bound to authenticated `UserId` |
+| `GameRecord` | Persisted finished game: players, moves, result, clocks, metadata |
+| `Session` | Authenticated user session |
+
+### Draw rules — claimable vs automatic
+
+The rules library provides *components* (hashing, move generation, status
+helpers); **history management and rule policy are application-owned**:
+
+| Rule | Kind | Behavior |
+|---|---|---|
+| Threefold repetition | **Claimable** | 3× same position (same side to move, same castling/ep rights) ⇒ claimable draw. MVP applies it automatically; player claims are a later refinement (detection is identical) |
+| Fifty-move rule | **Claimable** | 50 moves without pawn move/capture ⇒ claimable draw (same MVP auto-apply note) |
+| Fivefold repetition | **Automatic** | 5× ⇒ immediate draw |
+| Seventy-five-move rule | **Automatic** | 75 moves without pawn move/capture ⇒ draw — **checked after checkmate**: if the move delivers mate, mate wins |
+| Insufficient mating material | **Automatic** | Dead position: K vs K, K+B vs K, K+N vs K, K+B vs K+B (same bishop color) — FIDE 5.2.2 table |
+
+**Precedence rule (must be an explicit test):** after each move evaluate in
+order: (1) checkmate/stalemate — game over; (2) automatic draws
+(fivefold, 75-move, dead position); (3) set claimable flags (threefold,
+fifty-move). Mate takes precedence over the 75-move rule when both conditions
+arise from the same move (e.g., the 75th move delivers mate). cozy-chess's
+`Game Status` enum records a v0.3.3 fix for exactly this precedence
+(V — CHANGELOG), but we verify through the facade, not trust the enum.
+
+### Authoritative state machine (server)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Waiting: created / matchmaking hit
+    Waiting --> Active: second player joins and starts
+    Active --> Active: accepted move / clock tick
+    Active --> Finished: mate, stalemate, auto draw, timeout, resign, agreement
+    Active --> Aborted: both disconnect / cancellation window
+    Waiting --> Aborted: creator leaves
+    Finished --> [*]
+```
+
+Clients send **intents**. Server validates membership → turn → status →
+legality (`chess-core`) → appends event → persists → broadcasts
+(multiplayer.md §5).
+---
+
+## 5. Shared server application state
+
+The WS path and the server-function path must operate on the **same
+`GameRegistry` in the same process**. Verified mechanism from dioxus-server
+**0.7.1 source** (`src/server.rs`, `src/config.rs`, `src/serverfn.rs`) — not
+an invented API **(V)**:
+
+```text
+packages/web (server composition root, feature = "server")
+
+  let state = Arc::new(AppState {
+      registry:  GameRegistry::new(),          // shared by every path
+      config:    AppConfig::from_env()?,       // validated at startup
+      repos:     Repositories::from_config()?, // file or PG adapter
+      tickets:   TicketStore::new(),           // single-use WS tickets
+  });
+
+  // 1. Dioxus context: same Arc handed to SSR root AND server functions
+  let ctx = state.clone();
+  let serve_cfg = ServeConfig::new()
+      .context_providers(Arc::new(vec![
+          Box::new(move || Box::new(ctx.clone()) as Box<dyn Any>),
+      ]));
+
+  // 2. Custom axum router; Dioxus mounted as fallback
+  let router = axum::Router::new()
+      .route("/ws/game", get(ws_upgrade))     // handler: State<Arc<AppState>>
+      .route("/healthz", get(healthz))
+      .serve_dioxus_application(serve_cfg, App);
+```
+
+How each path reaches the shared state:
+
+| Path | Mechanism (verified) |
+|---|---|
+| Custom routes (`/ws/game`, `/healthz`) | `State<Arc<AppState>>` extractor on our own router |
+| WebSocket upgrade handler | Same `State` — a plain axum route on the same router |
+| Dioxus server functions | `ServeConfig::context_providers(...)` — `render_handler` inserts providers into the VDom via `insert_any_root_context` (src/server.rs), and the `ServeConfig::context_providers` doc states context is provided "to the root **and server functions**" (src/config.rs). Server functions retrieve it with `consume_context::<Arc<AppState>>()` |
+| SSR root component | Same `context_providers` (inserted into the VDom per render) |
+| GameRegistry / repositories | Held **inside** `AppState`; sessions receive `Arc` clones at creation |
+
+Caveats recorded honestly:
+
+- Providers are invoked per render/request; cloning an `Arc` each time is fine.
+- The docs.rs build for dioxus-server 0.7.x failed, so this is sourced from
+  the **actual 0.7.1 crate source** (crates.io tarball) — stronger evidence
+  than docs. A 30-minute **spike (S-S1, Phase 0)** still confirms end-to-end:
+  a server function reading `consume_context` returns data seeded by a WS
+  handler on the same `Arc`.
+- `serve_dioxus_application` returns `Router<()>` (state erased internally);
+  our stateful routes are attached before the fallback — no conflict.
+---
+
+## 6. Frontend architecture
+
+Follows `packages/ui/AGENTS.md`:
+
+- **Board interaction contract** (renderer-independent):
+
+  ```text
+  BoardView       — presentation: squares, pieces, highlights, orientation
+  BoardController — interaction state: selection, drag ghost, legal
+                    destinations, promotion prompt, pending network move
+  MoveSource      — unified intents: Click { from, to } | DragDrop { from, to }
+  ```
+
+  Both input paths funnel into one `submit_move(from, to, promotion)`;
+  `chess-core` validates locally (optimistic apply) and `game-server`
+  validates authoritatively (multiplayer.md §5). No duplicated rules in UI
+  handlers.
+
+- **Optimistic state:** on submit, the board applies the move locally and
+  stores the pre-move snapshot; server rejection (error event) or a server
+  `seq` mismatch rolls back and resyncs (multiplayer.md §5.5). UI state is
+  separate from authoritative state.
+- **Renderer seam:** `BoardRenderer` (ADR-0004). MVP ships the 2D DOM
+  renderer (CSS grid + pointer events, no HTML5 drag-and-drop); the 3D Bevy
+  renderer implements the same seam later and the 2D stays permanently.
+- **Client connection:** one `GameConnection` state machine per platform
+  (connect → hello → sync → live → resync/reconnect), driven by signals;
+  platform code supplies only the transport (WSS URL, ticket fetch).
+
+---
+
+## 7. Engine abstraction and AI boundary
+
+The AI opponent is an **optional capability** of `game-server`
+(`ai-opponent` module), never a dependency of `chess-core` or
+`chess-models`. Project-owned API (proposal; final names at implementation):
+
+```text
+EngineConfig       — binary path/args, time limits, book/tablebase toggles
+EngineDifficulty   — skill/threads/depth/own-time knobs mapped per engine
+EngineRequest      — new game | position + side | go (time budget) | quit
+EngineResponse     — best move (UCI) | info lines | error
+Engine (trait)     — async lifecycle: spawn/supervise, request/response,
+                     kill/restart on timeout or protocol stall
+```
+
+Rules of the boundary:
+
+1. The **AI never validates multiplayer moves.** Server-side `chess-core`
+   remains authoritative; the AI's suggested move is looked up in the
+   server's legal move set before acceptance (illegal ⇒ internal error,
+   logged, engine recycled).
+2. Engine processes are **supervised child processes** (spawn pool,
+   per-game isolation, output timeouts, kill/restart policy).
+3. `EngineDifficulty` is per-user/per-game config applied by the game
+   session, not by the rules layer.
+4. Full candidate analysis (Arasan vs others; server-only vs desktop
+   process vs WASM vs remote service; license obligations incl. the
+   "server-only use does not remove distribution obligations" point):
+   **ADR-0008**.
+
+---
+
+## 8. Persistence, authentication, observability
+
+### 8.1 Persistence (detail: ADR-0005, multiplayer.md §7)
+
+| Data | Durability | MVP provider | Later |
+|---|---|---|---|
+| Users, sessions | Durable | File | PostgreSQL |
+| Completed games + event history | Durable | File | PostgreSQL |
+| Active game event log (recovery) | Durable | File (append-only JSONL) | PostgreSQL |
+| Matchmaking queue, presence | Ephemeral | In-memory | Redis |
+| Cross-instance event relay | Ephemeral | n/a (single node) | Redis pub/sub |
+
+Repository traits (`UserRepository`, `SessionRepository`, `GameRepository`,
+`MatchmakerRepository`) in `game-server`; adapters chosen by validated
+config. File provider: single writer per game (tokio mutex), atomic
+temp+fsync+rename writes, format-version header, torn-tail truncation on
+recovery. **Redis is ephemeral-only** — never a durability strategy for game
+data. Provider switching is an explicit, checksummed operator migration;
+providers refuse foreign layouts (no silent overwrite).
+
+**Durability guarantee (stated exactly):** an event is fsync-persisted
+*before* its acknowledgement reaches the client (multiplayer.md §7.2), so
+ack ⇒ durable — and broadcast happens after the same persistence point.
+Nothing stronger is claimed: no group commit, and a crash between persistence
+and broadcast is recovered by clients via `seq` resynchronization.
+
+### 8.2 Authentication (detail: ADR-0006, multiplayer.md §4)
+
+- Passwords: Argon2id. Sessions: opaque token in `HttpOnly`/`Secure`/
+  `SameSite=Lax` cookie; server-side session rows.
+- Web: cookies ride along on server functions and the WS upgrade.
+- Desktop/mobile WebViews: **single-use WS ticket** fetched via authenticated
+  server function, presented once during the upgrade, consumed atomically
+  (TTL ~30 s, one-shot); identity bound server-side to the connection.
+  Client-supplied identity in messages is never trusted (hello is for join +
+  sync only). Ticket log-exposure mitigation: multiplayer.md §4.4.
+
+### 8.3 Observability
+
+`tracing` + spans per connection/command (`game_id`, `user_id`, `cmd_id`,
+`seq`); `ServerFnError` for API errors; typed `GameCommandError` mapped to
+protocol errors; startup-validated config (fail fast); `GET /healthz`.
+
+---
+
+## 9. Asset pipeline (later phases)
+
+- SVG backgrounds/piece sets are static assets; **custom SVG import is
+  sanitized server-side** (allow-listed elements/attrs, no scripts/external
+  refs, size caps) before storage.
+- GLB/glTF packs: server-side validation (size, material/mesh budget),
+  per-provider storage, on-demand client download with local cache.
+- Boundaries exist before 3D (P8) so the storage/renderer seams are stable.
+
+---
+
+## 10. Decision index
+
+| ADR | Decision | Status |
+|---|---|---|
+| [0001](decisions/0001-single-axum-server.md) | Single axum server; Dioxus mounted via `DioxusRouterExt` | Proposed |
+| [0002](decisions/0002-chess-rules-library.md) | Chess rules library: `cozy-chess` behind facade (vs shakmaty/chess) | **Proposed — requires explicit owner approval (license + library)** |
+| [0003](decisions/0003-crate-layout.md) | Add `chess-core`, `chess-models`, `game-server` | Proposed |
+| [0004](decisions/0004-rendering-strategy.md) | 2D DOM first; Bevy 3D gated behind renderer seam (P8) | Proposed |
+| [0005](decisions/0005-persistence.md) | Repo traits; file MVP → PostgreSQL; Redis ephemeral | Proposed |
+| [0006](decisions/0006-protocol-and-auth.md) | Versioned JSON protocol; upgrade-time auth (cookie/ticket); seq semantics | Proposed |
+| [0007](decisions/0007-dioxus-version.md) | Dioxus version strategy (0.7.1 vs 0.7.10) | Proposed |
+| [0008](decisions/0008-ai-opponent-engine.md) | AI opponent engine: Arasan 26.1 as server-side UCI process | **Proposed — requires explicit owner approval (license + engine)** |
+
+**Approval-required pair:** ADR-0002 (rules library / GPL-vs-MIT license
+question) and ADR-0008 (AI engine / license question) are the two decisions
+that must not be assumed approved. All others are standard proposals. See
+[review-notes.md](review-notes.md).
+| [0008](decisions/0008-ai-opponent-engine.md) | AI opponent: Arasan 26.1 (MIT) as server-side UCI process | **Proposed — requires explicit owner approval (license + engine)** |

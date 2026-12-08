@@ -22,7 +22,7 @@ members = ["packages/*", "crates/*"]
 
 | Crate | Depends on | Depends on (server only) | Contents |
 |---|---|---|---|
-| `crates/chess-core` | shakmaty, (serde opt) | — | `Position`, `Move`, `San`/`Uci`, FEN, PGN, game-result evaluation, perft/tests |
+| `crates/chess-core` | approved rules library (ADR-0002; proposed: cozy-chess), (serde opt) | — | `Position`, `Move`, `San`/`Uci`, FEN, PGN, `GameHistory`, game-result evaluation, perft/tests |
 | `crates/chess-models` | chess-core, serde | — | DTOs & protocol types: envelopes, `GameEvent`, snapshots, profiles, time controls, results |
 | `crates/game-server` | chess-core, chess-models, axum, tokio, sqlx (feat) | — | `GameRegistry`, `GameSession`, command pipeline, clocks, matchmaker, repository traits + file/PG adapters, WS handler |
 

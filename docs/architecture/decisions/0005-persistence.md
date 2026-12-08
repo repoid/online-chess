@@ -51,7 +51,7 @@ Adapters selected at startup by validated config + Cargo features
 
 ### 4. Redis: ephemeral roles only (later phase)
 
-- Presence, matchmaking queue, cross-node event relay (multiplayer.md §8).
+- Presence, matchmaking queue, cross-node event relay (multiplayer.md §9).
 - Redis *persistence* (RDB/AOF) is explicitly **not** a durability strategy
   for game data; if Redis persistence mode is ever enabled it is a cache,
   and the durable path remains PG/file. Documented caveat per the brief's
@@ -73,5 +73,8 @@ Adapters selected at startup by validated config + Cargo features
   out of the box.
 - sqlx compile-time-checked queries require a database at compile time or
   `SQLX_OFFLINE` mode — migrations + `.sqlx/` offline data committed.
+- No direct `tokio-tungstenite` dependency for serving: the WS upgrade runs
+  through `axum::extract::ws` (ADR-0006 D-1); tokio-tungstenite appears only
+  as a dev-dependency for E2E test clients (multiplayer.md §10).
 - Risk: file provider write amplification under load. Accepted (MVP scale;
   PG is the escape hatch).

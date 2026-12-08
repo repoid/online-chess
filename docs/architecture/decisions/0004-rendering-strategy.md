@@ -23,7 +23,7 @@ Verified facts:
   no first-party integration exists in either framework. **(spike: verify on
   wasm32 with a minimal `dx serve` app)**
 - Dioxus fullstack + Bevy share the same wasm toolchain (wasm-bindgen), so
-  coexistence is plausible but unproven in this repo — flagged as a Phase 3
+  coexistence is plausible but unproven in this repo — flagged as a P8
   spike gate.
 
 ## Options
@@ -38,11 +38,11 @@ Verified facts:
 
 **Option A.**
 
-- **Phase 1–2 (MVP):** the DOM 2D renderer per `packages/ui/AGENTS.md`
+- **P2–P4 (MVP):** the DOM 2D renderer per `packages/ui/AGENTS.md`
   (CSS grid, pointer events, no HTML5 drag-and-drop). Ships everywhere Dioxus
   ships — web, desktop, mobile — with zero new platform risk, and is
   accessible, themeable, and testable.
-- **Phase 3 (3D):** Bevy 0.20 behind the renderer seam. The 3D renderer is a
+- **P8 (3D):** Bevy 0.20 behind the renderer seam. The 3D renderer is a
   canvas component embedded in `packages/ui` under a `renderer-3d` feature;
   input (drag/click) is translated into the same `MoveSource` intents; board
   state syncs in via a signal bridge. The DOM 2D renderer **stays** as the
@@ -70,9 +70,9 @@ Rules: renderer owns pixels/hit-testing only; `BoardController` (in
 ## Consequences
 
 - MVP bundle stays small; 3D is opt-in per platform via feature flag.
-- Phase 3 gate: a spike must prove (1) Bevy 0.20 runs embedded in a Dioxus
+- P8 gate: a spike must prove (1) Bevy 0.20 runs embedded in a Dioxus
   web component on wasm32, (2) pointer drag works on canvas in Firefox +
   Chrome + mobile Safari, (3) frame budget acceptable on mid-range mobile.
   If any fails, 3D ships desktop-only first (documented degradation).
 - Asset pipeline (GLB packs, SVG sanitization) is scoped in overview.md §9
-  but implemented only in Phase 3+.
+  but implemented only in P8+.

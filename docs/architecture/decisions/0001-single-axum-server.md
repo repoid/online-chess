@@ -60,6 +60,6 @@ custom axum router.
   axum router (this is the documented pattern; template currently relies on
   the CLI default main — verified during Phase 0 spike).
 - Scaling seam preserved: `GameRegistry` + event-sink abstraction
-  (multiplayer.md §8); a future node split mirrors option B without code
+  (multiplayer.md §9); a future node split mirrors option B without code
   churn in session logic.
 - Risk: coupling deploy lifecycle of UI and game server. Accepted for MVP.

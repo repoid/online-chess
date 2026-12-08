@@ -1,0 +1,356 @@
+# Multiplayer Architecture
+
+> Status: **Proposed — rev. 2** (post architecture review)
+> Companions: [overview.md](overview.md),
+> [decisions/0006-protocol-and-auth.md](decisions/0006-protocol-and-auth.md),
+> [decisions/0005-persistence.md](decisions/0005-persistence.md)
+
+Sections: §1 scope/topology · §2 transport · §3 actor model · §4 connection
+lifecycle & authentication · §5 protocol, sequences, idempotency · §6 clocks
+· §7 persistence, durability & recovery · §8 errors · §9 scaling seams ·
+§10 test plan.
+
+---
+
+## 1. Scope and topology
+
+- The **server is the sole authority**: game state, legality, clocks, event
+  sequence, and persistence. Clients send **intents** and render events.
+- One server process (ADR-0001) hosts Dioxus SSR/server functions, the
+  custom axum router, and `game-server`.
+- Both entry paths — HTTP server functions (`packages/api`) and the
+  WebSocket upgrade — share **one `GameRegistry` instance** via the single
+  `Arc<AppState>` (overview.md §5). No path constructs its own registry.
+
+## 2. Transport
+
+- **WebSocket** `GET /ws/game` (axum route, `axum::extract::ws`
+  — axum 0.8 re-exports tungstenite types; the upgrade is handled by axum,
+  so `game-server` needs **no direct `tokio-tungstenite` dependency** for
+  serving; a client-side tungstenite dep may appear only as a *dev*-dependency
+  for integration tests).
+- **Server functions** (Dioxus fullstack) for request/response operations:
+  game create/join/invite, lobby queries, profiles, ticket issuance.
+- No HTTP polling for game updates (root AGENTS.md rule).
+- Rationale for plain axum WS over Dioxus fullstack's stream helpers:
+  symmetric command/event framing, per-game routing, upgrade-time ticket
+  consumption, and independence from the Dioxus client API (ADR-0001
+  option C analysis).
+
+## 3. Actor model
+
+- `GameRegistry` owns a map `GameId → GameHandle`; each active game is one
+  **`GameSession` tokio task** with channels:
+  - inbound: player commands (from WS connections), system commands
+    (clock expiry, matchmaking result, AI move request),
+  - outbound: events to the session's `EventSink` (WS broadcaster +
+    persistence + future cross-node relay behind one trait).
+- Sessions are created/joined through the registry, never directly from
+  handlers — this is the seam that keeps single-node and future
+  multi-node ownership identical at the call site.
+- Inactive sessions are suspended (state persisted, task dropped) and
+  reloaded on demand (reconnect, clock recovery).
+## 4. Connection lifecycle and authentication
+
+### 4.1 Upgrade-time authentication (resolves the ticket contradiction)
+
+Authentication happens **once, during the HTTP upgrade — not in the first
+WebSocket message**:
+
+1. Client obtains identity:
+   - **Web:** the session cookie is sent automatically with the upgrade
+     request (same-origin WSS). No ticket needed.
+   - **Desktop/mobile WebView:** if cookie state is unavailable/unreliable
+     (platform spike, platform-support.md), the client calls an authenticated
+     server function `issue_ws_ticket(game_id_hint)` and connects to
+     `wss://host/ws/game?ticket=<t>`.
+2. The upgrade handler resolves identity **before** `WebSocketUpgrade`
+   completes: cookie session lookup, or ticket lookup in `TicketStore`.
+   - Ticket consumption is **atomic**: `TicketStore` is a mutex/sharded map
+     with `remove_if_valid(ticket)` — one lookup, one removal, TTL ~30 s.
+     Two concurrent upgrades presenting the same ticket: exactly one wins;
+     the loser gets HTTP 401.
+   - Tickets are bound to `(user_id, optional game_id_hint)` and a
+     single-use nonce.
+3. On success the server **binds `ConnectionId → authenticated user_id`**
+   in the connection state. Failure ⇒ the upgrade fails with HTTP 401
+   (handshake failure, before any message exists).
+4. **The `hello` message carries no identity.** It carries join intent and
+   sync state only (§5.3). Client-supplied identity fields anywhere in the
+   protocol are ignored by the server.
+
+**Log exposure:** the ticket travels in a query string, which access logs
+may record. Mitigations: (a) tickets are single-use with ~30 s TTL — a
+logged ticket is worthless almost immediately; (b) the upgrade route logs
+with the `?ticket=` query redacted (`tracing` field filter on `/ws/game`);
+(c) ticket values are high-entropy random (≥128 bits). Documented accepted
+residual risk (review-notes.md).
+
+### 4.2 Connection state machine (client `GameConnection`)
+
+```text
+Connecting ──upgrade ok──▶ HelloSent ──welcome──▶ Syncing ──(snapshot|events)──▶ Live
+     ▲                        │                     │                            │
+     │                    401/err               gap/overflow                   socket drop
+     │                        ▼                     ▼                            ▼
+  (backoff retry)          Failed ◀──────────── Resyncing ◀──(hello last_seq)──┘
+```
+
+- `hello` may be sent on any (re)open: `{ game_id?, last_seq }`.
+- Server replies `welcome` (+ first event batch) and, if the session was
+  suspended, reloads it from storage first.
+- Client persists `(game_id, last_seq)` locally for resume across restart.
+
+### 4.3 Reconnection
+
+- One session per game supports N connections; a reconnecting player
+  replaces prior connections with the same `user_id` (older ones receive a
+  `replaced` event; spectators may coexist).
+- Server keeps a short **grace window** (e.g., 30 s, config) before
+  emitting disconnect effects (clock pause policy, abort checks) so a
+  reconnect lands in the same session.
+---
+
+## 5. Protocol, sequences, idempotency
+
+### 5.1 Envelope (v1, JSON)
+
+Every frame is one envelope; unknown fields are ignored, unknown `type`s in
+the *server→client* direction are logged and skipped (forward compatibility),
+unknown types *client→server* are protocol errors. Envelope fields:
+`v` (protocol version), `type`, `id?`, and a `body`.
+
+```text
+client → server:  hello | cmd | ping
+server → client:  welcome | event | ack | snapshot | pong | error
+```
+
+`cmd` body: `{ cmd_id: uuid, game_id, kind, payload }` where `kind` ∈
+`move{from,to,promotion?} | resign | draw_offer | draw_accept | ...`.
+
+### 5.2 Identifier semantics (defined precisely)
+
+| Identifier | Owner | Scope | Purpose |
+|---|---|---|---|
+| `ConnectionId` | server | per connection | routing, `replaced` events, logs |
+| `cmd_id` | **client** | per client session | **idempotency key**: ack correlation + duplicate suppression |
+| client `seq` | client | per game | `hello.last_seq` — highest server event `seq` the client has applied |
+| server event `seq` | server | **per game**, monotonic from 1 | total order of authoritative events; resync anchor |
+| `ack` | server | per command | `{ cmd_id, ok \| error, applied_seq? }` — echoed `cmd_id`, so the client correlates without counting |
+
+### 5.3 hello / welcome / sync decision
+
+- Client sends `hello { game_id?, last_seq? }` after upgrade (and on every
+  reopen).
+- Server replies `welcome { connection_id, server_time, protocol v }`.
+- **Snapshot vs. delta decision (server-side, exact):**
+  - `game_id` absent → no game yet (lobby mode); nothing to sync.
+  - `last_seq` absent, or `last_seq == 0`, or the server no longer retains
+    events from `last_seq + 1` (retention window/pruning) → **full
+    `snapshot`** (authoritative state + `as_of_seq`).
+  - Retained events `last_seq+1 ..= current_seq` exist → **delta**: those
+    events only, in order.
+  - `last_seq > current_seq` (client ahead — corrupt/bogus) → full snapshot.
+- The client applies events until its local `seq` equals `as_of_seq`, then
+  enters `Live`. Optimistic moves are re-checked against the snapshot:
+  divergence ⇒ rollback to server state (overview §6).
+
+### 5.4 Command pipeline (server, per command)
+
+```text
+recv cmd
+ → authenticate connection (bound user)          [§4.1]
+ → idempotency check: cmd_id already applied?   → replay stored ack, stop
+ → duplicate in-flight cmd_id (same conn)?      → reject error(dup_in_flight)
+ → seat check: user ∈ seats of game?
+ → status check: game Active?  (per-kind rules, e.g. resign needs Active)
+ → turn check (move kinds): color to move == user's seat?
+ → stale check: cmd client_seq < server_seq → error(stale, {server_seq})
+      (client resyncs; the move is NOT auto-replayed)
+ → legality check via chess-core (authoritative)
+ → PERSIST event (fsync — §7) → append + assign seq
+ → in-memory state update (session)
+ → broadcast event to sink; store ack; send ack to command's connection
+```
+
+**Acknowledgements:** every `cmd` gets exactly one `ack` (or a protocol
+error). `applied_seq` lets the client fold the ack into its applied-seq
+watermark. Fire-and-forget commands are not used in v1.
+
+### 5.5 Duplicates, stale commands, evicted idempotency entries
+
+- **Duplicate `cmd_id`** within the per-session idempotency cache (last N
+  applied commands, N configurable, default 256) ⇒ cached ack replayed,
+  **command not re-executed**.
+- **After cache eviction:** a replayed old `cmd_id` falls through to the
+  normal pipeline and is rejected by the *semantic* checks — turn check
+  (opponent already moved) or stale `client_seq` — so it can never apply
+  twice. At-most-once *application* is guaranteed by the pipeline checks;
+  the cache only guarantees at-most-once *ack* semantics. Documented
+  honestly: an evicted duplicate produces a *rejection ack*, not a replayed
+  success ack.
+- **Duplicate events on the client:** client discards any event with
+  `seq <= last_applied` (network replay, resync overlap).
+- **Stale command:** `client_seq` behind server ⇒ `error(stale)`; client
+  rolls back optimistic state and resyncs from `last_seq` (delta if
+  retained, else snapshot).
+
+### 5.6 Ping/pong
+
+Client `ping` every ~25 s; server `pong`. Server also pings; pong timeout
+(2× interval) closes the connection (dead-socket detection). Idle timeout
+configurable.
+---
+
+## 6. Clocks (server-authoritative)
+
+- Clock state lives in the session: remaining time per side + timestamps of
+  the last clock-affecting event (move made, increment applied, pause).
+- **Time source:** `tokio::time::Instant` (monotonic) for in-process tick
+  arithmetic; **wall clock (`SystemTime`) only for persisting timestamps**
+  and for recovery math (§7.4) — monotonic instants are meaningless after a
+  restart.
+- Tick loop: one timer per active game wakes at `min(remaining, tick
+  granularity)` (granularity 250 ms internal; 1 s display); expiry emits a
+  `timeout` event through the same pipeline as moves (persist → broadcast).
+- Flag falls only while it is that side's turn; pause rules: no connections
+  within grace window (§4.3) ⇒ clock paused (config); correspondence
+  controls use per-move day budgets, no ticking.
+- Recovery after restart: `remaining_at_last_event ± (wall-clock delta
+  since last_event, clamped by config max_offline_recharge` — a reconnected
+  player never gains more than the configured cap. Exact clamp value is a
+  gameplay/config decision recorded in review-notes.md.
+
+---
+
+## 7. Persistence, durability, and recovery
+
+### 7.1 What is written
+
+Per game, an **append-only event log** is the single source of truth:
+
+```text
+events.jsonl     — one JSON envelope per event: {seq, type, body, wall_ts}
+record.json      — written once on terminal state (finished/aborted)
+_meta/format     — layout version + provider id
+```
+
+Snapshots for fast load are a *cache* of the log (rebuildable); the log is
+authoritative in both file and PostgreSQL providers (PG: `game_events`
+table, `(game_id, seq)` unique).
+
+### 7.2 Durability guarantee (exact wording)
+
+**An event is fsync'd to storage before its `ack` is sent and before it is
+broadcast.** Therefore: ack received ⇒ event durable ⇒ present after any
+crash. Broadcast ordering is *after* persistence, never before — so a crash
+between persist and broadcast loses nothing durable; on recovery the event
+is replayed from the log to waiting/reconnecting clients via their `seq`
+watermark.
+
+- Cost accepted: one fsync per move. Chess games are move-sparse (seconds
+  between moves); cheap at MVP scale. Batched/async fsync is a future
+  optimization with a *weaker* guarantee and would be an explicit documented
+  downgrade.
+- **Partially written event (torn tail):** JSONL with `\n` terminators — a
+  crash mid-write leaves a truncated last line. Recovery: parse lines, stop
+  at the first line that fails to parse or lacks a terminator, truncate the
+  file there (logged). Since fsync precedes ack, no *acked* event can sit
+  in a torn tail.
+
+### 7.3 Atomicity of a transition (validate → persist → memory → broadcast)
+
+- Validation and the memory update happen **inside the single `GameSession`
+  task** — one owner, no lock contention: the session applies a command,
+  awaits `append_event(...)` (fsync'd), then updates its in-memory state,
+  then emits to the sink. A crash after fsync but before the memory update
+  is fine: recovery replays the log from scratch.
+- If persistence *fails* (disk error) the command is rejected with
+  `error(persistence)` — in-memory state is untouched (the memory update is
+  sequenced after the persist await).
+- Per-game writer serialization: **one file-writer mutex per game** (not
+  global) — games are independent; per-game serialization keeps unrelated
+  games from queueing behind each other. The ordering that matters is
+  per-`seq`, guaranteed by the session task itself.
+- PG provider: `append_event` runs in a transaction with the unique
+  `(game_id, seq)` constraint; a duplicate-key violation on retry means the
+  event was already persisted (idempotent append).
+
+### 7.4 Crash recovery sequence
+
+1. Boot: load `_meta/format`; scan games with non-terminal state.
+2. Per unfinished game: replay `events.jsonl` into a fresh session (truncate
+   torn tail first); rebuild position **and** `GameHistory` (Zobrist hashes
+   for repetition — rebuilt by replaying, not stored separately); restore
+   clocks with the §6 clamped wall-clock delta.
+3. Sessions load **lazily** (on reconnect/relevance), not all at boot,
+   bounded by config.
+4. Clients reconnect with `hello.last_seq`; the delta/snapshot rule (§5.3)
+   delivers exactly what they missed — this is the recovery path for a crash
+   between persistence and broadcast.
+
+### 7.5 Duplicate commands after restart
+
+The idempotency cache is **in-memory per session** and not persisted in
+MVP. After a restart, a replayed `cmd_id` misses the cache and hits the
+semantic checks (§5.5): rejected as stale/out-of-turn rather than applied
+twice. Accepted guarantee: at-most-once application holds; replayed-success
+-ack only holds within a session's lifetime. Persisting ack'd `cmd_id`s is
+a later refinement if telemetry shows it matters.
+---
+
+## 8. Errors
+
+```text
+GameCommandError (typed, server)      protocol mapping
+----------------------------------    -------------------------------
+NotInGame / NotSeated                 error(not_seated)
+WrongStatus                           error(wrong_status)
+NotYourTurn                           error(not_your_turn)
+Stale { server_seq }                  error(stale)
+IllegalMove                           error(illegal_move)
+DuplicateInFlight                     error(dup_in_flight)
+Persistence                           error(persistence)  [logged, alertable]
+Protocol (bad envelope/version)       close(4000+) or error(protocol)
+```
+
+Client behavior per error is a property of the error code (rollback vs
+resync vs dismiss) — a table in client code, not scattered handlers. All
+errors carry `game_id` + `seq` context for logs.
+
+---
+
+## 9. Scaling seams (future distribution — designed, not built)
+
+**Target shape (later, when needed):** multiple game-server nodes; each
+connection lives on exactly one node; games are *owned* by one node at a
+time; durable state in shared PG; Redis for presence/ownership/relay.
+
+| Concern | MVP (single node) | Future (multi-node) | Change type |
+|---|---|---|---|
+| Game → node ownership | implicit (all local) | ownership map in Redis; session task lives on owner node | **new** (registry gains ownership lookup) |
+| Connection routing | local WS | load balancer (sticky or gateway); node→node relay for remote conns | **new** transport behind `EventSink` |
+| Cross-node event delivery | in-process sink | Redis pub/sub channel per game; sink fans out to local conns + relay | **replacement of `EventSink` impl only** |
+| Node failure | process restart | owner dies → another node claims game from durable log; sessions reload lazily (§7.4) | recovery path exists; claim protocol **new** |
+| Session recovery after failure | replay log | same replay, triggered by ownership claim | unchanged logic |
+| Idempotency cache | in-memory per session | same (owner-local); cross-node duplicates are rare and semantically rejected (§5.5) | acceptable as-is |
+| Durable storage | file (single node) | PostgreSQL (already required for the PG phase) | **already decided** |
+| Redis role | none (ephemeral in-memory queue) | presence, ownership, matchmaking, relay — still **ephemeral**; PG stays durable | unchanged principle |
+
+**Honest statement:** horizontal scaling *will* require new components
+(ownership protocol, gateway/relay). What the MVP preserves is that none of
+them leak into `GameSession` logic or the protocol — they slot in behind
+`GameRegistry`, `EventSink`, and the repository traits. We do not claim
+zero-change distribution.
+
+---
+
+## 10. Test plan
+
+| Level | Tests |
+|---|---|
+| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; dead positions; SAN/PGN round-trips |
+| Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); seq assignment; snapshot-vs-delta decision; clock expiry + recovery clamp; idempotency cache |
+| Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping |
+| E2E (two real WS clients, tokio-tungstenite dev-dep) | full game to checkmate; drop/reconnect mid-game with delta sync; drop + server restart with snapshot resync; duplicate cmd_id after ack loss |
+| **Browser E2E (MVP phase P4)** | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh — **belongs to the playable-MVP milestone, not post-MVP** |

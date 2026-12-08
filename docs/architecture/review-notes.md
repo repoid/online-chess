@@ -1,0 +1,218 @@
+# Review Notes — Architecture Review Round 2
+
+> Date: 2026-12-08 · Scope: the corrections applied after the project-owner
+> architecture review, the open uncertainties, the approval table, and the
+> evidence ledger. Read together with the decision index in `overview.md` §10.
+
+Verification key used throughout the docs: **(V)** = verified against
+crates.io API, docs.rs, official sites, or actual crate **source code**
+(downloaded tarball); **(S)** = plausible but unverified — a spike or phase
+gate proves it. No `cargo build` had been run in this repository at review
+time (no `Cargo.lock` existed), so *nothing* is claimed as build-verified.
+
+---
+
+## 1. Corrections applied in this review
+
+### 1.1 Chess correctness
+
+- **Perft values fixed** (roadmap P1, ADR-0002): startpos
+  d1–d5 = 20 / 400 / 8,902 / 197,281 / 4,865,609. Explicit Kiwipete values
+  added: FEN `r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq
+  - 0 1`, d1–d4 = 48 / 2,039 / 97,862 / 4,085,603, d5 = 193,690,690 (optional
+  nightly). Source cited: chessprogramming.org "Perft" (CC BY-SA 3.0).
+- **Draw rules split** into claimable (threefold, fifty-move) vs automatic
+  (fivefold, 75-move, dead position) in overview.md §4 and roadmap P1;
+  checkmate precedence over the 75-move rule is an explicit P1 test
+  ("75th move delivers mate ⇒ mate wins").
+- **Position history** is now a first-class model: `GameHistory` (Zobrist
+  hashes per ply, halfmove/fullmove counters, repetition index) in
+  `chess-core` — repetition detection no longer depends on a bare board
+  position, and library game-status APIs are not trusted alone.
+
+### 1.2 Chess rules library (was ADR-0002 "chess engine")
+
+- The old ADR-0002 conflated the rules library with the AI engine and
+  assumed owner approval of GPL. It was rewritten as
+  **`0002-chess-rules-library.md`** and the AI engine moved to a new
+  **`0008-ai-opponent-engine.md`**.
+- Proposal changed from **shakmaty 0.30.3 (GPL-3.0-or-later)** to
+  **cozy-chess 0.3.4 (MIT)** behind the same facade, with shakmaty retained
+  only as an owner-approval fallback. `chess`/`legal_chess`/`pleco` evaluated
+  and rejected (stale since 2019–2021).
+- The facade rule is now explicit (overview.md §3): `chess-core` public API
+  exposes **only project-owned types**; a public-API boundary test is P1
+  acceptance.
+
+### 1.3 AI engine (new component)
+
+- Engine abstraction defined (overview.md §7, ADR-0008): project-owned
+  `Engine` / `EngineRequest` / `EngineResponse` / `EngineConfig` /
+  `EngineDifficulty`; UCI child process behind it; **AI suggestions always
+  validated against server-side legal moves** — never authoritative.
+- Execution modes evaluated: server-side process (recommended MVP), desktop
+  local process (deferred), WASM (**not assumed feasible** — no emscripten
+  build exists; native binaries do not run in browsers), remote engine
+  service (later redeployment of mode 1).
+- Server-only rationale documented, including the licensing correction:
+  **server-only execution does not remove distribution obligations** when
+  the binary ships in our product/deployment (server images).
+
+### 1.4 Shared server state
+
+- overview.md §5 now specifies the exact mechanism, sourced from the
+  dioxus-server **0.7.1 crate source** (not docs — the docs.rs build for
+  0.7.x failed): `ServeConfig::context_providers(...)` (inserted for both
+  the SSR root and server functions per `src/server.rs` / `src/config.rs`)
+  plus our own axum routes using `State<Arc<AppState>>` on the same router,
+  with Dioxus mounted as fallback via `serve_dioxus_application`. One
+  `GameRegistry` instance is shared by both paths. Spike **S-S1** remains
+  the implementation gate (docs-level evidence is strong but no build ran).
+
+### 1.5 WebSocket auth & protocol
+
+- **Ticket contradiction resolved** (ADR-0006 D-2, multiplayer.md §4.1):
+  authentication happens **once, at HTTP upgrade** — session cookie (web) or
+  single-use ticket (`?ticket=`, TTL ~30 s, ≥128-bit random, consumed via
+  `remove_if_valid()` — atomic lookup+removal). `hello` carries **no
+  identity**, only `{ game_id?, last_seq }`. Ticket redacted in access/span
+  logs; residual risk documented.
+- Sequence semantics pinned (multiplayer.md §5): per-game monotonic server
+  `seq` from 1; client `cmd_id` UUID as idempotency key + ack correlation;
+  exactly one ack per command; stale command ⇒ `error(stale)` + client
+  rollback/resync; duplicates replay from a 256-entry cache with honest
+  eviction semantics (§5.5); snapshot-vs-delta rule in §5.3.
+
+### 1.6 Persistence & recovery
+
+- Durability wording made exact (ADR-0005, multiplayer.md §7): event log is
+  append-only per game; **fsync policy and broadcast ordering** stated so no
+  stronger guarantee is claimed than write-through-with-recovery-replay;
+  crash windows (persist vs broadcast) analyzed; clients recover via `seq`
+  resync; duplicate commands after cache eviction rejected by turn/stale
+  checks; clocks recover using wall-clock deltas with monotonic-time
+  caveats documented.
+
+### 1.7 Version & dependency consistency
+
+- **Dioxus 0.7.1 vs 0.7.10** (ADR-0007 rev. 2): semver ranges vs pins
+  explained; `"0.7.1"` caret semantics already admit 0.7.10; recommendation
+  is to let the Phase 0 resolve produce `Cargo.lock` (likely 0.7.10) and
+  commit it — no arbitrary bump outside that flow.
+- **tokio-tungstenite** (ADR-0006 D-1): `axum::extract::ws` (axum 0.8,
+  `axum/ws`) provides the upgrade; **no direct runtime dependency** needed in
+  `game-server`. 0.28 is dioxus-server's internal dep; 0.30.0 exists on
+  crates.io. Only an E2E-test dev-dependency is contemplated.
+- **Redis** role reconciled: ephemeral-only (presence, matchmaking, future
+  cross-node relay) everywhere — no persistence role claimed.
+- **`packages/api` vs `packages/web` server responsibilities** reconciled
+  (overview.md §1 "Server-dependency responsibilities"): `api` carries
+  shared server *functions* and protocol types; `web` is the server
+  composition root (main, router, AppState); `ui` stays renderer/UI only.
+
+### 1.8 Scaling assumptions
+
+- multiplayer.md §9 now states honestly that horizontal scaling **will
+  require changes**: game-to-node ownership, connection routing/redirects,
+  ownership transfer after node failure, cross-node event delivery (Redis
+  pub/sub or similar), shared durable storage. Existing decisions that help
+  (registry keyed by game id, actor-per-game, `Engine` trait transport
+  agnostic, event-sourced state) and the parts that must be replaced are
+  itemized. MVP ships single-node; nothing distributed is claimed.
+
+### 1.9 Document hygiene
+
+- Duplicated paragraphs/risk sections removed; ADR titles/statuses aligned
+  with the overview decision index (0001–0008, including the new 0008 row);
+  roadmap acceptance criteria renumbered to the P0–P9 phase map; **browser
+  E2E multiplayer testing moved into P4 (MVP gate)** with P7 only re-running
+  it against bundles; roadmap now separates rules correctness / local play /
+  multiplayer / auth / AI / 3D / platform hardening, and AI is explicitly
+  *not* an MVP prerequisite (P6, optional).
+- Stale cross-references fixed: overview "(P7)"→"(P8)" for 3D asset
+  boundaries (×2), ADR-0004 "Phase 1–3"→"P2–P4"/"P8" (×5), roadmap
+  "Phase 5-era"→"P7", platform-support iOS "Phase 5"→"P7", roadmap
+  cross-phase-rules tail completed.
+
+---
+
+## 2. Unresolved technical uncertainties (open at review time)
+
+| # | Uncertainty | Where it resolves | Fallback if it fails |
+|---|---|---|---|
+| U-1 | `ServeConfig::context_providers` end-to-end behavior (server function reads context seeded by an axum route on the same `Arc`) under `dx serve` proxying — source-verified but never built | **S-S1 spike, P0** | `dioxus-fullstack` internals or an axum-only composition with manually invoked server-function handlers (documented escape hatch) |
+| U-2 | cozy-chess compiles for `wasm32-unknown-unknown` and passes perft d4 through the facade | **S-S2 spike, P0** (full suite P1) | Reopen ADR-0002: shakmaty (with owner GPL acceptance) or `chess` |
+| U-3 | cozy-chess FEN/SAN/PGN serialization surface (exact API breadth not yet enumerated) | P1 scoping | Facade implements FEN/SAN/PGN over movegen + history (budgeted, non-blocking) |
+| U-4 | cozy-chess maintenance: dormant since 2024-04-05 (~2.7 y). No upstream fixes if our suite finds a bug | P1 conformance run | Patch/fork, or reopen ADR-0002 per U-2 |
+| U-5 | cozy-chess MSRV and dependency tree hygiene | P0/P1 (lockfile + `cargo tree` review) | Pin or patch |
+| U-6 | Arasan binary behavior on our target host (UCI `go`/`setoption`/`ucinewgame`, resource profile, CCRL rating) | P6 gates | Different engine or remote engine service (trait is transport-agnostic) |
+| U-7 | WebView cookie behavior per desktop/mobile platform (shared cookie store with fetch?) | P7 spike | WS ticket path (already the designed fallback, ADR-0006 D-2) |
+| U-8 | Bevy 0.20 embedded in a Dioxus web component on wasm32 (pointer drag, frame budget) | P8 gate spike | 3D ships desktop-first (documented degradation) or 3D deferred |
+| U-9 | `dx` CLI version behavior for fullstack proxying on this toolchain | P0 (recorded) | Manual axum serve in dev |
+| U-10 | perft d5 Kiwipete (193,690,690 nodes) CI time budget | P1 CI setup | Nightly job; d4 in PR CI |
+
+## 3. Decisions requiring project-owner approval
+
+| ADR | Decision | Approval weight |
+|---|---|---|
+| **0002** | Chess rules library: **cozy-chess 0.3.4 (MIT)** behind facade vs shakmaty (GPL-3.0-or-later) | **Explicit — license + library.** The GPL question cannot be assumed: shakmaty in `chess-core` propagates to the distributed WASM bundle. cozy-chess accepted *with* recorded dormancy risk and P1 reopen condition |
+| **0008** | AI opponent: **Arasan 26.1 (MIT)**, server-side UCI child process | **Explicit — license + engine.** Stockfish is stronger but GPL-3.0-or-later; server-only ≠ license-free. P6 binary-level verification |
+| 0001 | Single axum server; Dioxus mounted via `DioxusRouterExt` fallback | Standard proposal (P0 gate) |
+| 0003 | Crate layout: `chess-core`, `chess-models`, `game-server` | Standard proposal (P0 gate) |
+| 0004 | 2D DOM renderer first; Bevy 3D gated behind seam | Standard proposal |
+| 0005 | Repo traits; file MVP → PostgreSQL; Redis ephemeral-only | Standard proposal |
+| 0006 | Versioned JSON protocol; upgrade-time auth; seq semantics | Standard proposal |
+| 0007 | Dioxus version: resolve-and-lock at P0 (likely 0.7.10), no arbitrary bump | Standard proposal |
+
+No approval below the "Explicit" pair blocks *writing* code, but per the
+cross-phase rules: **P0 requires 0001/0003/0007 + this table; P1 requires
+0002; P6 requires 0008.**
+
+## 4. Claims that remain unverified in this repository
+
+- **Nothing has been compiled.** No `Cargo.lock`, no CI, no build ever run
+  here; all platform crates are the stock template. Every
+  "template-verified" claim in platform-support.md is metadata-level only.
+- Dioxus integration evidence is **source-read** (dioxus-server 0.7.1
+  tarball) — not executed.
+- cozy-chess / Arasan evidence is **metadata-level** (crates.io API, GitHub
+  license pages, release assets) — no binary or perft run.
+- Perft/Kiwipete reference values are cited from chessprogramming.org, not
+  independently computed here.
+- Bevy platform-target support is per official docs, not built.
+
+## 5. Licensing references
+
+**cozy-chess 0.3.4 — MIT**
+- https://docs.rs/crate/cozy-chess/0.3.4 (crate page, license field)
+- https://github.com/analog-hors/cozy-chess (repo; LICENSE file)
+- Obligation if adopted: retain copyright + MIT notice in third-party
+  notices. Dormancy note: repo last commit 2024-04-05.
+
+**Arasan 26.1 — MIT**
+- https://arasanchess.org/license.shtml (official license page)
+- https://github.com/jdart1/arasan-chess/blob/master/LICENSE — covers
+  `src`, `book`, `doc`, `prj`, `tests`, `network` dirs (1994–2026)
+- Carve-outs observed: lunasvg (MIT), SVG piece art (MIT), chess-openings
+  data (CC0). Nalimov egtb **not distributed in source repo**.
+- Release assets (v26.1, 2026-10-12): Linux tar.gz, Intel/ARM dmg,
+  Windows 32/64-bit exe (~29 MB).
+- Obligation if adopted: retain copyright + license text alongside the
+  vendored binary (server images and any desktop bundle).
+
+**Perft reference values** — chessprogramming.org "Perft" (CC BY-SA 3.0):
+startpos 20 / 400 / 8,902 / 197,281 / 4,865,609; Kiwipete
+`r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1`
+→ 48 / 2,039 / 97,862 / 4,085,603 / 193,690,690.
+
+## 6. Required technical spikes (before or at Phase 0)
+
+| Spike | Phase | Proves | Failure path |
+|---|---|---|---|
+| **S-S1** shared server state | P0 (gate) | Server function reads `consume_context` data seeded by an axum route/WS handler on the same `Arc<AppState>` via `DioxusRouterExt` under `dx serve` | U-1 fallbacks; ADR-0001 composition section updated |
+| **S-S2** cozy-chess wasm32 + perft | P0 (gate) | cozy-chess 0.3.4 compiles for `wasm32-unknown-unknown` in a scratch crate; startpos perft d4 through the facade matches 197,281 | Reopen ADR-0002 (shakmaty/GPL or `chess`); owner re-approves |
+| (P7) WebView cookie behavior | P7 | Whether desktop/mobile WebViews share cookies with `fetch`/WS upgrade | Ticket path (already designed) |
+| (P8) Bevy-in-Dioxus embed | P8 gate | Bevy 0.20 in a Dioxus web component on wasm32, pointer drag, frame budget | 3D desktop-first or deferred |
+
+Later gates (P1 conformance, P4 E2E, P6 Arasan binary) are phase acceptance
+criteria, not pre-Phase-0 spikes.
