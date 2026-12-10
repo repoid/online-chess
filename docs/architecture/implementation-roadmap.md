@@ -174,11 +174,15 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 - **Acceptance:** integration + E2E suites green: auth matrix (cookie ok,
   ticket ok/replay/expired), full game to mate via two WS clients,
   reconnect with delta sync, server-restart recovery (snapshot resync +
-  clock clamp), torn-tail truncation test, duplicate-cmd and evicted-dup
+  clock clamp), envelope-framing tests (torn/bad-length/bad-CRC tail
+  truncated whole + writer resumes gapless; framing-valid chain
+  inconsistency fails load loudly; duplicate `op_id` idempotent/conflict
+  cases), duplicate-cmd and evicted-dup
   tests, fsync-before-ack ordering test.
   **Draw-claim outcome flows (multiplayer.md §5.7, FIDE §9.5)** — version
   semantics per §5.2 (`server_seq` +1 per persisted event; `pos_version`
-  = applied moves only; `game_version` = non-position transitions only):
+  = applied moves only; `game_version` = +1 per committed operation that
+  changed non-position state, at most +1 per envelope):
   - **A** successful claim, **both modes** (current-position and
     intended-move; threefold and fifty-move): game ends as a draw;
     **board, castling rights, ep square, halfmove counter, history, and
@@ -186,8 +190,12 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     terminal `draw_claimed` event (`server_seq` +1, `game_version` +1)
     with the intended move, if any, as metadata;
   - **B** inadmissible (illegal intended move / wrong player): `error`
-    ack, **no event appended** — `server_seq`, `pos_version`,
-    `game_version`, and board all unchanged;
+    ack carrying the **current triple** (`current_server_seq`/
+    `current_pos_version`/`current_game_version`, no `applied_*`, never
+    incremented values), **no event appended** — `server_seq`,
+    `pos_version`, `game_version`, and board all unchanged; client
+    distinguishes rejected (B) from stale by error code and resyncs by
+    delta only if the triple is ahead of its watermark (§5.5);
   - **C** failed current-position claim: only the `draw_claim_failed`
     record event; **no board change, `pos_version` unchanged**
     (`server_seq` +1, `game_version` +1); opponent +2 min via the penalty
@@ -204,10 +212,14 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     clocks disabled stay `pending` in the ledger across restart, replay,
     and reconnect (snapshot carries the ledger); enabling clocks catches
     up via persisted `clock_penalty_applied` events **exactly once**
-    (second restart does not re-apply); no-clock games record
-    `waived_no_clock` (documented MVP deviation, multiplayer.md §5.7);
+    (second restart does not re-apply; crash mid-catch-up resumes the
+    still-pending suffix only; resubmitted claim `cmd_id`s — in-session
+    cache or rebuilt-on-recovery index — never mint a second penalty);
+    no-clock games record `waived_no_clock` (documented MVP deviation,
+    multiplayer.md §5.7);
   - **outcome-D crash recovery at every boundary** (multiplayer.md §7.3):
-    crash before persist / mid-envelope (torn line or uncommitted tx) ⇒
+    crash before persist / mid-envelope (torn or bad-length/bad-CRC
+    framed record truncated whole, or uncommitted tx) ⇒
     neither event visible, claim re-submittable; crash after persist
     before ack / after ack ⇒ both events recovered, ack loss loses
     nothing, duplicate resubmission cannot re-apply the move;

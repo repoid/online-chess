@@ -39,11 +39,19 @@ Adapters selected at startup by validated config + Cargo features
   1. **`events.jsonl` appends** — guarded by a **per-game writer mutex**
      (a registry keyed by game id): independent games persist concurrently;
      per-`server_seq` ordering is guaranteed by the single `GameSession`
-     task, not by the lock. One line per **operation envelope**
+     task, not by the lock. One framed record per **operation envelope**
      (multiplayer.md §7.3: ≥1 events with consecutive seqs, e.g. outcome
-     D's `move` + `draw_claim_failed`). Torn-tail crash safety: truncate
-     the incomplete final line on load — whole envelopes only, never a
-     partial operation.
+     D's `move` + `draw_claim_failed`): `<len>:<crc32>\t<json>\n` — length
+     **and** CRC-32 checksum both verified, alongside terminator, parse,
+     and the seq/version chain, before any record is folded. Torn-tail
+     crash safety: truncate at the first record failing
+     framing/checksum/parse (whole envelopes only, never a partial
+     operation; writer resumes at the truncated EOF reusing its seqs,
+     which were never acked); a framing-valid but chain-inconsistent
+     envelope fails the load loudly instead of being truncated.
+     `append_operation` is idempotent on `op_id` (identical retry ⇒
+     no-op returning persisted seqs; conflicting payload ⇒ loud
+     `error(persistence)`) — identical semantics in the PG provider.
   2. **Record/snapshot/metadata replacement** (`record.json`, snapshot
      cache, user/session files, `_meta/format`) — **atomic replacement**,
      POSIX procedure:
@@ -88,7 +96,10 @@ Adapters selected at startup by validated config + Cargo features
   multi-event operation envelope — all its `game_events` rows insert in
   one transaction, multiplayer.md §7.3).
 - `GameRepository::append_operation(envelope)` semantics identical across
-  providers — session logic never learns which adapter is active.
+  providers — session logic never learns which adapter is active:
+  all-or-nothing per envelope (file: framed length+CRC record + fsync;
+  PG: one transaction), idempotent on `op_id`, loud on conflicting
+  duplicate (multiplayer.md §7.3).
 
 ### 4. Redis: ephemeral roles only (later phase)
 

@@ -492,3 +492,95 @@ explicit project-owner approval; P0 spikes S-S1/S-S2 still pending at P0;
 the §6 clock-recovery clamp value remains a recorded config decision.
 Stopped here — **no Phase 0 / implementation work started; awaiting
 explicit project-owner approval.**
+
+---
+
+## 11. Final protocol, versioning and persistence consistency round (round 7)
+
+Documentation-only tightening of the round-6 architecture (no source,
+manifests, dependencies, or configuration touched; no implementation phase
+begun; FIDE draw-claim semantics, repetition identity, rules-library and
+AI-engine decisions all preserved). Round-6 wording superseded by this
+round: "`game_version` increments by exactly 1 per persisted non-position
+state transition" (now per committed logical operation) and "outcome B …
+the ack carries no `applied_*` fields" with nothing else (B now carries
+the current triple). All other round 1–6 decisions stand.
+
+1. **`game_version` counting rule (multiplayer.md §5.2, §5.7 table; ADR-0006
+   D-3).** Chosen: **+1 per committed logical operation (envelope) iff its
+   fold changes any non-position state, at most +1 per envelope** however
+   many non-position transitions it folds (outcome D whose move also ends
+   the game: terminal + ledger insertion ⇒ +1 total). `server_seq` stays
+   +1 per persisted event including inside envelopes; `pos_version` +1 iff
+   a move is applied (== applied-move count). A normative per-operation
+   increment table now covers creation (all-zero, Waiting), `start`
+   (+1/+0/+1), plain move (+1/+1/0), game-ending move (+1/+1/+1), claims
+   A (+1/0/+1), B (0/0/0), C (+1/0/+1), D (+2/+1/+1), resign and timeout
+   (+1/0/+1 each), penalty born-applied/waived (counted in the C/D
+   envelope), deferred `clock_penalty_applied` (+1/0/+1 per entry
+   envelope),    offer/accept, other terminal transitions, and ephemeral
+   clock changes (ticks/display/pause: nothing persisted, §6)).
+2. **Outcome-B acknowledgements (multiplayer.md §5.2 ack row, §5.4, §5.5,
+   §5.7 B, §8).** B persists nothing and its error ack carries no
+   `applied_*`; instead it carries the **current triple**
+   `current_server_seq`/`current_pos_version`/`current_game_version` —
+   authoritative values at rejection time, never incremented. All
+   non-persisting rejections (stale/illegal/turn) follow the same shape.
+   Clients distinguish by error code: `stale` ⇒ position behind ⇒ rollback
+   + resync; other rejections (B included, position precondition matched)
+   ⇒ inadmissible-but-in-sync when the triple equals the client's
+   last-applied values (no rollback for B — intended moves are never
+   optimistically applied — and no snapshot); triple ahead ⇒ delta resync
+   via `hello.last_seq`, snapshot only per the existing §5.3 rule. No
+   event is created to acknowledge an inadmissible request.
+3. **File envelope framing & recovery (multiplayer.md §7.1–§7.4; ADR-0005
+   §2–§3; overview §8.1).** Record format fixed as
+   `<len>:<crc32>\t<json>\n` (length **and** CRC-32 IEEE, both verified
+   with terminator/parse/chain before folding). Recovery folds up to the
+   last record passing all framing + chain checks (consecutive seqs,
+   matching `base_*`, unseen `op_id`, consistent version fold); the first
+   framing/CRC/length/parse failure truncates that record and all
+   following bytes (single-writer sequential appends ⇒ nothing acked can
+   follow a torn record), while a framing-valid chain inconsistency fails
+   the load loudly. Writer resumes at the truncated EOF reusing the torn
+   envelope's never-acked seqs (gapless). Duplicate `op_id`: identical
+   payload ⇒ idempotent no-op returning persisted seqs; conflicting ⇒
+   `error(persistence)` — in both providers, PG inside the same single
+   transaction. fsync remains durability-only; all-or-nothing visibility
+   (outcome D entirely or not at all) comes from framing/transaction.
+4. **Clock-penalty lifecycle (multiplayer.md §5.7 "Time penalty", §6, §7.5).**
+   Born states are now explicit from `clock_application`:
+   `applied_at_persist` ⇒ born `applied` (no separate event; persist →
+   fold → ack ordering, crash-safe at both windows); `deferred` ⇒ born
+   `pending`, transitioning only via its own persisted
+   `clock_penalty_applied` envelope in the ordered catch-up procedure
+   (append+fsync **before** fold; crash mid-catch-up resumes the pending
+   suffix); `waived_no_clock` ⇒ born waived (no-clock games only; the
+   MVP deviation from full FIDE §9.5.3 is retained verbatim). Never-lost/
+   never-twice: `penalty_id` = originating `op_id` inside the same
+   envelope; claim `cmd_id`s retained un-evicted in-session (§5.5) and the
+   applied-`cmd_id` index rebuilt from envelopes on recovery (§7.5) —
+   closing the outcome-C retry hole; fold transitions out of `pending`
+   only, duplicates are no-ops.
+
+**Tests:** multiplayer.md §10 revised (game-server row: full §5.2-table
+coverage incl. D-ending-move `game_version` +1 total, B-ack triple,
+claim-`cmd_id` retention + rebuilt index, mid-catch-up crash resume;
+framing suite: bad length/CRC/terminator/parse truncation + gapless
+resume, loud chain failure, duplicate-`op_id` cases both providers;
+integration row: rejected-vs-stale resync flows) and roadmap P3 acceptance
+updated to match (framing tests, B triple, catch-up crash/retry cases).
+
+**Files changed in round 7:** `multiplayer.md` (§5.2 incl. new increment
+table, §5.4, §5.5, §5.7, §6, §7.1–§7.5, §8, §10),
+`implementation-roadmap.md` (P3), `decisions/0005-persistence.md` (§2–§3),
+`decisions/0006-protocol-and-auth.md` (D-3), `overview.md` (§8.1),
+`review-notes.md`. **No change** to ADR-0001/0002/0003/0004/0007/0008,
+`platform-support.md`, any Rust source, `Cargo.toml`/`Cargo.lock`,
+dependencies, or configuration.
+
+**Remaining unresolved:** none new. Pre-existing gates stand: ADR-0002
+and ADR-0008 still require explicit project-owner approval; P0 spikes
+S-S1/S-S2 pending at P0; §6 recovery-clamp value remains a config
+decision. Stopped here — **no Phase 0 / implementation work started;
+awaiting explicit project-owner approval.**

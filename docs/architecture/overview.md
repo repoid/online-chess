@@ -431,7 +431,9 @@ Repository traits (`UserRepository`, `SessionRepository`, `GameRepository`,
 `MatchmakerRepository`) in `game-server`; adapters chosen by validated
 config. File provider: single writer per game (tokio mutex), atomic
 temp+fsync+rename writes (POSIX procedure incl. parent-directory fsync —
-ADR-0005 §2), format-version header, torn-tail truncation on
+ADR-0005 §2), format-version header, framed envelope records (length +
+CRC-32 verified; torn-tail truncation at the first framing-invalid
+record, loud failure on chain-inconsistent records) on
 recovery. **Redis is ephemeral-only** — never a durability strategy for game
 data. Provider switching is an explicit, checksummed operator migration;
 providers refuse foreign layouts (no silent overwrite).

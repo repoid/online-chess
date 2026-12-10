@@ -55,21 +55,32 @@ resolves it and pins every sequence semantic.
   reject the replay — at-most-once *application* always holds;
   replayed-success-ack holds only within cache lifetime. Documented
   honestly (multiplayer.md §5.5, §7.5).
-- **Three versions** (round 6 — replaces the round-3 two-version wording):
+- **Three versions** (round 6 — replaces the round-3 two-version wording;
+  counting rule fixed in round 7):
   per-game **`server_seq`** (every persisted event, +1 each — resync
   anchor, ack watermark) vs per-game **`pos_version`** (chess position
   only: +1 iff a move is applied, so it equals the applied-move count;
   terminal/status/penalty events never increment it) vs per-game
-  **`game_version`** (non-position game state only: +1 per status
-  transition and per penalty-ledger change; pure moves do not increment
-  it). Full definitions: multiplayer.md §5.2; draw-claim outcome effects:
+  **`game_version`** (non-position game state only: **+1 per committed
+  logical operation** iff its fold changes any non-position state —
+  status, draw-offer state, penalty ledger — **at most +1 per operation
+  envelope** however many non-position transitions it folds; pure moves
+  do not increment it). Full definitions and the per-operation increment
+  table: multiplayer.md §5.2; draw-claim outcome effects:
   §5.7. Stale `cmd` (`expected_pos != pos_version`, position-dependent
-  kinds only) ⇒ `error(stale, {pos_version})`; client rolls back
+  kinds only) ⇒ `error(stale, {current triple})`; client rolls back
   optimistic state and resyncs by `server_seq` — no server-side
   auto-replay. An unrelated clock, presence, or penalty-ledger event
   (advancing `server_seq`/`game_version`, not `pos_version`) never makes
-  a pending move or claim stale. Acks carry post-operation
+  a pending move or claim stale. Acks for persisted operations carry
+  post-operation
   `applied_server_seq`/`applied_pos_version`/`applied_game_version`;
+  acks that persist nothing (outcome B, stale/illegal rejections) carry
+  instead the **current, unchanged** triple
+  (`current_server_seq`/`current_pos_version`/`current_game_version`) and
+  no `applied_*` — the client distinguishes *rejected* from *stale* by
+  error code and resyncs by delta when the triple is ahead of its
+  watermark, without a forced snapshot (multiplayer.md §5.5);
   multi-event operations persist as one operation envelope with
   consecutive seqs (multiplayer.md §7.3).
 - Snapshot-vs-delta decision and reconnection: multiplayer.md §5.3, §4.2–4.3.
