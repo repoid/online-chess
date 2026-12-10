@@ -584,3 +584,70 @@ and ADR-0008 still require explicit project-owner approval; P0 spikes
 S-S1/S-S2 pending at P0; §6 recovery-clamp value remains a config
 decision. Stopped here — **no Phase 0 / implementation work started;
 awaiting explicit project-owner approval.**
+
+## 12. File persistence recovery safety review (round 8)
+
+**Superseded (round 7 §7.3):** "first framing/CRC/length/parse failure ⇒
+truncate there and all following bytes." A complete record with invalid
+CRC/JSON at EOF may be a corrupted **acknowledged** operation; EOF position
+does not prove it was never committed, so it must not be silently truncated.
+
+**Decision (normative in multiplayer.md §7.3, round-8 decision table):**
+recovery validates the log **read-only** (no mutation during validation, no
+writer yet) and classifies the first failing record: **A — incomplete
+trailing envelope** (EOF before the complete `<len>:<crc32>\t` prefix,
+declared payload length, or terminating `\n`; all preceding records valid;
+tail runs to EOF unterminated) ⇒ truncate to its start offset, fsync,
+resume writer gapless (never completed/fsync'd/acked, so safe);
+**B — complete but invalid envelope** (`\n`-terminated record failing
+header/length/CRC/JSON/structure) ⇒ fail that game's load, preserve the log
+byte-for-byte, no truncation/skip; **C — chain/semantic inconsistency**
+(non-consecutive seqs, invalid base seq/versions, conflicting duplicate
+`op_id`, invalid version transition, envelope-invariant violation) ⇒ same
+fail-and-preserve. Completeness is judged first (EOF before terminator =
+A even if partial bytes also fail CRC/parse); a present terminator makes
+the record complete, so length/CRC/JSON failures are B, never A; even at
+EOF. Clean EOF after a valid record is success.
+
+**Corruption preservation:** on B/C the original stays read-only in place,
+byte-for-byte; recovery performs no copy-repair/truncate/rewrite/rename/
+skip; a structured report names game id, path, record ordinal (1-based),
+start offset, class, and expected-vs-actual detail; no `GameSession`/per-
+game writer is created and the game is quarantined in memory (writer can
+never append to the corrupt log; other games unaffected). Resumption needs
+explicit operator action — restore from verified backup (or operator-side
+manual repair after copying the original aside), then re-validate
+read-only from offset 0. CRC-32 remains corruption detection, not
+anti-tamper evidence.
+
+**Tests (multiplayer.md §10, roadmap P3):** (1) incomplete final envelope
+after interrupted write ⇒ truncate+resume; (2) complete final envelope, bad
+CRC ⇒ fail, unchanged; (3) complete final envelope, bad JSON ⇒ fail,
+unchanged; (4) earlier-envelope corruption + valid later records ⇒ fail at
+first corrupt record, unchanged; (5) valid CRC, invalid chain ⇒ fail,
+unchanged; (6) valid log + partial tail ⇒ prior ops recovered, only tail
+truncated; (7) every acknowledged operation present after recovery.
+Corruption cases assert original bytes unchanged.
+
+**Consistency re-checked (§4):** outcome D still both-events-or-neither
+(incomplete record = single framed unit truncated whole; complete-invalid =
+loud failure, never a partial fold); PG one-transaction `append_operation`
+semantics unchanged and consistent with the logical operation model;
+`server_seq`/`pos_version`/`game_version` Round 7 definitions untouched;
+clock-penalty replay/exactly-once unchanged (catch-up crash now words as
+incomplete/uncommitted class-A); no FIDE draw-claim correction regressed
+(A–D outcomes, penalty ledger, repetition identity intact).
+
+**Files changed (round 8):** `multiplayer.md` (§7.2 torn-tail bullet
+rewritten as class-A-only; §7.3 recovery bullet replaced by read-only
+three-class scan + decision table + corruption-preservation procedure +
+writer-resume restatement; §5.7 catch-up crash wording; outcome-D crash
+table cases 1–2; §7.4 step 2; §10 file-recovery tests),
+`decisions/0005-persistence.md` (§2 recovery rule), `overview.md` (§8.1
+recovery summary), `implementation-roadmap.md` (P3 acceptance framing tests
++ outcome-D mid-envelope wording), and this note.
+
+**Remaining unresolved:** none new. Pre-existing gates stand: ADR-0002 and
+ADR-0008 approval; P0 spikes S-S1/S-S2; §6 clamp config value. No source,
+Cargo, dependency, or configuration files changed. Stopped here — **no
+Phase 0 started; awaiting explicit project-owner approval.**

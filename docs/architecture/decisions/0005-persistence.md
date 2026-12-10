@@ -43,12 +43,20 @@ Adapters selected at startup by validated config + Cargo features
      (multiplayer.md §7.3: ≥1 events with consecutive seqs, e.g. outcome
      D's `move` + `draw_claim_failed`): `<len>:<crc32>\t<json>\n` — length
      **and** CRC-32 checksum both verified, alongside terminator, parse,
-     and the seq/version chain, before any record is folded. Torn-tail
-     crash safety: truncate at the first record failing
-     framing/checksum/parse (whole envelopes only, never a partial
-     operation; writer resumes at the truncated EOF reusing its seqs,
-     which were never acked); a framing-valid but chain-inconsistent
-     envelope fails the load loudly instead of being truncated.
+     and the seq/version chain, before any record is folded. Recovery
+     (round 8, multiplayer.md §7.3 decision table): the log is validated
+     **read-only** first. Only a demonstrably incomplete trailing envelope
+     (EOF before the complete prefix, declared payload, or terminator; all
+     preceding records valid) is truncated whole and fsync'd (writer
+     resumes there reusing its never-acked seqs). A **complete** record with
+     bad length/CRC/JSON/structure, and any chain/semantic inconsistency,
+     are corruption: the load fails with a game/offset/class report, the
+     original log is preserved byte-for-byte in place, no session/writer is
+     created for that game, and resumption requires operator restoration
+     from backup/manual repair — acknowledged history is never silently
+     truncated or discarded. (Round 7's "first framing failure ⇒ truncate"
+     rule is superseded.) CRC-32 detects corruption; it is not an
+     anti-tampering guarantee.
      `append_operation` is idempotent on `op_id` (identical retry ⇒
      no-op returning persisted seqs; conflicting payload ⇒ loud
      `error(persistence)`) — identical semantics in the PG provider.
