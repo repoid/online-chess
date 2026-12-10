@@ -140,18 +140,24 @@ absence means a current-position claim (§5.7).
 |---|---|---|---|
 | `ConnectionId` | server | per connection | routing, `replaced` events, logs |
 | `cmd_id` | **client** | per client session | **idempotency key**: ack correlation + duplicate suppression |
-| client `seq` | client | per game | `hello.last_seq` — highest server **event** `seq` the client has applied |
-| server event `seq` | server | **per game**, monotonic from 1 | total order of **all** authoritative events; resync anchor; ack watermark |
-| `pos_version` | server | **per game**, monotonic from 0 | **position/game-status version**: increments *only* on state-changing events (`start`, `move`, `resign`, `draw_result`, `draw_claimed`, `timeout`) — **not** on clock ticks, presence, or other non-mutating events. Staleness anchor for `move` commands and optimistic-move checks |
-| `ack` | server | per command | `{ cmd_id, ok \| error, applied_seq?, applied_pos? }` — echoed `cmd_id`, so the client correlates without counting |
+| client `seq` | client | per game | `hello.last_seq` — highest `server_seq` the client has applied (client-local name for the same watermark) |
+| `server_seq` | server | **per game**, monotonic from 1 | **Total order of persisted events**: increments by exactly 1 for *every* persisted event (including record events such as `draw_claim_failed` and terminal events); never reused, gapless within a game's log (see the operation-envelope rule, §7.3). Resync anchor and ack watermark. Wire names carrying it: event `seq`, `hello.last_seq`, snapshot `as_of_server_seq`, ack `applied_server_seq` — all are the same `server_seq` watermark |
+| `pos_version` | server | **per game**, monotonic from 0 | **Chess-position version only** (round 6 — replaces the round ≤5 "position/game-status" definition): increments by exactly 1 **iff the authoritative chess position changes**, which in this protocol happens iff exactly one move is applied (a normal `move`, outcome D's move, a move that also ends the game). Invariant: `pos_version` equals the number of moves applied so far. It does **not** increment on terminal-status events (`draw_claimed`, `resign`, `draw_result`, `timeout`, abort), on `start` (creation sets it to 0, the initial position), on clock ticks, presence, penalty-ledger changes, or any other non-position event. Staleness anchor for position-dependent commands (`move`, `draw_claim`) and optimistic-move checks |
+| `game_version` | server | **per game**, monotonic from 0 | **Non-position game-state version** (new in round 6): increments by exactly 1 per persisted non-position state transition — `start` (Waiting→Active), terminal-status transitions (`draw_claimed`, `resign`, `draw_result`, `timeout`, abort, and a move event that itself ends the game), each `draw_claim_failed` (clock-penalty ledger insertion, §5.7), and each deferred `clock_penalty_applied` (§5.7). Pure position moves that do not end the game do not increment it. Creation sets it to 0. Carried in snapshots/acks so clients can observe status/penalty-ledger changes; it is **not** a staleness gate (see below) |
+| `ack` | server | per command | `{ cmd_id, ok \| error, applied_server_seq?, applied_pos_version?, applied_game_version? }` — echoed `cmd_id`, so the client correlates without counting. The `applied_*` fields report the versions **after** the command's operation envelope (§7.3) is applied; they are omitted when the command appended no event (outcome B, §5.7) |
 
-**Two versions, distinct roles.** Event `seq` orders *every* authoritative
+**Three versions, distinct roles.** `server_seq` orders *every* persisted
 event and is the resync/watermark anchor (`hello.last_seq`, deltas,
-snapshots). `pos_version` orders only *position/game-status-changing*
-events. Consequences: a clock tick, presence change, or draw-offer event
-advancing `seq` must **never** make a client's pending `move` stale — move
-staleness is judged solely by `expected_pos` vs `pos_version`. `hello`,
-deltas, and acks still track `seq`; snapshots carry both.
+snapshots). `pos_version` counts *applied moves only*. `game_version`
+counts *non-position game-state transitions only* (status changes and
+penalty-ledger changes). Consequences: a clock tick, presence change,
+draw-offer event, `draw_claim_failed` record event, or terminal status
+change advancing `server_seq` (and possibly `game_version`) must **never**
+make a client's pending `move` stale — move/draw-claim staleness is judged
+solely by `expected_pos` vs `pos_version`. `hello`, deltas, and acks still
+track `server_seq`; snapshots carry all three versions. Per-outcome
+`pos_version`/`game_version`/`server_seq` effects for draw claims are
+tabulated in §5.7.
 
 ### 5.3 hello / welcome / sync decision
 
@@ -162,12 +168,16 @@ deltas, and acks still track `seq`; snapshots carry both.
   - `game_id` absent → no game yet (lobby mode); nothing to sync.
   - `last_seq` absent, or `last_seq == 0`, or the server no longer retains
     events from `last_seq + 1` (retention window/pruning) → **full
-    `snapshot`** (authoritative state + `as_of_seq` + `pos_version`).
-  - Retained events `last_seq+1 ..= current_seq` exist → **delta**: those
-    events only, in order.
-  - `last_seq > current_seq` (client ahead — corrupt/bogus) → full snapshot.
-- The client applies events until its local `seq` equals `as_of_seq`, then
-  enters `Live`. Optimistic moves are re-checked against the snapshot:
+    `snapshot`** (authoritative state + `as_of_server_seq` + `pos_version`
+    + `game_version` + pending clock penalties/applied penalty ledger,
+    §5.7). `as_of_server_seq` always lands on an operation-envelope
+    boundary (§7.3) — never mid-operation.
+  - Retained events `last_seq+1 ..= current server_seq` exist → **delta**:
+    those events only, in order.
+  - `last_seq > current server_seq` (client ahead — corrupt/bogus) → full
+    snapshot.
+- The client applies events until its local `seq` equals `as_of_server_seq`,
+  then enters `Live`. Optimistic moves are re-checked against the snapshot:
   divergence ⇒ rollback to server state (overview §6).
 
 ### 5.4 Command pipeline (server, per command)
@@ -180,24 +190,33 @@ recv cmd
  → seat check: user ∈ seats of game?
  → status check: game Active?  (per-kind rules, e.g. resign needs Active)
  → turn check (move kinds): color to move == user's seat?
- → stale check (position-dependent kinds, i.e. `move`):
-      cmd.expected_pos != pos_version → error(stale, {pos_version})
-      (compared against the POSITION version, not event seq — clock/presence
-       events never make a move stale; the move is NOT auto-replayed)
- → legality check via chess-core (authoritative)
- → draw_claim kinds: claim validation (§5.7) — simulated on a copy of
-      position/history; authoritative state mutates only per the outcome
-      (A/B/C: never; D: the intended move is played)
- → PERSIST event (fsync — §7) → append + assign seq
-      (state-changing kinds also bump pos_version)
- → in-memory state update (session)
- → broadcast event to sink; store ack; send ack to command's connection
+  → stale check (position-dependent kinds, i.e. `move` and `draw_claim`):
+       cmd.expected_pos != pos_version → error(stale, {pos_version})
+       (compared against the POSITION version only — never `server_seq`,
+        never `game_version`; clock/presence/penalty/status events never
+        make a move or claim stale; the move is NOT auto-replayed)
+  → legality check via chess-core (authoritative)
+  → draw_claim kinds: claim validation (§5.7) — simulated on a copy of
+       position/history; authoritative state mutates only per the outcome
+       (A/B/C: never; D: the intended move is played)
+  → PERSIST operation envelope (fsync/commit — §7.3): assign consecutive
+       `server_seq` values inside the envelope; a move-bearing event bumps
+       `pos_version` once per applied move; status/penalty-ledger events
+       bump `game_version` (§5.2, §5.7 outcome table)
+  → in-memory state update by folding the envelope (session)
+  → broadcast the envelope's events to sink; store ack; send ack
+    (with applied_server_seq / applied_pos_version / applied_game_version)
+    to the command's connection
 ```
 
 **Acknowledgements:** every `cmd` gets exactly one `ack` (or a protocol
-error). `applied_seq` + `applied_pos` let the client fold the ack into its
-event watermark **and** confirm/refresh its optimistic-move position
-version. Fire-and-forget commands are not used in v1.
+error). `applied_server_seq` + `applied_pos_version` +
+`applied_game_version` let the client fold the ack into its event watermark
+**and** confirm/refresh its optimistic-move position version and
+status/penalty-ledger version. For multi-event operations (outcome D) the
+`applied_*` fields report the versions **after the whole envelope**;
+`applied_server_seq` is the envelope's last event's `server_seq`.
+Fire-and-forget commands are not used in v1.
 
 ### 5.5 Duplicates, stale commands, evicted idempotency entries
 
@@ -212,18 +231,21 @@ version. Fire-and-forget commands are not used in v1.
   honestly: an evicted duplicate produces a *rejection ack*, not a replayed
   success ack.
 - **Duplicate events on the client:** client discards any event with
-  `seq <= last_applied` (network replay, resync overlap).
+  `server_seq <= last_applied` (network replay, resync overlap).
 - **Stale command:** `expected_pos` ≠ current `pos_version` ⇒
   `error(stale, {pos_version})`; the client rolls back its optimistic move,
-  applies what it missed (delta by `seq`, else snapshot), and the player may
-  replay — no server-side auto-replay. An unrelated event that advanced
-  `seq` but not `pos_version` never triggers this.
+  applies what it missed (delta by `server_seq`, else snapshot), and the
+  player may replay — no server-side auto-replay. An unrelated event that
+  advanced `server_seq` and/or `game_version` but not `pos_version` (clock
+  tick, presence, `draw_claim_failed`, terminal status) never triggers this.
 - **Optimistic-move interplay:** the client applies the move locally and
-  bumps its `pos_version`; `ack(ok)` with `applied_pos` confirms it; on
-  `error(stale)` — or a post-reconnect `pos_version` mismatch in the
-  snapshot/welcome — the optimistic move rolls back to server state
-  (overview §6). Reconnect sync is anchored on `seq` (hello/deltas);
-  `pos_version` only gates further moves.
+  bumps its *predicted* `pos_version` (+1); `ack(ok)` with
+  `applied_pos_version` confirms or corrects it; on `error(stale)` — or a
+  post-reconnect `pos_version` mismatch in the snapshot/welcome — the
+  optimistic move rolls back to server state (overview §6). Reconnect sync
+  is anchored on `server_seq` (hello/deltas); `pos_version` only gates
+  further position-dependent commands; `game_version` is observational
+  (status/penalty sync) and never gates a move or claim.
 
 ### 5.6 Ping/pong
 
@@ -261,22 +283,64 @@ Claim by the other player ⇒ outcome **B** (`not_to_move`).
                           replay into a COPY of Position + GameHistory;
                           target = the copy's resulting position
                           illegal/malformed move            → outcome B
- 4. evaluate on the target position:
-      threefold  → count occurrences (placement + side to move + castling
-                   + ep rights; the target itself counts as one occurrence)
-      fifty_move → halfmove clock ≥ 100 ?
-      threshold met → outcome A;  else → outcome C (no intended move)
-                   or outcome D (legal intended move)
+  4. evaluate on the target position:
+       threefold  → count occurrences of the target's RepetitionKey (below;
+                    the target itself counts as one occurrence)
+       fifty_move → halfmove clock ≥ 100 ?
+       threshold met → outcome A;  else → outcome C (no intended move)
+                    or outcome D (legal intended move)
 ```
 
-**Outcomes (FIDE §9.5.2 / §9.5.3):**
+**Repetition identity (`RepetitionKey`, chess-core — FIDE position sameness):**
+threefold/fivefold counting compares positions by this key, and nothing else:
 
-| Outcome | Condition | Events appended | Board / history | `pos_version` |
-|---|---|---|---|---|
-| **A. Granted** (§9.5.2) | threshold met — current **or** intended-move mode | single terminal `draw_claimed { rule, claimer, intended_move? }` — **no `move` event** | **unchanged** — intended move is never played | +1 (terminal draw event) |
-| **B. Rejected, no state change** | illegal/malformed intended move, or wrong player | **none** (ack only) | unchanged | unchanged |
-| **C. Failed current-position claim** (§9.5.3) | threshold not met on the current position | record event `draw_claim_failed { rule, claimer, reason }` | unchanged (no move made) | unchanged |
-| **D. Failed intended-move claim, legal move** (§9.5.3) | intended move legal, threshold not met | `move` event, then record `draw_claim_failed { rule, claimer, intended_move, reason }` | the move **is played** | +1 (move event) |
+```text
+RepetitionKey = {
+  piece_placement,         // every piece: square, color, type
+  side_to_move,
+  castling_availability,   // the set of castling rights (K/Q/k/q) still
+                           // available — rights not yet lost because the
+                           // king/rook has moved or been captured,
+                           // regardless of whether castling is legal to
+                           // play *this* turn (e.g. while in check)
+  en_passant_availability  // Some(target_square) ONLY if at least one legal
+                           // en-passant capture exists in this position;
+                           // otherwise None
+}
+```
+
+Excluded from the key: halfmove clock and fullmove number (the fifty-move
+rule reads the halfmove clock separately), clocks, and move history beyond
+the position itself.
+
+**En-passant normalization (critical):** a FEN representation records an
+en-passant target square after *every* double pawn push, whether or not any
+pawn can capture it — and even when a capture looks possible but is illegal
+(e.g. the capturing pawn is pinned, or the capture would expose its own king
+to discovered check). That recorded FEN square is **not** part of repetition
+identity. The key carries `Some(square)` **only where an en-passant capture
+is legally available** (a pawn of the side to move can capture en passant
+and doing so is legal); otherwise it carries `None`, so two positions
+differing only in a non-capturable/illegal FEN en-passant square are the
+**same** position for repetition, while positions differing in a genuinely
+available en-passant capture are **different**. `GameHistory`'s Zobrist hash
+is computed over this normalized key (the en-passant hash component is mixed
+in only under the same condition) — if the rules library's raw hash includes
+the FEN en-passant square unconditionally, the facade normalizes (legality
+of an en-passant capture is decided by chess-core move generation, including
+pins/discovered checks), because history management is application-owned
+(overview §4). Test cases: roadmap P1 ("Repetition identity").
+
+**Outcomes (FIDE §9.5.2 / §9.5.3)** — version effects per §5.2 (`pos_version`
+= applied-move count; `game_version` = non-position transitions;
+`server_seq` advances once per persisted event):
+
+| Outcome | Condition | Events appended (one operation envelope, §7.3) | Position change | `server_seq` | `pos_version` | `game_version` |
+|---|---|---|---|---|---|---|
+| **A. Granted** (§9.5.2) | threshold met — current **or** intended-move mode | single terminal `draw_claimed { rule, claimer, intended_move? }` — **no `move` event** | **No** — intended move is never played | +1 | **Unchanged** | +1 (Active→Finished) |
+| **B. Inadmissible** | illegal/malformed intended move, or wrong player (`not_to_move`) | **none** (ack only) | No | unchanged (no persisted event) | **Unchanged** | unchanged |
+| **C. Failed current-position claim** (§9.5.3) | threshold not met on the current position | record event `draw_claim_failed { rule, claimer, reason, penalty }` | No (no move made) | +1 | **Unchanged** | +1 (penalty-ledger insertion) |
+| **D. Failed intended-move claim, legal move** (§9.5.3) | intended move legal, threshold not met | `move` event, then record `draw_claim_failed { rule, claimer, intended_move, reason, penalty }` — consecutive `server_seq` values inside one envelope | **Yes — exactly one move** | +2 (one per event) | **+1 exactly once** (the move) | +1 (penalty-ledger insertion; the `move` event itself adds none unless it also ends the game) |
 
 **A — granted (both modes, FIDE §9.5.2):** the game is **immediately drawn
 and the intended move is NOT played**. The authoritative position — board
@@ -284,39 +348,104 @@ placement, side to move, castling rights, en-passant square, halfmove
 counter — and `GameHistory` are preserved **exactly as they were before the
 claim**; the intended move is recorded only as claim metadata inside the
 `draw_claimed` event. An intended-move grant therefore emits **no `move`
-event** — `pos_version` increments once, via the terminal `draw_claimed`
-event (status change), not as though a move had been applied.
-`GameStatus → Finished(Draw)`; normal persist → memory → broadcast →
-ack(`ok`, `applied_seq`, `applied_pos`).
+event** and leaves the chess position unchanged, so **`pos_version` is
+unchanged** (round 6: the terminal status transition increments
+`game_version`, never `pos_version`).
+`GameStatus → Finished(Draw)`; persist (one-event envelope) → memory →
+broadcast → ack(`ok`, `applied_server_seq` = the `draw_claimed` seq,
+`applied_pos_version` = unchanged pos_version, `applied_game_version` =
+prior +1).
 
-**B — rejected, no state change:** illegal or malformed intended move, or
-wrong player ⇒ `error` ack with reason (`illegal_intended_move |
-not_to_move`); no event, no log entry, no broadcast; board, history, `seq`,
-`pos_version` unchanged. *Compliance note:* FIDE §9.5.3 governs incorrect
-claims whose intended move was **legal** (outcomes C/D); the illegal-move
-and wrong-player rejections are our explicit rule (OTB equivalent: the
-arbiter rules the claim inadmissible) — documented so §9.5.3 compliance is
-not overstated.
+**B — inadmissible, no state change:** illegal or malformed intended move,
+or wrong player ⇒ `error` ack with reason (`illegal_intended_move |
+not_to_move`); no event, no log entry, no broadcast; board, history,
+`server_seq`, `pos_version`, and `game_version` all unchanged (the ack
+carries no `applied_*` fields). *Compliance note:* FIDE §9.5.3 governs
+incorrect claims whose intended move was **legal** (outcomes C/D); the
+illegal-move and wrong-player rejections are our explicit rule (OTB
+equivalent: the arbiter rules the claim inadmissible) — documented so
+§9.5.3 compliance is not overstated.
 
 **C — failed current-position claim (FIDE §9.5.3):** the game **continues
 without a move**; a record event `draw_claim_failed { rule, claimer,
-reason }` is appended (`reason: no_repetition | halfmove_below_threshold`);
-the **opponent receives +2 minutes** (§6 clocks). Record events do not
-increment `pos_version` (no position/status change; clocks are not a
-`pos_version` input).
+reason, penalty }` is appended (`reason: no_repetition |
+halfmove_below_threshold`); the **opponent receives +2 minutes** (§6 clocks,
+penalty ledger below). The chess position is unchanged, so `pos_version`
+is unchanged; the penalty-ledger insertion increments `game_version` (+1)
+and the event increments `server_seq` (+1). Because `pos_version` did not
+move, the claimer's next move with the same `expected_pos` is **not**
+stale.
 
 **D — failed intended-move claim, legal move (FIDE §9.5.3):** the intended
-move **is made** — a normal `move` event (`pos_version` +1) — followed by
-the record event `draw_claim_failed { rule, claimer, intended_move,
-reason }`; the opponent receives **+2 minutes**.
+move **is made** — a normal `move` event — followed by the record event
+`draw_claim_failed { rule, claimer, intended_move, reason, penalty }`
+inside the **same operation envelope** (§7.3: consecutive `server_seq`
+values, one fsync/commit, one ack); the opponent receives **+2 minutes**.
+Exactly one move is applied: `pos_version` +1 exactly once, `game_version`
++1 (ledger insertion), `server_seq` +2. The ack reports the post-envelope
+versions (`applied_server_seq` = the `draw_claim_failed` seq; the `move`
+event is the immediately preceding seq) plus the failure `reason`. The
+move is never applied twice, and the envelope guarantees the claim outcome
+can never be replayed without its move or vice versa (§7.3 crash table).
 
-**Time penalty (§9.5.3):** +2 min to the opponent's remaining time on
-outcomes C and D. Clocks are server-authoritative (§6); the penalty is
-applied by the clocks module **within the same persist step** as the claim
-events (one fsync, one ack). Where a claim path ever ships before clocks
-are enabled, the penalty is recorded as metadata on the `draw_claim_failed`
-event (`penalty_secs: 120`) and in the ack, and applied when clocks are
-live — an explicit, recorded deferral, not a silent omission.
+**Time penalty (§9.5.3) — persistent ledger, applied exactly once:**
+outcomes C and D owe the opponent **+120 s**. Storing `penalty_secs: 120`
+alone does **not** satisfy this; the penalty is a durable ledger entry with
+a defined application protocol:
+
+- **Persisted instruction.** Every `draw_claim_failed` event (C and D)
+  carries the full penalty instruction, not just an amount:
+  `penalty: { penalty_id, beneficiary_color, beneficiary_user_id,
+  amount_secs: 120, basis_server_seq, clock_application }` in the event
+  body. `penalty_id` is the claim operation's `op_id` (§7.3) — stable
+  across crash/recovery because the envelope that created it is the
+  durable record. `basis_server_seq` is this event's own `server_seq`.
+  A game's time control (including "unlimited/no clock") is fixed at
+  creation; clock-*module* enablement is a deployment property that can
+  differ between sessions of the same game.
+- **Ledger (derived, rebuildable).** Per game, replaying the log folds
+  each `draw_claim_failed` into a ledger entry keyed by `penalty_id`:
+  `{ beneficiary, amount_secs, basis_server_seq, state }`, where `state`
+  ∈ `pending | applied | waived_no_clock`. The ledger is rebuilt by the
+  same replay that rebuilds position/`GameHistory` (§7.4) — it is never
+  stored only in memory — and snapshots carry it (§5.3), so a pending
+  penalty survives restart, replay, snapshot load, and reconnect.
+- **Clocks live at claim time.** `clock_application: applied_at_persist`
+  is recorded in the event; applying is part of the claim operation's
+  in-memory fold (opponent's remaining += 120 s, ledger entry → `applied`)
+  after the envelope is fsync'd/committed and before the ack (§7.3).
+  Replay of an `applied_at_persist` entry reproduces the same fold
+  exactly once (each persisted event folds once, in `server_seq` order),
+  so recovery cannot add the 120 s a second time.
+- **Clocks not (yet) implemented/enabled.** `clock_application: deferred`
+  is recorded and the entry stays `pending`: no remaining time is touched
+  (a game whose clock module is off is treated as not ticking for this
+  purpose). On the first session load/replay after clocks become
+  available — before any new command is accepted and before any snapshot
+  reflecting the game is sent — the session appends, per pending entry in
+  `basis_server_seq` order, a persisted `clock_penalty_applied {
+  penalty_id, beneficiary_color, amount_secs: 120 }` event (own envelope,
+  own `server_seq` +1, `game_version` +1, `pos_version` unchanged) and
+  folds it: entry → `applied`, remaining += 120 s on the §6 recovery
+  basis (`remaining_at_last_event` incl. the clamped offline delta).
+  Restart/replay then sees `pending → applied` in the log and never
+  re-applies; a duplicate `clock_penalty_applied` for an already-applied
+  `penalty_id` is a fold no-op (the fold transitions `pending → applied`
+  only), so application is **exactly once** under any number of
+  restarts/replays. Clients observe catch-up through the same event
+  stream/snapshot — never through a silently changed clock.
+- **No-clock games (documented MVP deviation).** If the game's time
+  control is unlimited/no-clock, there is no remaining time to augment:
+  the entry is recorded with `state: waived_no_clock` (still auditable in
+  the log, never pending forever, never caught up later). A whole game
+  played with clocks disabled is therefore a **documented MVP deviation
+  from full FIDE §9.5.3 clock-penalty behaviour** — the opponent's remedy
+  in that mode is the continuation/move outcome only. The deferred path
+  above exists for the narrower case "timed game, clock module not yet
+  live"; P3 ships clocks with claims (roadmap P3), so deferral is a
+  contingency, not the expected path. The ack for C/D reports the
+  penalty instruction (`penalty_id`, `amount_secs`, and
+  applied-vs-pending-vs-waived state) so no path is a silent omission.
 
 **Staleness/status interactions:** claims carry `expected_pos` and pass the
 §5.4 staleness check; a claim arriving after a terminal condition already
@@ -325,9 +454,13 @@ wins); a granted claim ends the game before any further precedence
 evaluation.
 
 **Reconnect:** outcomes A–D all flow through the event log with normal
-`seq` assignment; `hello.last_seq` deltas reproduce them exactly — a client
-reconnecting after outcome D replays the `move` event followed by the
-`draw_claim_failed` record event.
+`server_seq` assignment inside operation envelopes (§7.3);
+`hello.last_seq` deltas reproduce them exactly — a client reconnecting
+after outcome D replays the `move` event followed by the
+`draw_claim_failed` record event (consecutive seqs, same envelope), and a
+snapshot taken after recovery reports the same post-operation
+`pos_version`/`game_version` and penalty-ledger state as live replay
+(§7.4).
 ---
 
 ## 6. Clocks (server-authoritative)
@@ -345,9 +478,16 @@ reconnecting after outcome D replays the `move` event followed by the
   within grace window (§4.3) ⇒ clock paused (config); correspondence
   controls use per-move day budgets, no ticking.
 - Recovery after restart: `remaining_at_last_event ± (wall-clock delta
-  since last_event, clamped by config max_offline_recharge` — a reconnected
+  since last_event, clamped by config max_offline_recharge)` — a reconnected
   player never gains more than the configured cap. Exact clamp value is a
   gameplay/config decision recorded in review-notes.md.
+- **Draw-claim penalties (§9.5.3):** incorrect-claim +120 s penalties are
+  not a clock-module side effect; they are durable ledger entries folded
+  from `draw_claim_failed` events (§5.7 "Time penalty"). Live application,
+  deferred catch-up via persisted `clock_penalty_applied` events, and the
+  no-clock MVP deviation are defined there; clock recovery (§7.4) rebuilds
+  the ledger from the log and runs catch-up before accepting commands, so
+  a penalty is applied exactly once across restart/replay/reconnect.
 
 ---
 
@@ -358,81 +498,169 @@ reconnecting after outcome D replays the `move` event followed by the
 Per game, an **append-only event log** is the single source of truth:
 
 ```text
-events.jsonl     — one JSON envelope per event: {seq, type, body, wall_ts}
+events.jsonl     — one JSON operation envelope per line (§7.3):
+                   {op_id, cmd_id?, game_id, base_server_seq,
+                    events: [{seq, type, body, wall_ts}, ...]}
+                   (≥1 events, consecutive seqs; single-event operations
+                    are envelopes of length 1)
 record.json      — written once on terminal state (finished/aborted)
 _meta/format     — layout version + provider id
 ```
 
 Snapshots for fast load are a *cache* of the log (rebuildable); the log is
 authoritative in both file and PostgreSQL providers (PG: `game_events`
-table, `(game_id, seq)` unique).
+table, `(game_id, seq)` unique, one row per event, all rows of an operation
+sharing its `op_id` and inserted in one transaction — §7.3).
 
 ### 7.2 Durability guarantee (exact wording)
 
-**An event is fsync'd to storage before its `ack` is sent and before it is
-broadcast.** Therefore: ack received ⇒ event durable ⇒ present after any
+**An operation envelope is fsync'd to storage (file) / committed (PG)
+before its `ack` is sent and before any of its events are broadcast.**
+Therefore: ack received ⇒ the whole operation durable (all its events,
+their version effects, and any penalty-ledger entry) ⇒ present after any
 crash. Broadcast ordering is *after* persistence, never before — so a crash
-between persist and broadcast loses nothing durable; on recovery the event
-is replayed from the log to waiting/reconnecting clients via their `seq`
-watermark.
+between persist and broadcast loses nothing durable; on recovery the
+operation is replayed from the log to waiting/reconnecting clients via
+their `server_seq` watermark. A single fsync is a *durability* boundary for
+the envelope's bytes, not by itself an atomicity mechanism: all-or-nothing
+*visibility* of a multi-event operation comes from the framing/transaction
+rule in §7.3, not from fsync alone.
 
-- Cost accepted: one fsync per move. Chess games are move-sparse (seconds
-  between moves); cheap at MVP scale. Batched/async fsync is a future
-  optimization with a *weaker* guarantee and would be an explicit documented
-  downgrade.
-- **Partially written event (torn tail):** JSONL with `\n` terminators — a
-  crash mid-write leaves a truncated last line. Recovery: parse lines, stop
-  at the first line that fails to parse or lacks a terminator, truncate the
-  file there (logged). Since fsync precedes ack, no *acked* event can sit
-  in a torn tail.
+- Cost accepted: one fsync per operation (per move/claim). Chess games are
+  move-sparse (seconds between moves); cheap at MVP scale. Batched/async
+  fsync is a future optimization with a *weaker* guarantee and would be an
+  explicit documented downgrade.
+- **Partially written operation (torn tail):** JSONL with `\n` terminators,
+  one envelope per line — a crash mid-write leaves a truncated,
+  unterminated last line. Recovery: parse lines, stop at the first line
+  that fails to parse or lacks a terminator, truncate the file there
+  (logged). Since fsync precedes ack, no *acked* operation can sit in a
+  torn tail; an unacked torn envelope is discarded *whole* (§7.3).
 
-### 7.3 Atomicity of a transition (validate → persist → memory → broadcast)
+### 7.3 Atomicity of a transition — operation envelopes (validate → persist → memory → broadcast)
 
-- Validation and the memory update happen **inside the single `GameSession`
-  task** — one owner, no lock contention: the session applies a command,
-  awaits `append_event(...)` (fsync'd), then updates its in-memory state,
-  then emits to the sink. A crash after fsync but before the memory update
-  is fine: recovery replays the log from scratch.
-- If persistence *fails* (disk error) the command is rejected with
-  `error(persistence)` — in-memory state is untouched (the memory update is
-  sequenced after the persist await).
+Multi-event operations (outcome D: `move` + `draw_claim_failed`) must be
+all-or-nothing: replay must never expose the move without the claim outcome
+and its penalty, nor the penalty without the move. The mechanism is an
+**operation envelope** — the unit of persistence is one server-side
+operation, not one event:
+
+```text
+OperationEnvelope = {
+  op_id: uuid,                 // server-generated; also the penalty_id of
+                               // any draw_claim_failed it contains (§5.7)
+  cmd_id: uuid?,               // client command that caused it, if any
+  game_id,
+  base_server_seq,             // seq before this operation (0 if none)
+  base_pos_version, base_game_version,
+  events: [ {seq, type, body, wall_ts}, ... ]   // consecutive seqs,
+                               // base_server_seq+1 .. in order
+}
+```
+
+- Normalization: **every** command's persisted effects are one envelope
+  (length 1 for a plain move/outcome A/outcome C; length 2 for outcome D).
+  `server_seq` values are allocated inside the envelope under the session
+  task's serialization, before the write, so a committed operation's seqs
+  are always consecutive and gapless.
+- **File provider:** the envelope is appended as **one JSONL line**
+  (single framed write, `\n`-terminated) then fsync'd. All-or-nothing
+  visibility comes from the framing rule (§7.2 torn tail): a line that is
+  unterminated or fails to parse is truncated whole on recovery — partial
+  bytes from an interrupted write are never replayed as a partial
+  operation. (A fully-written line whose fsync was still pending at power
+  loss may simply be absent after recovery; that is indistinguishable from
+  "never persisted" and safe, because no ack was sent before fsync
+  returned.)
+- **PG provider:** `append_operation(envelope)` inserts all event rows
+  (sharing `op_id`) in **one transaction** under the unique
+  `(game_id, seq)` constraint. Uncommitted ⇒ zero rows visible; commit ⇒
+  all rows visible. A duplicate-key violation on retry means the operation
+  was already persisted (idempotent append, keyed by `op_id`/`seq`).
+- Validation and the memory update happen **inside the single
+  `GameSession` task** — one owner, no lock contention: the session
+  validates a command, builds the envelope, awaits
+  `append_operation(...)` (fsync'd/committed), then folds the envelope
+  into in-memory state (position, `GameHistory`, versions, penalty
+  ledger, clocks), then broadcasts its events flattened in `server_seq`
+  order, then sends the ack. A crash after persist but before the memory
+  update is fine: recovery replays the log from scratch (§7.4). If
+  persistence *fails* (disk error) the command is rejected with
+  `error(persistence)` — nothing is durable (torn line / rolled-back tx)
+  and in-memory state is untouched; the client may retry.
 - Per-game writer serialization: **one file-writer mutex per game** (not
   global) — games are independent; per-game serialization keeps unrelated
   games from queueing behind each other. The ordering that matters is
-  per-`seq`, guaranteed by the session task itself.
-- File-write classes (file provider): **event-log appends** hold the
-  per-game writer lock; **record/snapshot/metadata replacement**
-  (`record.json`, snapshot cache, user/session files) uses atomic
-  temp → `fsync`(file) → `rename` → **`fsync`(parent dir)** (POSIX; the
-  Windows equivalent and its caveats are documented in ADR-0005 §2 —
-  rename visibility is atomic on both platforms, explicit directory-entry
-  durability is POSIX-only) and needs **no** game-log lock — rename is
-  atomic, so an independent game and a metadata write never block each other.
-- PG provider: `append_event` runs in a transaction with the unique
-  `(game_id, seq)` constraint; a duplicate-key violation on retry means the
-  event was already persisted (idempotent append).
+  per-`server_seq`, guaranteed by the session task itself.
+- File-write classes (file provider): **event-log appends** (one envelope
+  line each) hold the per-game writer lock;
+  **record/snapshot/metadata replacement** (`record.json`, snapshot cache,
+  user/session files) uses atomic temp → `fsync`(file) → `rename` →
+  **`fsync`(parent dir)** (POSIX; the Windows equivalent and its caveats
+  are documented in ADR-0005 §2 — rename visibility is atomic on both
+  platforms, explicit directory-entry durability is POSIX-only) and needs
+  **no** game-log lock — rename is atomic, so an independent game and a
+  metadata write never block each other.
+
+**Outcome-D crash recovery (the four boundaries).** Both events belong to
+one operation; recovery is defined at every crash point:
+
+| Crash point | Log after recovery | Authoritative state after replay | Ack | Recovery behaviour |
+|---|---|---|---|---|
+| 1. Before either event persisted | No envelope (a torn partial line, if any, is truncated whole) | Neither event: position/history/versions/ledger exactly as before the claim; claim unprocessed | Never sent (ack is post-persist) | Truncate torn tail; session rebuilds pre-claim state. Client reconnects, receives no delta for the claim, and may resubmit (revalidated from current state; still the claimer's turn, since no move was applied) |
+| 2. After the first event's bytes written, before the second / before write completes | **No visible partial operation**: file = unterminated/unparseable line → truncated whole; PG = uncommitted tx → rolled back, zero rows | Identical to case 1 — replay can never expose `move` without `draw_claim_failed` | Never sent | As case 1. (Interim bytes may exist on disk physically; they are not a valid envelope and are never folded.) |
+| 3. After both events written (fsync'd/committed), before ack | Complete valid envelope present | Both events folded: move applied (`pos_version` +1), failure recorded (`game_version` +1), penalty ledger entry inserted (applied if clocks live, else pending — §5.7) | Possibly never sent, or sent but lost | Replay includes the envelope; reconnect delta (`hello.last_seq`, §5.3) delivers `move` then `draw_claim_failed`. Ack loss does not lose the outcome — the envelope is the source of truth, the ack is only a notification. A resubmitted duplicate cannot re-apply (turn/stale checks, §5.5/§7.5) |
+| 4. After ack | Complete valid envelope present (ack is sent only post-persist) | Identical to case 3 | Sent (may or may not have been received) | Identical to case 3; clients that already applied the events discard replayed copies by `server_seq <= last_applied` (§5.5) |
+
+The same envelope rule covers single-event outcomes (A, C, plain moves):
+their crash semantics are cases 1/3/4 with a length-1 envelope, and case 2
+cannot tear a *visible* half-operation. Existing ordering/reconnect
+guarantees are unchanged and strengthened: deltas flatten envelopes in
+`server_seq` order, snapshot `as_of_server_seq` lands only on envelope
+boundaries (§5.3), and a reconnect after outcome D always reproduces
+`move` + `draw_claim_failed` together or neither.
 
 ### 7.4 Crash recovery sequence
 
 1. Boot: load `_meta/format`; scan games with non-terminal state.
-2. Per unfinished game: replay `events.jsonl` into a fresh session (truncate
-   torn tail first); rebuild position **and** `GameHistory` (Zobrist hashes
-   for repetition — rebuilt by replaying, not stored separately); restore
-   clocks with the §6 clamped wall-clock delta.
+2. Per unfinished game: replay `events.jsonl` envelope-by-envelope into a
+   fresh session (truncate torn tail first — whole envelopes only, §7.3);
+   validate per envelope: `op_id` unseen for this game, event seqs are
+   consecutive from `base_server_seq + 1`, and version effects fold
+   consistently (`pos_version` advances once per `move` event,
+   `game_version` once per §5.2 transition) — any inconsistency fails the
+   load loudly (logged corruption), never a silent partial fold. Rebuild
+   position **and** `GameHistory` (Zobrist hashes over the normalized
+   `RepetitionKey`, §5.7 — rebuilt by replaying, not stored separately)
+   **and** the clock-penalty ledger (§5.7: `pending | applied |
+   waived_no_clock` per `penalty_id`; `applied_at_persist` entries fold
+   into the clock basis at their own seq during replay, so the restored
+   `remaining_at_last_event` already includes them exactly once); restore
+   clocks with the §6 clamped wall-clock delta. If clocks are now available and ledger entries are
+   `pending`, run deferred catch-up (§5.7: persisted
+   `clock_penalty_applied` envelopes) before accepting commands.
 3. Sessions load **lazily** (on reconnect/relevance), not all at boot,
    bounded by config.
 4. Clients reconnect with `hello.last_seq`; the delta/snapshot rule (§5.3)
-   delivers exactly what they missed — this is the recovery path for a crash
-   between persistence and broadcast.
+   delivers exactly what they missed — this is the recovery path for a
+   crash between persistence and broadcast. The delivered state (delta
+   events, or snapshot at an envelope boundary with
+   `pos_version`/`game_version`/ledger) is identical to live folding of
+   the same log.
 
 ### 7.5 Duplicate commands after restart
 
 The idempotency cache is **in-memory per session** and not persisted in
-MVP. After a restart, a replayed `cmd_id` misses the cache and hits the
-semantic checks (§5.5): rejected as stale/out-of-turn rather than applied
-twice. Accepted guarantee: at-most-once application holds; replayed-success
--ack only holds within a session's lifetime. Persisting ack'd `cmd_id`s is
-a later refinement if telemetry shows it matters.
+MVP. (Envelopes record `op_id`/`cmd_id` for recovery validation and
+penalty identity, §7.3, but MVP recovery does not use them to replay
+success acks.) After a restart, a replayed `cmd_id` misses the cache and
+hits the semantic checks (§5.5): rejected as stale/out-of-turn rather than
+applied twice — including a resubmitted outcome-D claim whose envelope
+already persisted (case 3/4, §7.3): the move is in the replayed state, so
+turn/stale checks reject re-execution and the claim outcome is not lost.
+Accepted guarantee: at-most-once application holds; replayed-success-ack
+only holds within a session's lifetime. Persisting ack'd `cmd_id`s is a
+later refinement if telemetry shows it matters.
 ---
 
 ## 8. Errors
@@ -456,14 +684,15 @@ Protocol (bad envelope/version)       close(4000+) or error(protocol)
 
 Client behavior per error is a property of the error code (rollback vs
 resync vs dismiss) — a table in client code, not scattered handlers. All
-errors carry `game_id` + `seq` context for logs.
+errors carry `game_id` + `server_seq` context for logs.
 
 Note: claim failure reasons split per outcome (§5.7) — `not_to_move`,
 `illegal_intended_move` arrive as **outcome B** (error ack, no events);
 `no_repetition` / `halfmove_below_threshold` arrive inside a successfully
-processed command whose events are outcomes **C** or **D**; the ack then
-reports the failure reason plus the `applied_seq`/`applied_pos` of the
-events that outcome appended (B is the only outcome with none).
+processed command whose envelope events are outcomes **C** or **D**; the
+ack then reports the failure reason plus the post-envelope
+`applied_server_seq`/`applied_pos_version`/`applied_game_version` (B is
+the only outcome with no `applied_*` fields, having appended nothing).
 
 ---
 
@@ -496,8 +725,8 @@ zero-change distribution.
 
 | Level | Tests |
 |---|---|
-| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw-claim detection (§5.7): current-position and intended-move modes on a history copy, illegal-move detection, board invariance on evaluation; SAN/PGN round-trips |
-| Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); seq assignment; snapshot-vs-delta decision; clock expiry + recovery clamp; idempotency cache; **draw-claim outcomes A–D (§5.7): grant emits no `move` event and leaves the board unchanged, failed intended-move claim plays the move (+2 min penalty), failed current-position claim appends only the record event, `pos_version` increments only when a move is actually applied** |
-| Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping; **claim-outcome replay across reconnect (delta reproduces the identical event flow)** |
-| E2E (two real WS clients, tokio-tungstenite dev-dep) | full game to checkmate; drop/reconnect mid-game with delta sync; drop + server restart with snapshot resync; duplicate cmd_id after ack loss |
+| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; **repetition identity (`RepetitionKey`, §5.7): castling-availability difference breaks repetition (incl. rook shuttle-out-and-back losing rights), castling rights present-but-not-playable-this-turn do not; en-passant FEN square with no capturable pawn ⇒ ignored, legally available en-passant capture ⇒ distinguishes, pseudo-legal but illegal en-passant capture (pinned pawn / discovered check) ⇒ ignored; side-to-move difference distinguishes; halfmove/fullmove-only difference does not**; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw-claim detection (§5.7): current-position and intended-move modes on a history copy, illegal-move detection, board invariance on evaluation; SAN/PGN round-trips |
+| Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); `server_seq` assignment (gapless, +1 per persisted event incl. record/`clock_penalty_applied` events); `pos_version`/`game_version` effects per §5.2; snapshot-vs-delta decision (snapshot lands on envelope boundaries, carries all three versions + penalty ledger); clock expiry + recovery clamp; idempotency cache; **draw-claim outcomes A–D (§5.7): A (both modes) emits no `move` event, board/history/`pos_version` unchanged, `game_version` +1; B appends nothing (all versions unchanged); C appends only `draw_claim_failed`, `pos_version` unchanged, `game_version` +1, +120 s penalty applied/pending per ledger; D applies exactly one move (`pos_version` +1 exactly once) + `draw_claim_failed` in one envelope (`server_seq` +2 consecutive), +120 s penalty**; **clock-penalty ledger: deferred entries survive restart/replay/snapshot, catch-up on clock enablement applies exactly once (re-restart does not re-apply), duplicate `clock_penalty_applied` is a no-op, no-clock games record `waived_no_clock`**; **operation-envelope crash tests (§7.3, all four boundaries: before persist / mid-envelope torn-or-uncommitted / after both-before-ack / after ack ⇒ both-events-or-neither, ack-loss does not lose outcome D)** |
+| Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping; **claim-outcome replay across reconnect (delta reproduces the identical event flow; snapshot and delta paths agree on `pos_version`/`game_version`/penalty state after recovery); deferred-penalty catch-up events delivered in-band on reconnect after clock enablement** |
+| E2E (two real WS clients, tokio-tungstenite dev-dep) | full game to checkmate; drop/reconnect mid-game with delta sync; drop + server restart with snapshot resync; duplicate cmd_id after ack loss; server restart after outcome D (and after a crash at each §7.3 boundary) ⇒ reconnect snapshot/delta consistent with live state |
 | **Browser E2E (MVP phase P4)** | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh — **belongs to the playable-MVP milestone, not post-MVP** |

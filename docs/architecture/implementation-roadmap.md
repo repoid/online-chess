@@ -63,7 +63,8 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   facade over the approved rules library (ADR-0002).
 - **Scope:** facade types (`Position`, `Square`, `Piece`, `Color`, `Move`,
   `San`, `Uci`, FEN parse/print, `GameResult`, `GameStatus`, errors);
-  **`GameHistory`** (Zobrist hashes per ply, halfmove/fullmove counters,
+  **`GameHistory`** (Zobrist hashes per ply over the normalized
+  `RepetitionKey` — multiplayer.md §5.7; halfmove/fullmove counters,
   repetition index); draw-rule policy (threefold/fifty-move are
   **claimable only** — current-position or intended-move claims; automatic
   fivefold/75-move/recognized FIDE 5.2.2 dead positions, **mate precedence
@@ -85,6 +86,25 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     alone); 50/75-move; FIDE 5.2.2 dead positions (K v K, K+B v K, K+N v K,
     K+B v K+B same-colour) with **K+N+N v K NOT auto-drawn**;
     **test: 75th move delivers mate ⇒ mate wins**.
+  - **Repetition identity** (`RepetitionKey` = placement + side to move +
+    castling availability + en-passant availability only where a legal
+    en-passant capture exists; multiplayer.md §5.7):
+    - **castling**: identical placement/side/ep-availability but different
+      castling availability ⇒ different keys (incl. rook shuttle
+      out-and-back losing rights, then placement restored ⇒ **not** a
+      repetition); castling rights held but castling not playable this
+      turn (in/through check) ⇒ keys still equal (availability ≠ legality
+      this turn);
+    - **en passant**: FEN en-passant square recorded but no pawn can
+      capture ⇒ key ignores it (positions equal); a legal en-passant
+      capture exists ⇒ key carries the square (positions differing only
+      there are **different**); en-passant capture pseudo-legal but illegal
+      (pinned capturing pawn / discovered check on own king) ⇒ ignored
+      (positions equal) — i.e. the FEN square is distinguished from a
+      legally available capture;
+    - **sanity**: side-to-move difference ⇒ different keys; halfmove/
+      fullmove-counter-only difference ⇒ equal keys (fifty-move reads the
+      halfmove clock separately).
   - **Draw-claim detection** (engine-level per multiplayer.md §5.7 —
     current-position and intended-move modes; simulated on a copy of
     `GameHistory`; FIDE §9.5):
@@ -103,9 +123,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
       claim;
     - **checkmate takes precedence over the 75-move rule** (75th move
       delivers mate ⇒ mate wins).
-    (Protocol-level outcome flows A–D — event emission, +2 min penalty,
-    `pos_version` rules, reconnect replay — are server-side and tested at
-    **P3**.)
+    (Protocol-level outcome flows A–D — event emission, persistent
+    +2 min penalty ledger, `server_seq`/`pos_version`/`game_version`
+    rules, operation-envelope atomicity, reconnect replay — are
+    server-side and tested at **P3**.)
   - Facade boundary test: no third-party type appears in any public signature
     (`cargo public-api` or manual review gate).
 - **Tests:** all of the above; perft run in CI (d5 startpos ≈ seconds).
@@ -141,8 +162,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   two scripted clients play a complete game over WebSockets.
 - **Scope:** `crates/chess-models` (protocol envelopes, events, DTOs);
   `crates/game-server` (`GameRegistry`, `GameSession`, command pipeline
-  §5.4, idempotency, clocks incl. recovery clamp, `EventSink`, file storage
-  provider, crash recovery/replay, ticket store); `packages/web` server
+  §5.4, idempotency, clocks incl. recovery clamp + §9.5.3 penalty ledger,
+  `EventSink`, file storage provider with operation-envelope appends,
+  crash recovery/replay, ticket store); `packages/web` server
   composition root (custom axum router + `DioxusRouterExt` mount +
   `/ws/game` + `/healthz`); guest identity only (no accounts — anonymous
   session cookies); integration test harness.
@@ -154,23 +176,45 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   reconnect with delta sync, server-restart recovery (snapshot resync +
   clock clamp), torn-tail truncation test, duplicate-cmd and evicted-dup
   tests, fsync-before-ack ordering test.
-  **Draw-claim outcome flows (multiplayer.md §5.7, FIDE §9.5):**
-  - **A** successful intended-move claim (threefold and fifty-move):
-    game ends as a draw; **board, castling rights, ep square, halfmove
-    counter, and history unchanged**; **no `move` event appended** —
-    single terminal `draw_claimed` event with the intended move as
-    metadata;
-  - **B** illegal intended move / wrong player: `error` ack, **no event,
-    board unchanged**;
+  **Draw-claim outcome flows (multiplayer.md §5.7, FIDE §9.5)** — version
+  semantics per §5.2 (`server_seq` +1 per persisted event; `pos_version`
+  = applied moves only; `game_version` = non-position transitions only):
+  - **A** successful claim, **both modes** (current-position and
+    intended-move; threefold and fifty-move): game ends as a draw;
+    **board, castling rights, ep square, halfmove counter, history, and
+    `pos_version` unchanged**; **no `move` event appended** — single
+    terminal `draw_claimed` event (`server_seq` +1, `game_version` +1)
+    with the intended move, if any, as metadata;
+  - **B** inadmissible (illegal intended move / wrong player): `error`
+    ack, **no event appended** — `server_seq`, `pos_version`,
+    `game_version`, and board all unchanged;
   - **C** failed current-position claim: only the `draw_claim_failed`
-    record event; no board change; opponent +2 min;
+    record event; **no board change, `pos_version` unchanged**
+    (`server_seq` +1, `game_version` +1); opponent +2 min via the penalty
+    ledger;
   - **D** failed intended-move claim with a legal move: the move **is
-    applied** (`move` event) + `draw_claim_failed` record event; opponent
-    +2 min;
-  - `pos_version` increments **only when a move is actually applied**
-    (never on grants; outcome D increments via its move event);
+    applied exactly once** (`move` event, `pos_version` +1 exactly once)
+    + `draw_claim_failed` record event, persisted as **one operation
+    envelope** with consecutive `server_seq` values (+2 total,
+    `game_version` +1); opponent +2 min via the penalty ledger;
+  - `server_seq` advances by exactly 1 for **every** persisted event
+    across a mixed-operation game (moves, claims A/C/D, record events,
+    `clock_penalty_applied`), gapless and monotonic;
+  - **clock-penalty deferral**: claim/outcome C-D penalties recorded with
+    clocks disabled stay `pending` in the ledger across restart, replay,
+    and reconnect (snapshot carries the ledger); enabling clocks catches
+    up via persisted `clock_penalty_applied` events **exactly once**
+    (second restart does not re-apply); no-clock games record
+    `waived_no_clock` (documented MVP deviation, multiplayer.md §5.7);
+  - **outcome-D crash recovery at every boundary** (multiplayer.md §7.3):
+    crash before persist / mid-envelope (torn line or uncommitted tx) ⇒
+    neither event visible, claim re-submittable; crash after persist
+    before ack / after ack ⇒ both events recovered, ack loss loses
+    nothing, duplicate resubmission cannot re-apply the move;
   - reconnect (delta and snapshot paths) reproduces each outcome's exact
-    event flow and result.
+    event flow and result, with identical `pos_version`/`game_version`/
+    penalty-ledger state after recovery as in live folding (snapshot
+    `as_of_server_seq` on an envelope boundary).
 - **Tests:** multiplayer.md §10 integration + E2E rows.
 - **Risks:** axum WS under `dx serve` proxying (P0 spike mitigates);
   file-provider fsync latency (accepted, per ADR-0005).

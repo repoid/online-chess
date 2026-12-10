@@ -230,11 +230,11 @@ Core concepts (wire shapes live in `chess-models`):
 
 | Concept | Description |
 |---|---|
-| `GameId`, `UserId`, `ConnectionId` | Newtype identifiers (UUIDv7 games; monotonic per-game `seq`) |
+| `GameId`, `UserId`, `ConnectionId` | Newtype identifiers (UUIDv7 games; monotonic per-game `server_seq`) |
 | `Position` | Facade type: board + side-to-move + castling rights + ep square + halfmove/fullmove counters |
-| `GameHistory` | **Position history** managed with the game: Zobrist hash per ply (repetition detection), halfmove clock, move list. *A current board position alone is NOT sufficient* — repetition rules require prior-position hashes |
+| `GameHistory` | **Position history** managed with the game: Zobrist hash per ply over the normalized `RepetitionKey` (placement + side to move + castling availability + en-passant availability only where a legal en-passant capture exists — multiplayer.md §5.7), halfmove clock, move list. *A current board position alone is NOT sufficient* — repetition rules require prior-position hashes |
 | `Move` | Facade move; wire form UCI (+promotion); SAN derived |
-| `GameEvent` | Append-only authoritative event; per-game `seq: u64` |
+| `GameEvent` | Append-only authoritative event; per-game `server_seq: u64` (multiplayer.md §5.2) |
 | `GameStatus` | Waiting / Active / Finished (+result) / Aborted |
 | `TimeControl`, `Clock` | Server-authoritative clocks (multiplayer.md §6) |
 | `PlayerSeat` | White / Black / Spectator, bound to authenticated `UserId` |
@@ -248,7 +248,7 @@ helpers); **history management and rule policy are application-owned**:
 
 | Rule | Kind | Behavior |
 |---|---|---|
-| Threefold repetition | **Claimable** | Ends the game **only on a granted claim** (standard FIDE — it is not automatic). Two claim modes: (a) **current position** — the same position (placement + side to move + castling/ep rights) has already occurred 3×; (b) **intended move** — the claimer's intended legal move would produce the 3rd occurrence. Per FIDE §9.5.2 a **correct claim ends the game immediately and the intended move is NOT played** (recorded as claim metadata); a wrong claim with a legal intended move **plays that move** and the opponent gains +2 min (§9.5.3). Evaluation replays the intended move into a *copy* of `GameHistory`; authoritative state mutates only on the outcomes defined in multiplayer.md §5.7 |
+| Threefold repetition | **Claimable** | Ends the game **only on a granted claim** (standard FIDE — it is not automatic). Two claim modes: (a) **current position** — the same `RepetitionKey` position (placement + side to move + castling availability + en-passant availability *only where an en-passant capture is legally available* — a FEN en-passant square with no legal capture does not distinguish positions) has already occurred 3×; (b) **intended move** — the claimer's intended legal move would produce the 3rd occurrence. Per FIDE §9.5.2 a **correct claim ends the game immediately and the intended move is NOT played** (recorded as claim metadata; `pos_version` unchanged); a wrong claim with a legal intended move **plays that move** and the opponent gains +2 min (§9.5.3, via the persistent penalty ledger — multiplayer.md §5.7). Evaluation replays the intended move into a *copy* of `GameHistory`; authoritative state mutates only on the outcomes defined in multiplayer.md §5.7 |
 | Fifty-move rule | **Claimable** | Halfmove clock ≥ 100 (50 moves without pawn move/capture) ⇒ claimable (FIDE §9.2) — same current-position and intended-move claim modes, same grant/penalty semantics as threefold |
 | Fivefold repetition | **Automatic** | 5× ⇒ immediate draw (no claim needed) |
 | Seventy-five-move rule | **Automatic** | Halfmove clock 150 ⇒ draw — **checked after checkmate**: if the move delivers mate, mate wins |
@@ -436,11 +436,15 @@ recovery. **Redis is ephemeral-only** — never a durability strategy for game
 data. Provider switching is an explicit, checksummed operator migration;
 providers refuse foreign layouts (no silent overwrite).
 
-**Durability guarantee (stated exactly):** an event is fsync-persisted
-*before* its acknowledgement reaches the client (multiplayer.md §7.2), so
-ack ⇒ durable — and broadcast happens after the same persistence point.
-Nothing stronger is claimed: no group commit, and a crash between persistence
-and broadcast is recovered by clients via `seq` resynchronization.
+**Durability guarantee (stated exactly):** an operation envelope
+(multiplayer.md §7.3 — one persisted unit, possibly several events, e.g.
+outcome D's `move` + `draw_claim_failed`) is fsync'd/committed *before*
+its acknowledgement reaches the client, so ack ⇒ whole operation durable —
+and broadcast happens after the same persistence point. Nothing stronger
+is claimed: no group commit; all-or-nothing visibility of multi-event
+operations comes from envelope framing (file) / single transaction (PG),
+not fsync alone, and a crash between persistence and broadcast is
+recovered by clients via `server_seq` resynchronization.
 
 ### 8.2 Authentication (detail: ADR-0006, multiplayer.md §4)
 
@@ -456,7 +460,7 @@ and broadcast is recovered by clients via `seq` resynchronization.
 ### 8.3 Observability
 
 `tracing` + spans per connection/command (`game_id`, `user_id`, `cmd_id`,
-`seq`); `ServerFnError` for API errors; typed `GameCommandError` mapped to
+`server_seq`); `ServerFnError` for API errors; typed `GameCommandError` mapped to
 protocol errors; startup-validated config (fail fast); `GET /healthz`.
 
 ---

@@ -55,13 +55,23 @@ resolves it and pins every sequence semantic.
   reject the replay — at-most-once *application* always holds;
   replayed-success-ack holds only within cache lifetime. Documented
   honestly (multiplayer.md §5.5, §7.5).
-- **Two versions:** per-game **event `seq`** (every event — resync anchor,
-  ack watermark) vs per-game **`pos_version`** (only position/game-status-
-  changing events; clock/presence events do not advance it). Stale `cmd`
-  (`expected_pos != pos_version`, position-dependent kinds only) ⇒
-  `error(stale, {pos_version})`; client rolls back optimistic state and
-  resyncs by `seq` — no server-side auto-replay. An unrelated clock or
-  presence event never makes a pending move stale.
+- **Three versions** (round 6 — replaces the round-3 two-version wording):
+  per-game **`server_seq`** (every persisted event, +1 each — resync
+  anchor, ack watermark) vs per-game **`pos_version`** (chess position
+  only: +1 iff a move is applied, so it equals the applied-move count;
+  terminal/status/penalty events never increment it) vs per-game
+  **`game_version`** (non-position game state only: +1 per status
+  transition and per penalty-ledger change; pure moves do not increment
+  it). Full definitions: multiplayer.md §5.2; draw-claim outcome effects:
+  §5.7. Stale `cmd` (`expected_pos != pos_version`, position-dependent
+  kinds only) ⇒ `error(stale, {pos_version})`; client rolls back
+  optimistic state and resyncs by `server_seq` — no server-side
+  auto-replay. An unrelated clock, presence, or penalty-ledger event
+  (advancing `server_seq`/`game_version`, not `pos_version`) never makes
+  a pending move or claim stale. Acks carry post-operation
+  `applied_server_seq`/`applied_pos_version`/`applied_game_version`;
+  multi-event operations persist as one operation envelope with
+  consecutive seqs (multiplayer.md §7.3).
 - Snapshot-vs-delta decision and reconnection: multiplayer.md §5.3, §4.2–4.3.
 
 ### D-4. Identity model

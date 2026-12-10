@@ -74,7 +74,10 @@ approval and to the S-S2/P1 verification gate:
   4,865,609), Kiwipete d1–4 (48 / 2,039 / 97,862 / 4,085,603; d5
   193,690,690 optional) with FEN
   `r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1`,
-  plus castling/ep/promotion/repetition/75-move-mate-precedence suites.
+  plus castling/ep/promotion/repetition (incl. repetition-identity:
+  normalized `RepetitionKey`, castling-availability and
+  legal-en-passant-availability cases — multiplayer.md §5.7)/
+  75-move-mate-precedence suites.
   Any gap ⇒ facade implements it; any perft failure ⇒ decision reopens
   (fallback: shakmaty with owner's explicit GPL acceptance, or `chess`).
 

@@ -18,8 +18,10 @@ never silently destroy or overwrite data.
 ```text
 UserRepository      — users, credentials, guest flag
 SessionRepository   — session tokens, ws-ticket issuance bookkeeping
-GameRepository      — event log append, snapshot load, GameRecord upsert,
-                      query (finished games, unfinished-for-recovery)
+GameRepository      — operation-envelope append (one or more events
+                      atomically, multiplayer.md §7.3), snapshot load,
+                      GameRecord upsert, query (finished games,
+                      unfinished-for-recovery)
 MatchmakerRepository— queue ops (MVP: in-memory impl)
 ```
 
@@ -36,9 +38,12 @@ Adapters selected at startup by validated config + Cargo features
   multiplayer.md §7.3**:
   1. **`events.jsonl` appends** — guarded by a **per-game writer mutex**
      (a registry keyed by game id): independent games persist concurrently;
-     per-`seq` ordering is guaranteed by the single `GameSession` task, not
-     by the lock. Torn-tail crash safety: truncate the incomplete final line
-     on load.
+     per-`server_seq` ordering is guaranteed by the single `GameSession`
+     task, not by the lock. One line per **operation envelope**
+     (multiplayer.md §7.3: ≥1 events with consecutive seqs, e.g. outcome
+     D's `move` + `draw_claim_failed`). Torn-tail crash safety: truncate
+     the incomplete final line on load — whole envelopes only, never a
+     partial operation.
   2. **Record/snapshot/metadata replacement** (`record.json`, snapshot
      cache, user/session files, `_meta/format`) — **atomic replacement**,
      POSIX procedure:
@@ -62,8 +67,10 @@ Adapters selected at startup by validated config + Cargo features
      guarantee is overstated here.
      Rename-based writes need no game-log lock and never block an
      unrelated game's append.
-  Durability guarantee is unchanged from either model: fsync before
-  ack/broadcast (multiplayer.md §7.2). (An earlier revision said "single
+  Durability guarantee is unchanged from either model: the operation
+  envelope is fsync'd/committed before ack/broadcast (multiplayer.md
+  §7.2–7.3 — ack ⇒ whole operation durable; multi-event atomicity comes
+  from envelope framing / the PG transaction, not fsync alone). (An earlier revision said "single
   global tokio mutex around all file IO"; that over-serialized independent
   games and is superseded by this two-class model.)
 - Why files first: zero infrastructure for development and single-node
@@ -75,10 +82,13 @@ Adapters selected at startup by validated config + Cargo features
 - sqlx 0.9 with **SQLx migrations** (`sqlx::migrate!`, migrations checked in
   under `crates/game-server/migrations/`). No separate migration tool in MVP.
 - Schema v1: `users`, `sessions`, `games` (metadata + status + clocks),
-  `game_events` (append-only, `(game_id, seq)` unique), `game_records`.
-- Transactions for atomic operations (finish + record + stats).
-- `GameRepository::append_event` semantics identical across providers —
-  session logic never learns which adapter is active.
+  `game_events` (append-only, `(game_id, seq)` unique, `op_id` per
+  operation envelope), `game_records`.
+- Transactions for atomic operations (finish + record + stats; and every
+  multi-event operation envelope — all its `game_events` rows insert in
+  one transaction, multiplayer.md §7.3).
+- `GameRepository::append_operation(envelope)` semantics identical across
+  providers — session logic never learns which adapter is active.
 
 ### 4. Redis: ephemeral roles only (later phase)
 

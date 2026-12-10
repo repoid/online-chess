@@ -388,3 +388,107 @@ has compared `pos_version` since round 3) — corrected to
 `halfmove_below_threshold`) added with their outcome-B vs outcomes-C/D
 ack semantics; the §5.4 pipeline line "untouched unless granted" corrected
 (outcome D applies the move even on failure).
+
+---
+
+## 10. Final draw-claim protocol consistency round (round 6)
+
+Four remaining details from round 5, resolved in-place (documentation
+only; no source, manifests, dependencies, or configuration touched; no
+implementation phase begun). The round-4 error remains fixed throughout:
+a **successful** intended-move claim never applies the intended move.
+Round-5 wording superseded by this round: "`pos_version` increments once
+via the terminal `draw_claimed` event" and "recorded as event metadata
+(`penalty_secs: 120`) and applied when clocks are live" (both replaced
+below); historical rounds 3–5 above are left as the record of their time
+and are superseded where they conflict.
+
+1. **`pos_version` semantics (multiplayer.md §5.2, §5.7; ADR-0006 D-3).**
+   Three versions now defined: **`server_seq`** — per-game total order of
+   persisted events, +1 per event, gapless, resync anchor (wire names
+   `seq`/`last_seq`/`as_of_server_seq`/`applied_server_seq` all carry it);
+   **`pos_version`** — chess-position version only, +1 iff a move is applied
+   (invariant: equals applied-move count; creation/`start` = 0; terminal
+   status, record, penalty, clock, presence events never increment it);
+   **`game_version`** (new) — non-position game-state version, +1 per
+   status transition (`start`, terminal events, a game-ending move) and
+   per penalty-ledger change (`draw_claim_failed`, `clock_penalty_applied`).
+   Outcome effects (§5.7 table): **A** granted (either mode) —
+   `draw_claimed` only, no position change, `pos_version` unchanged,
+   `game_version` +1, `server_seq` +1; **B** inadmissible — no events, all
+   versions unchanged; **C** failed current-position — `draw_claim_failed`
+   only, `pos_version` unchanged, `game_version` +1, `server_seq` +1;
+   **D** failed intended-move (legal) — `move` + `draw_claim_failed`,
+   one move applied, `pos_version` +1 exactly once, `game_version` +1,
+   `server_seq` +2. Stale checks compare `expected_pos` to `pos_version`
+   only (never `server_seq`/`game_version`); acks carry post-operation
+   `applied_server_seq`/`applied_pos_version`/`applied_game_version`
+   (none for B); snapshots carry all three versions with
+   `as_of_server_seq` on an envelope boundary; reconnect rules updated
+   accordingly (§5.3–§5.5, §7.4, §8 note).
+2. **Clock-penalty deferral (multiplayer.md §5.7 "Time penalty", §6).**
+   `penalty_secs: 120` alone is explicitly insufficient. Each
+   `draw_claim_failed` persists a full instruction (`penalty_id` =
+   operation `op_id`, beneficiary color/user, `amount_secs: 120`,
+   `basis_server_seq`, `clock_application`), folded on replay into a
+   per-game ledger (`pending | applied | waived_no_clock`) that snapshots
+   carry — surviving restart/replay/reconnect by construction. Clocks
+   live: applied in the claim operation's fold (`applied_at_persist`),
+   reproduced exactly once by replay. Clocks not yet live: entry stays
+   `pending`; first session load after enablement appends persisted
+   `clock_penalty_applied` events (own envelope/`server_seq`/
+   `game_version`) before accepting commands — replay then shows
+   `pending → applied` and can never re-apply; duplicate applications are
+   fold no-ops. No-clock (unlimited) games record `waived_no_clock`: a
+   game played with clocks disabled is a **documented MVP deviation**
+   from full FIDE §9.5.3 penalty behaviour (P3 ships clocks with claims,
+   so deferral is contingency only). Time control is fixed per game at
+   creation; clock-module enablement is deployment-level.
+3. **Outcome-D persistence & crash recovery (multiplayer.md §7.1–§7.4;
+   ADR-0005 §1–§3).** Chosen mechanism: **operation envelopes** — every
+   command's effects persist as one unit (`{op_id, cmd_id?, base_*,
+   events[...]}` with consecutive seqs): file provider = one framed JSONL
+   line + fsync (all-or-nothing visibility from framing/torn-tail
+   truncation, not fsync alone); PG = one transaction inserting all event
+   rows (`GameRepository::append_operation`). Crash table (§7.3) covers
+   all four boundaries: before either event / mid-envelope (torn line or
+   uncommitted tx ⇒ **neither** event visible, claim resubmittable) /
+   after both before ack (both recovered via reconnect delta; ack loss
+   loses nothing) / after ack (identical). Replay validates each envelope
+   (unique `op_id`, consecutive seqs, consistent version folds) and fails
+   loudly on corruption; snapshots land only on envelope boundaries.
+4. **Repetition identity (multiplayer.md §5.7 `RepetitionKey`; overview
+   §4; roadmap P1).** Counting compares placement + side to move +
+   castling **availability** (rights not yet lost, regardless of
+   this-turn castling legality) + en-passant availability **only where a
+   legal en-passant capture exists** (a FEN en-passant square with no
+   capturable pawn, or with only an illegal — e.g. pinned — capture, is
+   normalized away; the Zobrist hash is over the normalized key, decided
+   by chess-core legality). Halfmove/fullmove/clocks excluded. P1 tests:
+   castling lost-and-restored placement ⇒ not repetition; rights-held-
+   but-unplayable ⇒ equal; en-passant unavailable/illegal-capture ⇒
+   ignored, legal capture ⇒ distinguishing; side-to-move distinguishes;
+   counter-only differences do not.
+
+**Tests:** roadmap P1 (repetition-identity suite above) and P3 (A both
+modes board+`pos_version` unchanged; C `pos_version` unchanged; D exactly
+one move / `pos_version` +1 once; `server_seq` +1 per persisted event
+incl. `clock_penalty_applied`; deferred penalties survive recovery and
+apply exactly once; outcome-D recovery at all four crash boundaries;
+reconnect snapshot/delta consistency after recovery) — mirrored in
+multiplayer.md §10 (chess-core, game-server, integration, E2E rows).
+
+**Files changed in round 6:** `multiplayer.md` (§5.2–§5.5, §5.7, §6, §7,
+§8 note, §10), `overview.md` (§4, §8.1, §8.3), `implementation-roadmap.md`
+(P1, P3), `decisions/0002-chess-rules-library.md` (P1 suite wording),
+`decisions/0005-persistence.md` (§1–§3 envelopes), `decisions/0006-
+protocol-and-auth.md` (D-3), `review-notes.md`. **No change** to
+ADR-0001/0003/0004/0007/0008, `platform-support.md`, any Rust source,
+`Cargo.toml`/`Cargo.lock`, dependencies, or configuration.
+
+**Remaining unresolved:** no new architectural decisions opened by round
+6. Pre-existing gates stand unchanged: ADR-0002 and ADR-0008 still require
+explicit project-owner approval; P0 spikes S-S1/S-S2 still pending at P0;
+the §6 clock-recovery clamp value remains a recorded config decision.
+Stopped here — **no Phase 0 / implementation work started; awaiting
+explicit project-owner approval.**
