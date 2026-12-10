@@ -186,7 +186,8 @@ recv cmd
        events never make a move stale; the move is NOT auto-replayed)
  → legality check via chess-core (authoritative)
  → draw_claim kinds: claim validation (§5.7) — simulated on a copy of
-      position/history; authoritative state untouched unless granted
+      position/history; authoritative state mutates only per the outcome
+      (A/B/C: never; D: the intended move is played)
  → PERSIST event (fsync — §7) → append + assign seq
       (state-changing kinds also bump pos_version)
  → in-memory state update (session)
@@ -232,60 +233,101 @@ configurable.
 
 ### 5.7 Draw claims — threefold repetition & fifty-move rule
 
-Both rules are **claimable, not auto-applied** (standard FIDE: neither ends
-the game on its own; overview §4). The server sets claimable flags after
-each move (overview §4 precedence step 3), but flags never terminate the
-game — only a **granted claim** does.
+FIDE Laws of Chess, Article 9: **§9.2** (fifty-move claim), **§9.3**,
+**§9.5** (repetition claims — §9.5.1 current position, §9.5.2 intended
+move, §9.5.3 incorrect-claim penalty). In online play the **server acts as
+arbiter**. Both rules are **claimable, not auto-applied** (standard FIDE:
+neither ends the game on its own; overview §4). The server sets claimable
+flags after each move (overview §4 precedence step 3), but flags never
+terminate the game — only a **granted claim** does.
 
 **Command:** `draw_claim { rule: threefold | fifty_move, move? }`
-- `move` absent ⇒ claim against the **current position**.
-- `move` present ⇒ claim against the position **after the intended move**;
-  the intended move is played as part of granting.
+- `move` absent ⇒ claim against the **current position** (§9.5.1).
+- `move` present ⇒ claim against the position **after the intended move**
+  (§9.5.2). The intended move is claim metadata — see the outcome table.
 
-**Turn ownership:** only the player **to move** may claim, in both modes
-(FIDE 9.3.b). Claim by the other player ⇒ `error(not_to_move)`.
+**Turn ownership:** only the player **to move** may claim, in both modes.
+Claim by the other player ⇒ outcome **B** (`not_to_move`).
 
-**Server-side validation (chess-core; zero mutation of authoritative state
-until grant):**
+**Server-side validation (chess-core; authoritative state is only ever
+*read*, and simulated on a copy):**
 
 ```text
  1. standard checks (§5.4): auth, idempotency, seat, Active
- 2. turn ownership: claimer's color == side to move?
+ 2. turn ownership: claimer's color == side to move?      → else outcome B
  3. target position:
       no intended move  → the current position
       intended move     → check legality (turn + facade legality check);
                           replay into a COPY of Position + GameHistory;
                           target = the copy's resulting position
+                          illegal/malformed move            → outcome B
  4. evaluate on the target position:
       threefold  → count occurrences (placement + side to move + castling
                    + ep rights; the target itself counts as one occurrence)
-                   ≥ 3 ?  grant : error(no_repetition)
-      fifty_move → halfmove clock ≥ 100 ?  grant : error(halfmove_below_threshold)
+      fifty_move → halfmove clock ≥ 100 ?
+      threshold met → outcome A;  else → outcome C (no intended move)
+                   or outcome D (legal intended move)
 ```
 
-Illegal intended move ⇒ `error(illegal_intended_move)` (detected in step 3).
-The intended move is never applied, and `GameHistory` never touched, unless
-step 4 grants.
+**Outcomes (FIDE §9.5.2 / §9.5.3):**
 
-**On grant** (the only mutating path): append the `move` event first (if an
-intended move was given — this *is* the move played), then the terminal
-event `draw_claimed { rule, claimer, intended_move? }`;
-`GameStatus → Finished(Draw)`; `pos_version` bumps; normal persist →
-memory → broadcast → ack(`ok`, `applied_seq`, `applied_pos`).
+| Outcome | Condition | Events appended | Board / history | `pos_version` |
+|---|---|---|---|---|
+| **A. Granted** (§9.5.2) | threshold met — current **or** intended-move mode | single terminal `draw_claimed { rule, claimer, intended_move? }` — **no `move` event** | **unchanged** — intended move is never played | +1 (terminal draw event) |
+| **B. Rejected, no state change** | illegal/malformed intended move, or wrong player | **none** (ack only) | unchanged | unchanged |
+| **C. Failed current-position claim** (§9.5.3) | threshold not met on the current position | record event `draw_claim_failed { rule, claimer, reason }` | unchanged (no move made) | unchanged |
+| **D. Failed intended-move claim, legal move** (§9.5.3) | intended move legal, threshold not met | `move` event, then record `draw_claim_failed { rule, claimer, intended_move, reason }` | the move **is played** | +1 (move event) |
 
-**On rejection:** `error` ack with a reason
-(`no_repetition | halfmove_below_threshold | illegal_intended_move |
-not_to_move`) — **no event appended, no log entry, no broadcast**; the
-claimant may retry or simply play. Failed claims are invisible to spectators
-and the event log; recorded as an accepted MVP simplification. A rejected
-claim leaves position, `GameHistory`, clocks, and the event log byte-identical
-(P1 acceptance test).
+**A — granted (both modes, FIDE §9.5.2):** the game is **immediately drawn
+and the intended move is NOT played**. The authoritative position — board
+placement, side to move, castling rights, en-passant square, halfmove
+counter — and `GameHistory` are preserved **exactly as they were before the
+claim**; the intended move is recorded only as claim metadata inside the
+`draw_claimed` event. An intended-move grant therefore emits **no `move`
+event** — `pos_version` increments once, via the terminal `draw_claimed`
+event (status change), not as though a move had been applied.
+`GameStatus → Finished(Draw)`; normal persist → memory → broadcast →
+ack(`ok`, `applied_seq`, `applied_pos`).
 
-**Interactions:** claims carry `expected_pos` and pass the §5.4 staleness
-check (a granted claim's move event bumps `pos_version`); a claim arriving
-after a terminal condition already arose fails the Active status check (e.g.
-mate was delivered first — mate wins); a granted intended-move claim ends
-the game before any further precedence evaluation.
+**B — rejected, no state change:** illegal or malformed intended move, or
+wrong player ⇒ `error` ack with reason (`illegal_intended_move |
+not_to_move`); no event, no log entry, no broadcast; board, history, `seq`,
+`pos_version` unchanged. *Compliance note:* FIDE §9.5.3 governs incorrect
+claims whose intended move was **legal** (outcomes C/D); the illegal-move
+and wrong-player rejections are our explicit rule (OTB equivalent: the
+arbiter rules the claim inadmissible) — documented so §9.5.3 compliance is
+not overstated.
+
+**C — failed current-position claim (FIDE §9.5.3):** the game **continues
+without a move**; a record event `draw_claim_failed { rule, claimer,
+reason }` is appended (`reason: no_repetition | halfmove_below_threshold`);
+the **opponent receives +2 minutes** (§6 clocks). Record events do not
+increment `pos_version` (no position/status change; clocks are not a
+`pos_version` input).
+
+**D — failed intended-move claim, legal move (FIDE §9.5.3):** the intended
+move **is made** — a normal `move` event (`pos_version` +1) — followed by
+the record event `draw_claim_failed { rule, claimer, intended_move,
+reason }`; the opponent receives **+2 minutes**.
+
+**Time penalty (§9.5.3):** +2 min to the opponent's remaining time on
+outcomes C and D. Clocks are server-authoritative (§6); the penalty is
+applied by the clocks module **within the same persist step** as the claim
+events (one fsync, one ack). Where a claim path ever ships before clocks
+are enabled, the penalty is recorded as metadata on the `draw_claim_failed`
+event (`penalty_secs: 120`) and in the ack, and applied when clocks are
+live — an explicit, recorded deferral, not a silent omission.
+
+**Staleness/status interactions:** claims carry `expected_pos` and pass the
+§5.4 staleness check; a claim arriving after a terminal condition already
+arose fails the Active status check (e.g. mate was delivered first — mate
+wins); a granted claim ends the game before any further precedence
+evaluation.
+
+**Reconnect:** outcomes A–D all flow through the event log with normal
+`seq` assignment; `hello.last_seq` deltas reproduce them exactly — a client
+reconnecting after outcome D replays the `move` event followed by the
+`draw_claim_failed` record event.
 ---
 
 ## 6. Clocks (server-authoritative)
@@ -401,8 +443,12 @@ GameCommandError (typed, server)      protocol mapping
 NotInGame / NotSeated                 error(not_seated)
 WrongStatus                           error(wrong_status)
 NotYourTurn                           error(not_your_turn)
-Stale { server_seq }                  error(stale)
+NotToMove (draw claim by non-mover)   error(not_to_move)
+Stale { pos_version }                 error(stale)
 IllegalMove                           error(illegal_move)
+IllegalIntendedMove (draw claim)      error(illegal_intended_move)
+NoRepetition / HalfmoveBelowThreshold error(no_repetition |
+                                      error(halfmove_below_threshold))
 DuplicateInFlight                     error(dup_in_flight)
 Persistence                           error(persistence)  [logged, alertable]
 Protocol (bad envelope/version)       close(4000+) or error(protocol)
@@ -411,6 +457,13 @@ Protocol (bad envelope/version)       close(4000+) or error(protocol)
 Client behavior per error is a property of the error code (rollback vs
 resync vs dismiss) — a table in client code, not scattered handlers. All
 errors carry `game_id` + `seq` context for logs.
+
+Note: claim failure reasons split per outcome (§5.7) — `not_to_move`,
+`illegal_intended_move` arrive as **outcome B** (error ack, no events);
+`no_repetition` / `halfmove_below_threshold` arrive inside a successfully
+processed command whose events are outcomes **C** or **D**; the ack then
+reports the failure reason plus the `applied_seq`/`applied_pos` of the
+events that outcome appended (B is the only outcome with none).
 
 ---
 
@@ -443,8 +496,8 @@ zero-change distribution.
 
 | Level | Tests |
 |---|---|
-| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw claims (§5.7): current-position and intended-move modes, wrong-player and illegal-intended-move rejections, failed-claim invariance; SAN/PGN round-trips |
-| Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); seq assignment; snapshot-vs-delta decision; clock expiry + recovery clamp; idempotency cache |
-| Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping |
+| Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw-claim detection (§5.7): current-position and intended-move modes on a history copy, illegal-move detection, board invariance on evaluation; SAN/PGN round-trips |
+| Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); seq assignment; snapshot-vs-delta decision; clock expiry + recovery clamp; idempotency cache; **draw-claim outcomes A–D (§5.7): grant emits no `move` event and leaves the board unchanged, failed intended-move claim plays the move (+2 min penalty), failed current-position claim appends only the record event, `pos_version` increments only when a move is actually applied** |
+| Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping; **claim-outcome replay across reconnect (delta reproduces the identical event flow)** |
 | E2E (two real WS clients, tokio-tungstenite dev-dep) | full game to checkmate; drop/reconnect mid-game with delta sync; drop + server restart with snapshot resync; duplicate cmd_id after ack loss |
 | **Browser E2E (MVP phase P4)** | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh — **belongs to the playable-MVP milestone, not post-MVP** |

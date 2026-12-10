@@ -326,3 +326,65 @@ Three remaining issues from the independent review, resolved in-place
 `review-notes.md`. (ADR-0006, ADR-0002, and `platform-support.md` already
 consistent — the two-version D-3 note and the licensing wording were
 round-3 work and needed no change.)
+
+---
+
+## 9. FIDE draw-claim semantics round (round 5)
+
+Round 4's intended-move claim spec was wrong in two places, corrected per
+FIDE Laws of Chess **Articles 9.2, 9.3, 9.5** (§9.5.1 current position,
+§9.5.2 intended move, §9.5.3 incorrect-claim penalty; server acts as
+arbiter):
+
+1. **Successful intended-move claim (was: "the intended move is played as
+   part of granting").** Per §9.5.2 a correct intended-move claim ends the
+   game **immediately and the intended move is NOT played**: board
+   placement, side to move, castling rights, en-passant square, halfmove
+   counter, and `GameHistory` are preserved exactly as before the claim;
+   the intended move is claim metadata only. The `move` → `draw_claimed`
+   event sequence is replaced by a **single terminal `draw_claimed` event
+   (no `move` event)**; `pos_version` increments once via that terminal
+   event, not as though a move were applied.
+2. **Incorrect intended-move claims (was: "no event, no log, no broadcast"
+   for all rejections).** Per §9.5.3 the rejections split into four
+   **outcomes A–D** (multiplayer.md §5.7 outcome table): **A** granted;
+   **B** illegal/malformed intended move or wrong player — ack only, no
+   state change (documented as our explicit rule: §9.5.3 governs *legal*
+   intended moves, so 9.5.3 compliance is not overstated); **C** failed
+   current-position claim — game continues without a move, `draw_claim_failed`
+   record event, opponent +2 min; **D** failed intended-move claim with a
+   legal move — **the move is played** (`move` event, `pos_version` +1)
+   plus the record event, opponent +2 min. The +2 min penalty is applied
+   within the same persist step (one fsync, one ack); if a claim path ever
+   ships before clocks are enabled, the penalty is recorded as event
+   metadata (`penalty_secs: 120`) and applied when clocks are live — an
+   explicit deferral, not silent FIDE non-compliance.
+3. **Sequencing/consistency:** separate event flows defined per outcome;
+   `seq`, `pos_version` (record events never increment; only applied moves
+   and status-changing terminal events do), acks, broadcast, and reconnect
+   replay verified consistent (a reconnecting client after outcome D
+   replays move + record events identically).
+
+**Tests:** roadmap **P1** (engine-level detection: both modes, board
+invariance on evaluation, illegal-move/wrong-player detection, automatic
+fivefold/75-move, mate precedence) and **P3** (protocol-level outcome
+flows A–D, no-move-event-on-grant, +2 min penalties, pos_version-only-on-
+applied-move, reconnect reproduction) — together covering all ten
+round-5 acceptance cases. multiplayer.md §10 rows updated (chess-core
+detection; game-server outcome matrix; integration reconnect replay).
+
+**Files changed in round 5:** `overview.md` (§4 table rows + precedence
+paragraph), `multiplayer.md` (§5.7 rewrite, §5.4 pipeline line, §8 error
+table, §10 rows), `implementation-roadmap.md` (P1 detection tests, P3
+outcome-flow acceptance), `review-notes.md`. (No ADR changes needed —
+ADR-0005/0006 do not specify claim behavior; the protocol decision ADR-0006
+remains consistent.)
+
+**Consistency fixes found during the round-5 sweep:** the §8 error table
+still carried `Stale { server_seq }` — a round-3 residue (the stale check
+has compared `pos_version` since round 3) — corrected to
+`Stale { pos_version }`, and the four draw-claim error codes
+(`not_to_move`, `illegal_intended_move`, `no_repetition`,
+`halfmove_below_threshold`) added with their outcome-B vs outcomes-C/D
+ack semantics; the §5.4 pipeline line "untouched unless granted" corrected
+(outcome D applies the move even on failure).

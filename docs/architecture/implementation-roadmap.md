@@ -85,24 +85,27 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     alone); 50/75-move; FIDE 5.2.2 dead positions (K v K, K+B v K, K+N v K,
     K+B v K+B same-colour) with **K+N+N v K NOT auto-drawn**;
     **test: 75th move delivers mate ⇒ mate wins**.
-  - **Draw claims** (engine-level detection per multiplayer.md §5.7 —
+  - **Draw-claim detection** (engine-level per multiplayer.md §5.7 —
     current-position and intended-move modes; simulated on a copy of
-    `GameHistory`; authoritative state untouched unless granted):
-    - threefold claim in the **current position** ⇒ granted;
-    - threefold claim based on an **intended move** (repetition completes
-      only after the move) ⇒ move + `draw_claimed` events, game drawn;
+    `GameHistory`; FIDE §9.5):
+    - threefold claim in the **current position** ⇒ detected/granted;
+    - threefold intended-move detection: threshold met on the copy ⇒
+      granted — and the **evaluation leaves the authoritative board
+      unchanged** (the intended move is never applied on a grant, §9.5.2);
     - fifty-move claim in the **current position** (halfmove clock 100) ⇒
-      granted;
-    - fifty-move claim based on an **intended move** crossing the threshold
-      ⇒ granted;
-    - **illegal intended move** ⇒ `error(illegal_intended_move)`;
-    - **claim by the wrong player** (not to move) ⇒ `error(not_to_move)`;
-    - **failed claim leaves state unchanged** — position, `GameHistory`,
-      clocks, and event log byte-identical after the rejection;
+      granted; fifty-move intended-move detection crossing the threshold ⇒
+      granted (board unchanged on evaluation);
+    - **illegal intended move** detected ⇒ outcome B (no state change);
+    - **claim by the wrong player** (not to move) detected ⇒ outcome B;
+    - **failed current-position claim** detection ⇒ outcome C (no board
+      change; no move);
     - automatic **fivefold** and **75-move** draws end the game without any
       claim;
     - **checkmate takes precedence over the 75-move rule** (75th move
       delivers mate ⇒ mate wins).
+    (Protocol-level outcome flows A–D — event emission, +2 min penalty,
+    `pos_version` rules, reconnect replay — are server-side and tested at
+    **P3**.)
   - Facade boundary test: no third-party type appears in any public signature
     (`cargo public-api` or manual review gate).
 - **Tests:** all of the above; perft run in CI (d5 startpos ≈ seconds).
@@ -151,6 +154,23 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   reconnect with delta sync, server-restart recovery (snapshot resync +
   clock clamp), torn-tail truncation test, duplicate-cmd and evicted-dup
   tests, fsync-before-ack ordering test.
+  **Draw-claim outcome flows (multiplayer.md §5.7, FIDE §9.5):**
+  - **A** successful intended-move claim (threefold and fifty-move):
+    game ends as a draw; **board, castling rights, ep square, halfmove
+    counter, and history unchanged**; **no `move` event appended** —
+    single terminal `draw_claimed` event with the intended move as
+    metadata;
+  - **B** illegal intended move / wrong player: `error` ack, **no event,
+    board unchanged**;
+  - **C** failed current-position claim: only the `draw_claim_failed`
+    record event; no board change; opponent +2 min;
+  - **D** failed intended-move claim with a legal move: the move **is
+    applied** (`move` event) + `draw_claim_failed` record event; opponent
+    +2 min;
+  - `pos_version` increments **only when a move is actually applied**
+    (never on grants; outcome D increments via its move event);
+  - reconnect (delta and snapshot paths) reproduces each outcome's exact
+    event flow and result.
 - **Tests:** multiplayer.md §10 integration + E2E rows.
 - **Risks:** axum WS under `dx serve` proxying (P0 spike mitigates);
   file-provider fsync latency (accepted, per ADR-0005).

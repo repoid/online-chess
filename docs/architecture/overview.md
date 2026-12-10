@@ -248,8 +248,8 @@ helpers); **history management and rule policy are application-owned**:
 
 | Rule | Kind | Behavior |
 |---|---|---|
-| Threefold repetition | **Claimable** | Ends the game **only on a granted claim** (standard FIDE — it is not automatic). Two claim modes: (a) **current position** — the same position (placement + side to move + castling/ep rights) has already occurred 3×; (b) **intended move** — the claimer's intended legal move would produce the 3rd occurrence; that move is then played as part of granting. Evaluation replays the intended move into a *copy* of `GameHistory`; **nothing mutates until the claim is granted** (multiplayer.md §5.7) |
-| Fifty-move rule | **Claimable** | Halfmove clock ≥ 100 (50 moves without pawn move/capture) ⇒ claimable — same current-position and intended-move claim modes as threefold, same no-mutation-until-granted rule |
+| Threefold repetition | **Claimable** | Ends the game **only on a granted claim** (standard FIDE — it is not automatic). Two claim modes: (a) **current position** — the same position (placement + side to move + castling/ep rights) has already occurred 3×; (b) **intended move** — the claimer's intended legal move would produce the 3rd occurrence. Per FIDE §9.5.2 a **correct claim ends the game immediately and the intended move is NOT played** (recorded as claim metadata); a wrong claim with a legal intended move **plays that move** and the opponent gains +2 min (§9.5.3). Evaluation replays the intended move into a *copy* of `GameHistory`; authoritative state mutates only on the outcomes defined in multiplayer.md §5.7 |
+| Fifty-move rule | **Claimable** | Halfmove clock ≥ 100 (50 moves without pawn move/capture) ⇒ claimable (FIDE §9.2) — same current-position and intended-move claim modes, same grant/penalty semantics as threefold |
 | Fivefold repetition | **Automatic** | 5× ⇒ immediate draw (no claim needed) |
 | Seventy-five-move rule | **Automatic** | Halfmove clock 150 ⇒ draw — **checked after checkmate**: if the move delivers mate, mate wins |
 | Dead position | **Automatic** | **Recognized dead-position cases covered by the MVP** (FIDE 5.2.2): K v K, K v K+B, K v K+N, K+B v K+B (same bishop colour) — no sequence of legal moves can deliver mate |
@@ -272,11 +272,14 @@ order: (1) checkmate/stalemate — game over; (2) automatic draws (fivefold,
 flags mark claims *available*; they never end the game by themselves).
 Mate takes precedence over the 75-move rule when both conditions arise from
 the same move (e.g., the 75th move delivers mate). Player claims of
-threefold/fifty-move are evaluated **on demand** (multiplayer.md §5.7):
-current position, or the position after the claimer's intended legal move —
-simulated on a copy of `GameHistory`, applied only on grant. cozy-chess's
-`Game Status` enum records a v0.3.3 fix for exactly this precedence
-(V — CHANGELOG), but we verify through the facade, not trust the enum.
+threefold/fifty-move are evaluated **on demand** (multiplayer.md §5.7;
+FIDE Articles 9.2, 9.3, 9.5): current position or the position after the
+claimer's intended legal move, simulated on a copy of `GameHistory` — on a
+**correct** claim the game is drawn and the intended move is **not played**
+(§9.5.2); on an **incorrect** claim with a legal intended move the move is
+played and the opponent gains +2 min (§9.5.3). cozy-chess's `Game Status`
+enum records a v0.3.3 fix for exactly this precedence (V — CHANGELOG), but
+we verify through the facade, not trust the enum.
 
 ### Authoritative state machine (server)
 
