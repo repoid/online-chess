@@ -35,31 +35,34 @@ Adapters selected at startup by validated config + Cargo features
   + `record.json` on terminal state; a `_meta/format` file records layout
   version.
 - Durability rules — **two write classes, per ADR-consistent model with
-  multiplayer.md §7.3**:
-  1. **`events.jsonl` appends** — guarded by a **per-game writer mutex**
-     (a registry keyed by game id): independent games persist concurrently;
-     per-`server_seq` ordering is guaranteed by the single `GameSession`
-     task, not by the lock. One framed record per **operation envelope**
-     (multiplayer.md §7.3: ≥1 events with consecutive seqs, e.g. outcome
-     D's `move` + `draw_claim_failed`): `<len>:<crc32>\t<json>\n` — length
-     **and** CRC-32 checksum both verified, alongside terminator, parse,
-     and the seq/version chain, before any record is folded. Recovery
-     (round 8, multiplayer.md §7.3 decision table): the log is validated
-     **read-only** first. Only a demonstrably incomplete trailing envelope
-     (EOF before the complete prefix, declared payload, or terminator; all
-     preceding records valid) is truncated whole and fsync'd (writer
-     resumes there reusing its never-acked seqs). A **complete** record with
-     bad length/CRC/JSON/structure, and any chain/semantic inconsistency,
-     are corruption: the load fails with a game/offset/class report, the
-     original log is preserved byte-for-byte in place, no session/writer is
-     created for that game, and resumption requires operator restoration
-     from backup/manual repair — acknowledged history is never silently
-     truncated or discarded. (Round 7's "first framing failure ⇒ truncate"
-     rule is superseded.) CRC-32 detects corruption; it is not an
-     anti-tampering guarantee.
-     `append_operation` is idempotent on `op_id` (identical retry ⇒
-     no-op returning persisted seqs; conflicting payload ⇒ loud
-     `error(persistence)`) — identical semantics in the PG provider.
+   multiplayer.md §7.3**:
+   1. **`events.jsonl` appends** — guarded by a **per-game writer mutex**
+      (a registry keyed by game id): independent games persist concurrently;
+      per-`server_seq` ordering is guaranteed by the single `GameSession`
+      task, not by the lock. One framed record per **operation envelope**
+      (multiplayer.md §7.3: ≥1 events with consecutive seqs, e.g. outcome
+      D's `move` + `draw_claim_failed`): `<len>:<crc32>\t<json>\n` — length
+      **and** CRC-32 checksum both verified, alongside terminator, parse,
+      and the seq/version chain, before any record is folded. Recovery
+      (round 9, multiplayer.md §7.3 decision table): the log is validated
+      **read-only** first. An incomplete trailing envelope is **automatically
+      truncated only when independent evidence from the log itself proves the
+      operation was never acknowledged**: the preceding record is complete
+      and valid; the tail starts immediately after its `\n` terminator; the
+      tail's readable header prefix declares `base_server_seq` equal to the
+      last valid folded `server_seq` (class A-verifiable). If evidence
+      criteria are not met (class A-ambiguous), or a **complete** record has
+      bad length/CRC/JSON/structure (class B), or any chain/semantic
+      inconsistency (class C), the load fails with a game/offset/class report,
+      the original log is preserved byte-for-byte in place, no session/writer
+      is created for that game, and resumption requires operator restoration
+      from backup/manual repair — acknowledged history is never silently
+      truncated or discarded. (Round 8's "incomplete trailing envelope ⇒
+      always truncate" rule is superseded.) CRC-32 detects corruption; it is
+      not an anti-tampering guarantee.
+      `append_operation` is idempotent on `op_id` (identical retry ⇒
+      no-op returning persisted seqs; conflicting payload ⇒ loud
+      `error(persistence)`) — identical semantics in the PG provider.
   2. **Record/snapshot/metadata replacement** (`record.json`, snapshot
      cache, user/session files, `_meta/format`) — **atomic replacement**,
      POSIX procedure:

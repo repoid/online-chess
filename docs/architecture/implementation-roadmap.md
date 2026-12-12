@@ -175,14 +175,16 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   ticket ok/replay/expired), full game to mate via two WS clients,
   reconnect with delta sync, server-restart recovery (snapshot resync +
   clock clamp), envelope-framing/recovery tests (multiplayer.md §7.3
-  round-8 table: incomplete final envelope truncated whole + writer
-  resumes gapless; complete final envelope with bad CRC or bad JSON,
-  earlier-envelope corruption followed by valid records, and valid-CRC
-  chain inconsistency all fail the load with the file byte-for-byte
-  unchanged and no writer/session created; valid log + partial tail
-  recovers all prior ops truncating only the tail; every acknowledged
-  operation present after recovery; duplicate `op_id` idempotent/conflict
-  cases), duplicate-cmd and evicted-dup
+  round-9 table: **class A-verifiable** incomplete final envelope truncated
+  whole + writer resumes gapless; **class A-ambiguous** incomplete tail
+  (evidence criteria not met) fails load with file byte-for-byte unchanged
+  and no writer/session created; complete final envelope with bad CRC or bad
+  JSON (class B), earlier-envelope corruption followed by valid records
+  (class B/C), and valid-CRC chain inconsistency (class C) all fail the load
+  with the file byte-for-byte unchanged and no writer/session created; valid
+  log + partial tail recovers all prior ops truncating only the tail (class
+  A-verifiable); every acknowledged operation present after recovery;
+  duplicate `op_id` idempotent/conflict cases), duplicate-cmd and evicted-dup
   tests, fsync-before-ack ordering test.
   **Draw-claim outcome flows (multiplayer.md §5.7, FIDE §9.5)** — version
   semantics per §5.2 (`server_seq` +1 per persisted event; `pos_version`
@@ -223,11 +225,12 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     no-clock games record `waived_no_clock` (documented MVP deviation,
     multiplayer.md §5.7);
   - **outcome-D crash recovery at every boundary** (multiplayer.md §7.3):
-    crash before persist / mid-envelope (incomplete trailing framed
-    record truncated whole, or uncommitted tx) ⇒
-    neither event visible, claim re-submittable; crash after persist
-    before ack / after ack ⇒ both events recovered, ack loss loses
-    nothing, duplicate resubmission cannot re-apply the move;
+    crash before persist / mid-envelope (**class A-verifiable**: incomplete
+    trailing framed record truncated whole, or uncommitted tx) ⇒
+    neither event visible, claim re-submittable; **class A-ambiguous**:
+    game quarantined, log preserved; crash after persist before ack / after
+    ack ⇒ both events recovered, ack loss loses nothing, duplicate
+    resubmission cannot re-apply the move;
   - reconnect (delta and snapshot paths) reproduces each outcome's exact
     event flow and result, with identical `pos_version`/`game_version`/
     penalty-ledger state after recovery as in live folding (snapshot

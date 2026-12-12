@@ -651,3 +651,99 @@ recovery summary), `implementation-roadmap.md` (P3 acceptance framing tests
 ADR-0008 approval; P0 spikes S-S1/S-S2; §6 clamp config value. No source,
 Cargo, dependency, or configuration files changed. Stopped here — **no
 Phase 0 started; awaiting explicit project-owner approval.**
+
+---
+
+## 13. File persistence recovery safety — conservative recovery (round 9)
+
+**Problem (identified in round 8 retrospective):** Round 8 classified *any*
+unterminated final envelope as class A and automatically truncated it.
+However, EOF before the terminating newline does not independently prove the
+operation was never acknowledged — a previously acknowledged and fsynced
+record could subsequently be damaged or truncated (external corruption,
+filesystem error, partial overwrite). The recovery design must never
+silently discard acknowledged operations.
+
+**Decision (Option A — Conservative recovery, normative in multiplayer.md
+§7.2–§7.3):** We do **not** introduce a separate commit metadata file or
+second fsync (Option B). The log itself is the durability record. An
+incomplete trailing envelope is automatically truncated **only when
+independent evidence from the log itself proves the operation was never
+acknowledged**. Evidence criteria (all must hold):
+1. The preceding record is complete and valid.
+2. The incomplete tail begins immediately after that record's `\n`
+   terminator (no gap).
+3. The tail's readable header prefix (`<len>:<crc32>\t` bytes present)
+   declares `base_server_seq` equal to the last valid folded `server_seq`
+   (i.e., it is the expected next operation).
+
+If any criterion cannot be verified — including when the tail is too short
+to read even the length prefix — the log is **preserved byte-for-byte and
+the game is quarantined** (class A-ambiguous). A complete record that fails
+CRC/length/parse (class B), and any chain/semantic inconsistency (class C),
+remain corruption: load fails, log preserved, game quarantined.
+
+**Four-class decision table (§7.3):**
+- **A-verifiable** — incomplete tail, all evidence criteria met → truncate,
+  fsync, resume writer gapless.
+- **A-ambiguous** — incomplete tail, evidence criteria not met → fail load,
+  preserve log, quarantine game.
+- **B** — complete but invalid envelope (CRC/length/JSON/structure) → fail
+  load, preserve log, quarantine game.
+- **C** — chain/semantic inconsistency (seq/version/base mismatch,
+  duplicate `op_id` conflict, envelope invariant violation) → fail load,
+  preserve log, quarantine game.
+
+**Acknowledgement boundary (file provider, §7.2):** An operation is
+acknowledged when its framed record has been fully written (`write_all`
+returned) **and** the file `fsync` has returned successfully. The `ack` is
+sent only after this point. A complete, valid, chain-consistent framed
+record in the log **is** the evidence that the operation was acknowledged.
+
+**Failure matrix (10 cases, §7.3 + §10 test plan):**
+1. Process crash halfway through writing an uncommitted envelope →
+   A-verifiable truncation, prior ops recovered.
+2. Process crash after envelope fsync but before ack → complete envelope
+   recovered, operation committed.
+3. Process crash after ack → complete envelope recovered, operation committed.
+4. Unterminated tail caused by later corruption of an acknowledged record
+   → A-ambiguous, game quarantined, log preserved byte-for-byte.
+5. Complete record with invalid CRC → class B, game quarantined, log preserved.
+6. Complete record with invalid JSON → class B, game quarantined, log preserved.
+7. Valid CRC but invalid sequence/version chain → class C, game quarantined, log preserved.
+8. Envelope referencing missing/invalid base state (invalid
+   `base_server_seq`/`base_pos_version`/`base_game_version`) → class C, game
+   quarantined, log preserved.
+9. Complete valid envelope present but recovery cannot verify fsync completed
+   (no separate commit metadata) → treated as committed per log evidence,
+   game loads normally.
+10. Every acknowledged operation present after recovery —
+    corruption/ambiguity cases assert original bytes unchanged.
+
+**Operation-level guarantees retained:**
+- Outcome D invariant: both `move` and `draw_claim_failed` recovered
+  together, or neither (single framed unit; A-verifiable truncates whole
+  envelope; A-ambiguous/B/C = loud failure, never partial fold).
+- PG one-transaction `append_operation` semantics unchanged.
+- `server_seq`/`pos_version`/`game_version` round-7 definitions untouched.
+- Clock-penalty replay/exactly-once unchanged (catch-up crash now classifies
+  as A-verifiable/A-ambiguous per evidence).
+- No FIDE draw-claim correction regressed (A–D outcomes, penalty ledger,
+  repetition identity intact).
+
+**Files changed (round 9):** `multiplayer.md` (§7.2 acknowledgement
+boundary + incomplete tail conservative rule; §7.3 four-class decision
+table, corruption-preservation procedure updated for A-ambiguous, writer
+resume restricted to A-verifiable, outcome-D crash table updated, §7.4
+recovery sequence updated, §10 failure-matrix test cases added);
+`decisions/0005-persistence.md` (§2 recovery rule updated to conservative
+model); `overview.md` (§8.1 persistence summary updated);
+`implementation-roadmap.md` (P3 acceptance: round-9 table references,
+A-verifiable vs A-ambiguous distinction, outcome-D crash cases);
+`review-notes.md` (this section).
+
+**Remaining unresolved:** none new. Pre-existing gates stand: ADR-0002 and
+ADR-0008 approval; P0 spikes S-S1/S-S2; §6 clamp config value. No source,
+Cargo, dependency, or configuration files changed. **Documentation-only
+Round 9 complete. No Phase 0 started; awaiting explicit project-owner
+approval.**
