@@ -469,16 +469,23 @@ fn snapshots_preserve_uncapped_halfmove_while_keys_ignore_it() {
     assert_eq!(history.key_at(4), history.key_at(0));
 
     // Above the engine's internal cap: snapshots from a high-halfmove
-    // FEN keep counting 149 -> 150 -> 151 across the history.
+    // FEN keep counting 149 -> 150 across the history. (M3 update:
+    // the seventy-five-move automatic draw ends the game at 150, so
+    // the next move is rejected; M2's 151 expectation is superseded
+    // by the termination semantics.)
     let mut high =
         GameHistory::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 149 77")
             .unwrap();
     high.apply_move(mv("g1f3")).unwrap();
-    high.apply_move(mv("g8f6")).unwrap();
     assert_eq!(high.position_at(0).unwrap().halfmove_clock(), 149);
     assert_eq!(high.position_at(1).unwrap().halfmove_clock(), 150);
-    assert_eq!(high.position_at(2).unwrap().halfmove_clock(), 151);
-    assert!(high.position_at(2).unwrap().to_fen().ends_with(" 151 78"));
+    assert!(high.position_at(1).unwrap().to_fen().ends_with(" 150 77"));
+    assert_eq!(
+        high.apply_move(mv("g8f6")),
+        Err(ChessError::GameAlreadyOver),
+        "seventy-five-move automatic draw ends the game at 150"
+    );
+    assert_eq!(high.ply(), 1);
     assert_eq!(high.validate(), Ok(()));
 }
 
@@ -567,22 +574,40 @@ fn reconstruction_from_standard_start_matches_live_history() {
 
 #[test]
 fn reconstruction_from_fen_position() {
-    let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 149 77";
-    let moves = [mv("g1f3"), mv("g8f6"), mv("e2e4")];
+    // (M3 update: play stops at the 150-halfmove automatic draw, so
+    // this reconstruction ends exactly at 150; a separate pawn-move
+    // reconstruction from the same FEN covers the counter reset.)
+    let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 148 77";
+    let moves = [mv("g1f3"), mv("g8f6")];
     let history = GameHistory::reconstruct_from_fen(fen, &moves).unwrap();
 
     assert_eq!(history.initial_position(), &board(fen));
     assert_eq!(history.position_at(0).unwrap().to_fen(), fen);
-    assert_eq!(history.position_at(0).unwrap().halfmove_clock(), 149);
-    assert_eq!(history.position_at(1).unwrap().halfmove_clock(), 150);
+    assert_eq!(history.position_at(0).unwrap().halfmove_clock(), 148);
+    assert_eq!(history.position_at(1).unwrap().halfmove_clock(), 149);
     assert_eq!(history.position_at(1).unwrap().fullmove_number(), 77);
-    assert_eq!(history.position_at(2).unwrap().halfmove_clock(), 151);
+    assert_eq!(history.position_at(2).unwrap().halfmove_clock(), 150);
     assert_eq!(history.position_at(2).unwrap().fullmove_number(), 78);
-    // Pawn move resets the snapshot counter.
-    assert_eq!(history.position_at(3).unwrap().halfmove_clock(), 0);
-    assert_eq!(history.current_position(), history.position_at(3).unwrap());
+    assert_eq!(history.current_position(), history.position_at(2).unwrap());
     assert_eq!(history.validate(), Ok(()));
     assert_counts_match_brute_force(&history);
+
+    // Reconstructing past the 150-halfmove automatic draw rejects
+    // the extra move at its ply.
+    let past_terminal = [mv("g1f3"), mv("g8f6"), mv("e2e4")];
+    assert_eq!(
+        GameHistory::reconstruct_from_fen(fen, &past_terminal),
+        Err(ChessError::IllegalMoveAtPly {
+            ply: 2,
+            mv: mv("e2e4")
+        })
+    );
+
+    // A pawn move resets the snapshot counter.
+    let pawn_reset = GameHistory::reconstruct_from_fen(fen, &[mv("e2e4")]).unwrap();
+    assert_eq!(pawn_reset.ply(), 1);
+    assert_eq!(pawn_reset.position_at(1).unwrap().halfmove_clock(), 0);
+    assert_eq!(pawn_reset.validate(), Ok(()));
 
     // reconstruct(initial_board, moves) agrees with the FEN form.
     let by_board = GameHistory::reconstruct(board(fen), &moves).unwrap();
@@ -703,6 +728,11 @@ fn seeded_playout(seed: u64, initial: ChessBoard, max_plies: usize) {
     let mut history = GameHistory::new(initial);
     let mut rng = XorShift64::new(seed);
     for step in 0..max_plies {
+        // M3: play stops at any terminal status (mate, stalemate,
+        // dead position, fivefold/75-move automatic draws).
+        if history.game_status().is_terminal() {
+            break;
+        }
         let legal = history.current_position().legal_moves();
         if legal.is_empty() {
             break;

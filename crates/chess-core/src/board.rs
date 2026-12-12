@@ -325,6 +325,12 @@ impl ChessBoard {
     }
 
     /// Status of this single position (no history).
+    ///
+    /// Precedence: checkmate and stalemate (no legal moves) first,
+    /// then dead position, then check, then ongoing. History-dependent
+    /// game outcomes (fivefold repetition, seventy-five-move rule,
+    /// claims) are not single-position facts and are reported by
+    /// `GameHistory::game_status` instead.
     pub fn position_status(&self) -> PositionStatus {
         let side_to_move = self.side_to_move();
         let in_check = self.is_in_check(side_to_move);
@@ -337,8 +343,61 @@ impl ChessBoard {
                 winner: side_to_move.opposite(),
             },
             (false, false) => PositionStatus::Stalemate,
+            (true, _) if self.is_dead_position() => PositionStatus::DeadPosition,
             (true, true) => PositionStatus::Check,
             (true, false) => PositionStatus::Ongoing,
+        }
+    }
+
+    /// Whether no legal sequence of moves can ever lead to checkmate
+    /// from this position's material, for the four approved recognized
+    /// cases only:
+    ///
+    /// * K–K (bare kings),
+    /// * K+B–K and K+N–K (a single bishop or knight in total),
+    /// * K+B–K+B with both bishops on the same color of square.
+    ///
+    /// **Limitation (approved):** this is deliberately not complete
+    /// FIDE dead-position detection. Other material that may in fact
+    /// be dead — e.g. opposite-color K+B–K+B or multiple same-color
+    /// bishops on one side — is **not** reported dead here and the
+    /// game continues. Positions from which mate is possible
+    /// (K+N+N–K, K+R–K, any pawn or queen, …) are likewise not dead.
+    pub fn is_dead_position(&self) -> bool {
+        let mut minors: Vec<(ChessColor, ChessPiece, ChessSquare)> = Vec::new();
+        for rank in 0..8u8 {
+            for file in 0..8u8 {
+                let Some(square) = ChessSquare::new(file, rank) else {
+                    continue;
+                };
+                let Some((color, piece)) = self.piece_at(square) else {
+                    continue;
+                };
+                match piece {
+                    ChessPiece::King => {}
+                    ChessPiece::Bishop | ChessPiece::Knight => {
+                        minors.push((color, piece, square));
+                    }
+                    // Any pawn, rook, or queen can participate in a
+                    // mating position, so mate is not impossible.
+                    ChessPiece::Pawn | ChessPiece::Rook | ChessPiece::Queen => {
+                        return false;
+                    }
+                }
+            }
+        }
+        match minors.as_slice() {
+            // K–K.
+            [] => true,
+            // K+B–K / K+N–K.
+            [_] => true,
+            // K+B–K+B, one bishop per color, same square color.
+            [(c1, ChessPiece::Bishop, s1), (c2, ChessPiece::Bishop, s2)]
+                if c1 != c2 && (s1.file() + s1.rank()) % 2 == (s2.file() + s2.rank()) % 2 =>
+            {
+                true
+            }
+            _ => false,
         }
     }
 

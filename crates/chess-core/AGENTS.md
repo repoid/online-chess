@@ -165,6 +165,21 @@ Distinguish between:
 - Automatic draw conditions
 - Draw conditions that a player must claim
 
+Implemented reality (Phase 1 M3): `ChessBoard::position_status()` is
+single-position only (ongoing/check/checkmate/stalemate/dead
+position); `GameHistory::game_status()` layers history-dependent
+outcomes with precedence checkmate > stalemate/dead > automatic
+fivefold and 75-move draws > recorded granted claim.
+`claimable_draws()` reports threefold/fifty-move availability
+separately — claimable conditions are never terminal status by
+themselves. Dead-position detection covers only K–K, K+B–K, K+N–K,
+and K+B–K+B with bishops on the same square color; it is explicitly
+not complete FIDE dead-position detection. Draw claims are pure
+evaluation plus a mutating `apply_draw_claim`; a granted
+intended-move claim ends the game without playing the intended
+move, and a failed claim reports only a `PenaltyDue` beneficiary
+signal (clock amounts stay outside chess-core).
+
 Implement repetition detection using a position identity that accounts for relevant chess state, not merely the board arrangement.
 
 For repetition identity, account for:

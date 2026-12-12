@@ -10,8 +10,10 @@
 //! concrete expected values.
 
 use chess_core::{
-    ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessMove, ChessPiece, ChessResult,
-    ChessSquare, GameHistory, GameState, PositionStatus, PromotionPiece, RepetitionKey,
+    ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessGameStatus, ChessMove, ChessPiece,
+    ChessResult, ChessSquare, ClaimInadmissibleReason, ClaimedDraw, DrawClaimEvaluation,
+    DrawClaimRule, DrawReason, GameHistory, GameState, PenaltyDue, PositionStatus, PromotionPiece,
+    RepetitionKey,
 };
 use std::any::{type_name, type_name_of_val};
 
@@ -25,6 +27,13 @@ fn public_type_identities_contain_no_engine_types() {
         type_name::<ChessPiece>(),
         type_name::<PromotionPiece>(),
         type_name::<PositionStatus>(),
+        type_name::<ChessGameStatus>(),
+        type_name::<DrawReason>(),
+        type_name::<DrawClaimRule>(),
+        type_name::<DrawClaimEvaluation>(),
+        type_name::<ClaimInadmissibleReason>(),
+        type_name::<ClaimedDraw>(),
+        type_name::<PenaltyDue>(),
         type_name::<ChessCastleRights>(),
         type_name::<ChessError>(),
         type_name::<GameState>(),
@@ -301,6 +310,104 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
         .into(),
         "GameHistory::reconstruct result",
     );
+
+    // --- M3: termination / draw-claim surface ---
+    let mut claim_history =
+        GameHistory::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 100 51")
+            .unwrap();
+    assert_project_owned(
+        type_name_of_val(&claim_history.game_status()).into(),
+        "GameHistory::game_status",
+    );
+    assert_project_owned(
+        type_name_of_val(&claim_history.claimable_draws()).into(),
+        "GameHistory::claimable_draws Vec",
+    );
+    if let Some(rule) = claim_history.claimable_draws().first() {
+        assert_project_owned(type_name_of_val(rule).into(), "claimable_draws element");
+        assert_project_owned(
+            type_name_of_val(&rule.reason()).into(),
+            "DrawClaimRule::reason",
+        );
+    }
+    assert_project_owned(
+        type_name_of_val(&claim_history.evaluate_draw_claim(
+            ChessColor::White,
+            DrawClaimRule::FiftyMove,
+            None,
+        ))
+        .into(),
+        "GameHistory::evaluate_draw_claim",
+    );
+    assert_project_owned(
+        type_name_of_val(&claim_history.claimed_draw()).into(),
+        "GameHistory::claimed_draw before claim",
+    );
+    let claim_result =
+        claim_history.apply_draw_claim(ChessColor::White, DrawClaimRule::FiftyMove, None);
+    assert_project_owned(
+        type_name_of_val(&claim_result).into(),
+        "GameHistory::apply_draw_claim result",
+    );
+    let evaluation = claim_result.unwrap();
+    assert_project_owned(
+        type_name_of_val(&evaluation.penalty_due()).into(),
+        "DrawClaimEvaluation::penalty_due",
+    );
+    assert_project_owned(
+        type_name_of_val(&evaluation.intended_move()).into(),
+        "DrawClaimEvaluation::intended_move",
+    );
+    let claimed = claim_history.claimed_draw().unwrap();
+    assert_project_owned(type_name_of_val(&claimed).into(), "ClaimedDraw value");
+    assert_project_owned(
+        type_name_of_val(&claimed.reason()).into(),
+        "ClaimedDraw::reason",
+    );
+    assert_project_owned(
+        type_name_of_val(&claimed.claimer()).into(),
+        "ClaimedDraw::claimer",
+    );
+    assert_project_owned(
+        type_name_of_val(&claimed.intended_move()).into(),
+        "ClaimedDraw::intended_move",
+    );
+    assert_project_owned(
+        type_name_of_val(&PenaltyDue {
+            beneficiary: ChessColor::Black,
+        })
+        .into(),
+        "PenaltyDue value",
+    );
+    assert_project_owned(
+        type_name_of_val(&ChessBoard::new().is_dead_position()).into(),
+        "ChessBoard::is_dead_position",
+    );
+    // ChessGameStatus helpers return project-owned values.
+    let terminal_status = claim_history.game_status();
+    assert_eq!(
+        terminal_status,
+        ChessGameStatus::Draw {
+            reason: DrawReason::FiftyMoveClaim
+        }
+    );
+    assert_project_owned(
+        type_name_of_val(&terminal_status.draw_reason()).into(),
+        "ChessGameStatus::draw_reason",
+    );
+    assert_project_owned(
+        type_name_of_val(&terminal_status.winner()).into(),
+        "ChessGameStatus::winner",
+    );
+    // A history carrying a latched claim must not leak engine types
+    // through Debug either.
+    let claimed_rendered = format!("{claim_history:?}");
+    for needle in ["cozy", "BitBoard", "Zobrist", "inner:"] {
+        assert!(
+            !claimed_rendered.contains(needle),
+            "claimed GameHistory Debug leaks `{needle}`: {claimed_rendered}"
+        );
+    }
 
     // --- Public fields are project types ---
     let mv = ChessMove::new(sq_e2(), ChessSquare::parse("e4").unwrap(), None);

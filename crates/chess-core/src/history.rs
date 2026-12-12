@@ -7,7 +7,7 @@
 
 use crate::{
     ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessMove, ChessPiece, ChessResult,
-    ChessSquare,
+    ChessSquare, ClaimedDraw, DrawClaimRule,
 };
 use std::collections::HashMap;
 
@@ -138,6 +138,11 @@ pub struct GameHistory {
     moves: Vec<ChessMove>,
     keys: Vec<RepetitionKey>,
     counts: HashMap<RepetitionKey, usize>,
+    /// A granted draw claim latched by `apply_draw_claim` (M3), if
+    /// the game ended by claim. Crate-private: the public accessor
+    /// is `GameHistory::claimed_draw` in the draw module, and only
+    /// the claim transition in that module writes this field.
+    pub(crate) claimed_draw: Option<ClaimedDraw>,
 }
 
 impl GameHistory {
@@ -155,6 +160,7 @@ impl GameHistory {
             moves: Vec::new(),
             keys: vec![key],
             counts,
+            claimed_draw: None,
         }
     }
 
@@ -197,8 +203,15 @@ impl GameHistory {
     /// On success exactly one new position snapshot/ply is appended.
     /// If `mv` is illegal in the current position the error is
     /// returned and the history is left completely unchanged (moves,
-    /// snapshots, keys, and counts).
+    /// snapshots, keys, and counts). If the game is already over —
+    /// checkmate, stalemate, dead position, an automatic
+    /// fivefold/75-move draw, or a granted claim latched on this
+    /// history — [`ChessError::GameAlreadyOver`] is returned and the
+    /// history is likewise unchanged.
     pub fn apply_move(&mut self, mv: ChessMove) -> ChessResult<()> {
+        if self.game_status().is_terminal() {
+            return Err(ChessError::GameAlreadyOver);
+        }
         // Validate and compute the next position before mutating
         // anything, so an illegal move cannot corrupt the history.
         let next = self
@@ -223,7 +236,10 @@ impl GameHistory {
     /// * replaying each stored move from the previous snapshot
     ///   reproduces the next snapshot exactly (including the uncapped
     ///   halfmove clock), and
-    /// * the stored occurrence counts equal a recount of the keys.
+    /// * the stored occurrence counts equal a recount of the keys,
+    /// * any latched granted draw claim sits at the final ply, was
+    ///   made by the side to move there, and its rule condition holds
+    ///   at its target position.
     ///
     /// The first inconsistency found yields
     /// [`ChessError::HistoryMismatch`] with the index of the offending
@@ -308,6 +324,73 @@ impl GameHistory {
                      (first affected key at ply {ply})"
                 ),
             ));
+        }
+
+        // A latched granted claim (M3) must sit exactly at the end of
+        // the recorded history, be made by the side to move at that
+        // ply, and satisfy its rule's condition at its target
+        // position (current, or after the intended move simulated
+        // from that ply — the intended move itself is never played,
+        // so it must not be the move that produced a later ply; there
+        // are no later plies by the ply check).
+        if let Some(claimed) = &self.claimed_draw {
+            let ply = claimed.ply();
+            if ply != self.moves.len() {
+                let at = ply.min(self.moves.len());
+                return Err(mismatch(
+                    at,
+                    format!(
+                        "claimed draw recorded at ply {ply} but history ends at ply {}",
+                        self.moves.len()
+                    ),
+                ));
+            }
+            let board = &self.positions[ply];
+            if claimed.claimer() != board.side_to_move() {
+                return Err(mismatch(
+                    ply,
+                    "claimed draw was not made by the side to move".to_string(),
+                ));
+            }
+            let (target_count, target_halfmove) = match claimed.intended_move() {
+                None => (self.count_of(&self.keys[ply]), board.halfmove_clock()),
+                Some(mv) => {
+                    let next = board.apply(mv).map_err(|_| {
+                        mismatch(
+                            ply,
+                            format!("claimed intended move {mv} is illegal at ply {ply}"),
+                        )
+                    })?;
+                    (
+                        self.count_of(&next.repetition_key()) + 1,
+                        next.halfmove_clock(),
+                    )
+                }
+            };
+            let (rule, met) = match claimed.reason() {
+                crate::DrawReason::ThreefoldRepetitionClaim => {
+                    (DrawClaimRule::ThreefoldRepetition, target_count >= 3)
+                }
+                crate::DrawReason::FiftyMoveClaim => {
+                    (DrawClaimRule::FiftyMove, target_halfmove >= 100)
+                }
+                other => {
+                    return Err(mismatch(
+                        ply,
+                        format!("latched claim reason {other:?} is not a claimable draw"),
+                    ));
+                }
+            };
+            if !met {
+                return Err(mismatch(
+                    ply,
+                    format!(
+                        "latched {:?} claim condition does not hold at ply {ply} \
+                         (target count {target_count}, target halfmove {target_halfmove})",
+                        rule
+                    ),
+                ));
+            }
         }
 
         Ok(())
@@ -429,7 +512,7 @@ mod tests {
         assert_eq!(valid_history().validate(), Ok(()));
         assert_eq!(GameHistory::new(ChessBoard::new()).validate(), Ok(()));
         let fen_history = history_from(
-            fen_board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 149 75"),
+            fen_board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 148 75"),
             &["h1h2", "h8h7"],
         );
         assert_eq!(fen_history.validate(), Ok(()));
@@ -603,6 +686,9 @@ mod tests {
         let mut history = GameHistory::new(initial);
         let mut rng = XorShift64::new(seed);
         for _ in 0..max_plies {
+            if history.game_status().is_terminal() {
+                break;
+            }
             let legal = history.current_position().legal_moves();
             if legal.is_empty() {
                 break;
@@ -690,6 +776,9 @@ mod tests {
             }
             let extra = (rng.next_u64() % 60) as usize;
             for _ in 0..extra {
+                if history.game_status().is_terminal() {
+                    break;
+                }
                 let legal = history.current_position().legal_moves();
                 if legal.is_empty() {
                     break;

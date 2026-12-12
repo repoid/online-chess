@@ -27,7 +27,9 @@ pub enum ChessError {
     /// `ply` is the index of the first inconsistent position in the
     /// history (ply 0 is the initial position).
     HistoryMismatch { ply: usize, reason: String },
-    /// The game is already over (checkmate or stalemate); no move can be applied.
+    /// The game is already over (checkmate, stalemate, dead position,
+    /// an automatic fivefold/75-move draw, or a granted draw claim);
+    /// no move can be applied.
     GameAlreadyOver,
 }
 

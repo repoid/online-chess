@@ -18,6 +18,7 @@ mod board;
 mod chess_move;
 mod color;
 mod convert;
+mod draw;
 mod error;
 mod game;
 mod history;
@@ -28,21 +29,25 @@ mod status;
 pub use board::{ChessBoard, ChessCastleRights};
 pub use chess_move::ChessMove;
 pub use color::ChessColor;
+pub use draw::{
+    ClaimInadmissibleReason, ClaimedDraw, DrawClaimEvaluation, DrawClaimRule, PenaltyDue,
+};
 pub use error::{ChessError, ChessResult};
 pub use game::GameState;
 pub use history::{GameHistory, RepetitionKey};
 pub use piece::{ChessPiece, PromotionPiece};
 pub use square::ChessSquare;
-pub use status::PositionStatus;
+pub use status::{ChessGameStatus, DrawReason, PositionStatus};
 
 /// Module documenting repetition and draw rule responsibilities.
 ///
 /// This module documents the division of responsibilities between the
 /// internal move-generation engine and this project-owned facade for draw
-/// rule implementation. The draw-claim layer is built in later Phase 1
-/// milestones (claim evaluation/apply, automatic fivefold/75-move
-/// draws); repetition identity and history tracking are implemented by
-/// [`RepetitionKey`] / [`GameHistory`].
+/// rule implementation. Repetition identity and history tracking are
+/// implemented by [`RepetitionKey`] / [`GameHistory`]; termination,
+/// automatic draws, and draw claims are implemented on `GameHistory`
+/// (`game_status`, `claimable_draws`, `evaluate_draw_claim`,
+/// `apply_draw_claim`).
 ///
 /// ## Capability Matrix
 ///
@@ -50,20 +55,27 @@ pub use status::PositionStatus;
 /// |---|---|---|---|
 /// | Position equality (`same_position`) | ✅ | ✅ `ChessBoard::same_position`, via [`RepetitionKey`] | FIDE repetition identity; ignores counters |
 /// | Repetition history tracking | ❌ | ✅ [`GameHistory`] | Per-ply `RepetitionKey` snapshots and occurrence counts; seeded-differentially cross-checked against the engine identity in tests |
-/// | Threefold repetition claim | ❌ | 🔄 Planned | Claimable only (M3) |
-/// | Fivefold repetition (automatic) | ❌ | 🔄 Planned | Automatic at 5 occurrences (M3) |
-/// | Fifty-move rule claim | ❌ | 🔄 Planned | Claimable at halfmove clock ≥ 100 (M3) |
-/// | Seventy-five-move rule (automatic) | ❌ | 🔄 Planned | Automatic at 150; mate takes precedence (M3) |
-/// | Dead position detection | ❌ | 🔄 Planned, limited scope | Only K–K, K+B–K, K+N–K, K+B–K+B (same bishop color). **This is not complete detection of all FIDE dead positions**; other dead material (e.g. opposite-color bishops) is deliberately not auto-drawn in Phase 1. |
+/// | Threefold repetition claim | ❌ | ✅ Claimable only | `DrawClaimRule::ThreefoldRepetition`; current-position and intended-move modes |
+/// | Fivefold repetition (automatic) | ❌ | ✅ Automatic | At 5 occurrences; no claim required |
+/// | Fifty-move rule claim | ❌ | ✅ Claimable | At uncapped halfmove clock ≥ 100 |
+/// | Seventy-five-move rule (automatic) | ❌ | ✅ Automatic | At 150; checkmate on that move takes precedence |
+/// | Dead position detection | ❌ | ✅ Limited scope | Only K–K, K+B–K, K+N–K, K+B–K+B (same bishop color). **This is not complete detection of all FIDE dead positions**; other dead material (e.g. opposite-color bishops) is deliberately not auto-drawn in Phase 1. |
 /// | Move generation & legality | ✅ | ✅ Facade | Complete via internal engine |
 /// | FEN parsing/serialization | ✅ | ✅ Facade, project-owned counters | Halfmove values >100 round-trip |
-/// | Check/checkmate/stalemate | ✅ (via engine primitives) | ✅ `PositionStatus` | Computed project-side; checkmate winner is the side not to move |
+/// | Check/checkmate/stalemate | ✅ (via engine primitives) | ✅ `PositionStatus` (single position) + `ChessGameStatus` (game, with history) | Computed project-side; checkmate winner is the side not to move |
 ///
 /// ## Design Principle
 ///
 /// The internal engine provides move generation primitives. Chess-core
 /// provides the policy (history management, claim evaluation, automatic
 /// detection), so draw-rule logic survives replacing the engine.
+///
+/// Game-level precedence (see [`ChessGameStatus`]): checkmate, then
+/// stalemate/dead position, then automatic fivefold/75-move draws, then
+/// a recorded granted claim; claimable conditions (threefold,
+/// fifty-move) are availability queries, never terminal status by
+/// themselves.
 pub mod draw_rules {
-    // Documentation-only module; implementation lands in later milestones.
+    // Documentation-only module; implementation lives in the crate's
+    // history/draw/status modules.
 }
