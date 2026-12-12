@@ -1,8 +1,10 @@
 # ADR-0002 — Chess Rules and Move-Generation Library
 
-- **Status:** **Proposed — requires explicit project-owner approval**
-  (license + library choice; no silent approval of any license)
-- **Date:** 2026-12-08 (rev. 2 after architecture review)
+- **Status:** **Approved — 2026-12-12** (explicit project-owner approval)
+- **Approved library:** `cozy-chess 0.3.4`
+- **Approved license:** MIT
+- **Architectural boundary:** `cozy-chess` must remain behind the project-owned `chess-core` facade.
+- **Date:** 2026-12-08 (rev. 2 after architecture review; approval recorded 2026-12-12)
 - **Supersedes:** the earlier "0002-chess-engine" proposal (shakmaty), which
   conflated the rules library with the AI engine and did not surface the
   GPL question. The AI engine is now a separate decision: **ADR-0008**.
@@ -63,10 +65,9 @@ images, the conservative combined-work reading is the one that bites.
 Precedent exists (Lichess is GPL), but only the project owner can accept
 it.
 
-## Decision (proposed)
+## Decision (approved)
 
-**cozy-chess 0.3.4 behind the `chess-core` facade**, subject to owner
-approval and to the S-S2/P1 verification gate:
+**cozy-chess 0.3.4 behind the `chess-core` facade**, with the S-S2/P1 verification gate:
 
 - S-S2 (P0): compiles for `wasm32-unknown-unknown` and passes startpos
   perft d4 through the facade.

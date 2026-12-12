@@ -486,7 +486,7 @@ protocol errors; startup-validated config (fail fast); `GET /healthz`.
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](decisions/0001-single-axum-server.md) | Single axum server; Dioxus mounted via `DioxusRouterExt` | Proposed |
-| [0002](decisions/0002-chess-rules-library.md) | Chess rules library: `cozy-chess` behind facade (vs shakmaty/chess) | **Proposed — requires explicit owner approval (license + library)** |
+| [0002](decisions/0002-chess-rules-library.md) | Chess rules library: `cozy-chess 0.3.4 (MIT)` behind facade | **Approved — 2026-12-12** |
 | [0003](decisions/0003-crate-layout.md) | Add `chess-core`, `chess-models`, `game-server` | Proposed |
 | [0004](decisions/0004-rendering-strategy.md) | 2D DOM first; Bevy 3D gated behind renderer seam (P8) | Proposed |
 | [0005](decisions/0005-persistence.md) | Repo traits; file MVP → PostgreSQL; Redis ephemeral | Proposed |
@@ -494,8 +494,6 @@ protocol errors; startup-validated config (fail fast); `GET /healthz`.
 | [0007](decisions/0007-dioxus-version.md) | Dioxus version strategy (0.7.1 vs 0.7.10) | Proposed |
 | [0008](decisions/0008-ai-opponent-engine.md) | AI opponent engine: Arasan 26.1 as server-side UCI process | **Proposed — requires explicit owner approval (license + engine)** |
 
-**Approval-required pair:** ADR-0002 (rules library / GPL-vs-MIT license
-question) and ADR-0008 (AI engine / license question) are the two decisions
-that must not be assumed approved. All others are standard proposals. See
+**Approval-required decision:** ADR-0008 (AI engine / license question) must not be assumed approved. All others are standard proposals or approved (ADR-0002). See
 [review-notes.md](review-notes.md).
 | [0008](decisions/0008-ai-opponent-engine.md) | AI opponent: Arasan 26.1 (MIT) as server-side UCI process | **Proposed — requires explicit owner approval (license + engine)** |

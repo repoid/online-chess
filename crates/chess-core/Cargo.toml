@@ -1,0 +1,17 @@
+[package]
+name = "chess-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Chess rules and move generation library"
+
+[dependencies]
+cozy-chess = "0.3.4"
+serde = { version = "1.0", features = ["derive"], optional = true }
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dev-dependencies]
+criterion = "0.5"

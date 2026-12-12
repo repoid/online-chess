@@ -155,7 +155,7 @@ time (no `Cargo.lock` existed), so *nothing* is claimed as build-verified.
 
 | ADR | Decision | Approval weight |
 |---|---|---|
-| **0002** | Chess rules library: **cozy-chess 0.3.4 (MIT)** behind facade vs shakmaty (GPL-3.0-or-later) | **Explicit — license + library.** The GPL question cannot be assumed: under the standard combined-work reading, distributing shakmaty-linked binaries (WASM bundle, desktop, server image) carries GPL obligations — distribution-triggered, **not** AGPL-style network disclosure (GPL-3 has no network clause). cozy-chess accepted *with* recorded dormancy risk and P1 reopen condition |
+| **0002** | Chess rules library: **cozy-chess 0.3.4 (MIT)** behind facade | **Approved — 2026-12-12** (explicit owner approval recorded; dormancy risk and P1 reopen condition retained) |
 | **0008** | AI opponent: **Arasan 26.1 (MIT)**, server-side UCI child process | **Explicit — license + engine.** Stockfish is stronger but GPL-3.0-or-later; server-only ≠ license-free (we distribute the server binary/image). Arasan's bundled nets/book/assets verified **individually** at P6. P6 binary-level verification |
 | 0001 | Single axum server; Dioxus mounted via `DioxusRouterExt` fallback | Standard proposal (P0 gate) |
 | 0003 | Crate layout: `chess-core`, `chess-models`, `game-server` | Standard proposal (P0 gate) |
@@ -164,9 +164,9 @@ time (no `Cargo.lock` existed), so *nothing* is claimed as build-verified.
 | 0006 | Versioned JSON protocol; upgrade-time auth; seq semantics | Standard proposal |
 | 0007 | Dioxus version: resolve-and-lock at P0 (likely 0.7.10), no arbitrary bump | Standard proposal |
 
-No approval below the "Explicit" pair blocks *writing* code, but per the
+No approval below the "Explicit" row blocks *writing* code, but per the
 cross-phase rules: **P0 requires 0001/0003/0007 + this table; P1 requires
-0002; P6 requires 0008.**
+0002 (now approved); P6 requires 0008.**
 
 ## 4. Claims that remain unverified in this repository
 
