@@ -27,10 +27,23 @@ pub struct ChessCastleRights {
 /// copy is kept clamped to at most 100 purely for move generation.
 ///
 /// Standard chess only; Chess960 positions are not supported.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ChessBoard {
     inner: Board,
     halfmove_clock_uncapped: u32,
+}
+
+impl std::fmt::Debug for ChessBoard {
+    /// Project-owned debug representation (FEN + uncapped halfmove
+    /// clock). Deliberately does not delegate to the internal board's
+    /// `Debug`, which would expose engine-internal types/fields
+    /// through a public trait (amendment C audit, M1 verification).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChessBoard")
+            .field("fen", &self.to_fen())
+            .field("halfmove_clock", &self.halfmove_clock_uncapped)
+            .finish()
+    }
 }
 
 impl ChessBoard {
@@ -204,17 +217,14 @@ impl ChessBoard {
     }
 
     /// Is `mv` legal in this position?
+    ///
+    /// Compared in public move space against the generated legal
+    /// moves. (Converting the caller's move into the engine's encoding
+    /// and checking there would wrongly accept the engine's internal
+    /// castling encoding — e.g. `e1h1` for O-O — as a legal public
+    /// move; the translation in `legal_moves` is one-way public.)
     pub fn is_legal_move(&self, mv: ChessMove) -> bool {
-        let engine_move = convert::move_to_engine(mv);
-        let mut found = false;
-        self.inner.generate_moves(|piece_moves: PieceMoves| {
-            if piece_moves.has(engine_move) {
-                found = true;
-                return true;
-            }
-            false
-        });
-        found
+        self.legal_moves().contains(&mv)
     }
 
     /// Apply a legal move, returning the resulting new board. The
@@ -253,6 +263,37 @@ impl ChessBoard {
     /// move. Computed with a project-owned attack scan (pawn, knight,
     /// and king offsets plus sliding rays), independent of whose turn
     /// it is. A position without a king of `color` reports `false`.
+    ///
+    /// Assumptions and semantics (reviewed for M1 verification):
+    ///
+    /// * **Geometric attack (FIDE Laws 3.1.2):** a square is attacked
+    ///   by an enemy piece even if that piece cannot legally move —
+    ///   e.g. it is pinned to its own king. The scan therefore ignores
+    ///   pins and legality entirely; a pinned enemy bishop still gives
+    ///   check along its diagonals (`is_in_check` answers "is the king
+    ///   attacked?", not "does the attacker have a legal move?").
+    /// * **Blockers:** sliding rays stop at the first piece met,
+    ///   whatever its color. Any piece (own or enemy) between a slider
+    ///   and the king blocks the attack; knights, pawns, and kings are
+    ///   never blocked.
+    /// * **Pawn direction:** a white pawn attacks from one rank below
+    ///   the target, a black pawn from one rank above it.
+    /// * **Exactly one king:** positions constructed through
+    ///   [`ChessBoard::from_fen`] are validated by the internal engine
+    ///   to contain exactly one king per color, and legal play
+    ///   preserves that. The scan returns the first king found of
+    ///   `color`.
+    /// * **Non-side-to-move king:** a position with the non-side-to-move
+    ///   king in check is unreachable in legal play and is rejected by
+    ///   FEN parsing, but the scan is color-symmetric and would answer
+    ///   correctly for either color if such a board were constructed
+    ///   internally. Adjacent kings (attack via the king-offset branch)
+    ///   are unreachable in legal play; note the engine's own FEN
+    ///   validator does not count king attacks, so such a FEN is
+    ///   accepted by parsing — the scan still reports both kings in
+    ///   check (covered by a unit test).
+    /// * **Cost:** the king lookup scans 64 squares via `piece_at`;
+    ///   negligible at game scale.
     pub fn is_in_check(&self, color: ChessColor) -> bool {
         let Some(king_square) = self.king_square(color) else {
             return false;
@@ -790,5 +831,178 @@ mod tests {
         let b = ChessBoard::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 101 60").unwrap();
         assert_ne!(a, b);
         assert!(a.same_position(&b));
+    }
+
+    // ---- M1 verification: differential `is_in_check` tests ----
+    //
+    // The project-owned attack scan is compared against the internal
+    // engine's `checkers()` bitboard (which covers the side to move)
+    // on legally reachable FEN positions, for every attacker type.
+    // The expected value for the non-side-to-move color (always the
+    // complement of check in these positions, since a reachable
+    // position never has that king in check) is asserted by hand.
+
+    /// Assert `is_in_check` for both colors, and differentially
+    /// against the engine's `checkers()` for the side to move.
+    fn assert_check(fen: &str, white_in_check: bool, black_in_check: bool) {
+        let board = ChessBoard::from_fen(fen)
+            .unwrap_or_else(|e| panic!("FEN should be valid ({e}): {fen}"));
+        assert_eq!(
+            board.is_in_check(White),
+            white_in_check,
+            "white king, FEN: {fen}"
+        );
+        assert_eq!(
+            board.is_in_check(Black),
+            black_in_check,
+            "black king, FEN: {fen}"
+        );
+        // Differential check for the side to move against the engine.
+        let engine: Board = fen.parse().unwrap();
+        assert_eq!(
+            board.is_in_check(board.side_to_move()),
+            !engine.checkers().is_empty(),
+            "differential vs engine checkers(), FEN: {fen}"
+        );
+    }
+
+    #[test]
+    fn is_in_check_pawn_attacks_both_colors() {
+        // Black pawn d2 attacks e1 (white king), white to move.
+        assert_check("4k3/8/8/8/8/8/3p4/4K3 w - - 0 1", true, false);
+        // White pawn d7 attacks e8 (black king), black to move.
+        assert_check("4k3/3P4/8/8/8/8/8/4K3 b - - 0 1", false, true);
+        // Pawn one rank too far away attacks neither neighboring king:
+        // black pawn d3 attacks c2/e2, not e1.
+        assert_check("4k3/8/8/8/8/3p4/8/4K3 w - - 0 1", false, false);
+        // Same placement with colors swapped and sides swapped:
+        // white pawn d6 attacks c7/e7, not e8.. use d6 vs Ke8 -> false,
+        // and white pawn e7 would attack but d6 does not reach e8.
+        assert_check("4k3/8/3P4/8/8/8/8/4K3 b - - 0 1", false, false);
+    }
+
+    #[test]
+    fn is_in_check_knight_attacks_both_colors() {
+        // Black knight f3 attacks e1 (white king), white to move.
+        assert_check("4k3/8/8/8/8/5n2/8/4K3 w - - 0 1", true, false);
+        // White knight f6 attacks e8 (black king), black to move.
+        assert_check("4k3/8/5N2/8/8/8/8/4K3 b - - 0 1", false, true);
+        // Black knight d2 attacks b1/b3/c4/e4/f3/f1 — not e1.
+        assert_check("4k3/8/8/8/8/8/3n4/4K3 w - - 0 1", false, false);
+        // White knight g7 attacks e8 and e6/f5/h5 — use a knight that
+        // misses: knight e6 attacks d8/f8/g7/g5/f4/d4/c7/c5, not e8.
+        assert_check("4k3/8/4N3/8/8/8/8/4K3 b - - 0 1", false, false);
+    }
+
+    #[test]
+    fn is_in_check_king_attacks() {
+        // Kings two squares apart attack nothing: black king on e3
+        // covers d2/e2/f2/d3/f3/d4/e4/f4, not e1.
+        assert_check("8/8/8/8/8/4k3/8/4K3 w - - 0 1", false, false);
+        assert_check("4k3/8/8/8/8/8/8/4K3 w - - 0 1", false, false);
+        // Adjacent kings are unreachable in legal play. The engine's
+        // FEN validator does not count king attacks in its checkers
+        // calculation, so this FEN is accepted; the project-owned scan
+        // must still report both kings in check (king-offset branch).
+        // (No differential assertion here: the engine's `checkers()`
+        // excludes king attacks by construction.)
+        for fen in [
+            "8/8/8/8/8/8/4k3/4K3 w - - 0 1",
+            "8/8/8/8/8/8/4k3/4K3 b - - 0 1",
+        ] {
+            let board = ChessBoard::from_fen(fen).unwrap();
+            assert!(board.is_in_check(White), "{fen}");
+            assert!(board.is_in_check(Black), "{fen}");
+        }
+    }
+
+    #[test]
+    fn is_in_check_sliding_pieces_both_colors() {
+        // Rook on the e-file checking White (existing case, now also
+        // differentially checked).
+        assert_check("4k3/4r3/8/8/8/8/8/4K3 w - - 0 1", true, false);
+        // Rook on the e-file checking Black, black to move.
+        assert_check("4k3/8/8/8/8/8/4R3/4K3 b - - 0 1", false, true);
+        // Bishop b4 checking White along b4-c3-d2-e1.
+        assert_check("4k3/8/8/8/1b6/8/8/4K3 w - - 0 1", true, false);
+        // Bishop c5 checking Black along c5-d6-e7-f8? No: white bishop
+        // on b5 attacks e8 along b5-c6-d7-e8.
+        assert_check("4k3/8/8/1B6/8/8/8/4K3 b - - 0 1", false, true);
+        // Queen h4 checking White along the diagonal h4-g3-f2-e1.
+        assert_check("4k3/8/8/8/7q/8/8/4K3 w - - 0 1", true, false);
+        // Queen h5 checking Black along h5-g6-f7-e8.
+        assert_check("4k3/8/8/7Q/8/8/8/4K3 b - - 0 1", false, true);
+        // Queen on the same file, far away, checking Black.
+        assert_check("4k3/8/8/8/8/8/8/2K1Q3 b - - 0 1", false, true);
+        // Slider aligned with the king but on the wrong ray kind:
+        // rook a8 bears on the a-file/rank 8 only; black king e8 is on
+        // rank 8 with empty squares between, so this *is* check —
+        // use a bishop on a8 instead: a8 diagonal is b7..h1, not e8.
+        assert_check("b3k3/8/8/8/8/8/8/4K3 b - - 0 1", false, false);
+        // Rook beside (not on line with) the king: rook a1, white king
+        // e1 is on rank 1 — that is check; move king off rank: Ke2.
+        assert_check("4k3/8/8/8/8/8/4K3/r7 w - - 0 1", false, false);
+    }
+
+    #[test]
+    fn is_in_check_blockers_stop_sliding_attacks() {
+        // Black rook e8, black pawn e5 between it and White king e1:
+        // the pawn (attacker's own piece) blocks the rook's ray.
+        assert_check("k3r3/8/8/4p3/8/8/8/4K3 w - - 0 1", false, false);
+        // Same without the pawn: check.
+        assert_check("k3r3/8/8/8/8/8/8/4K3 w - - 0 1", true, false);
+        // Defender's own piece blocks: white pawn e2 between black
+        // rook e8 and white king e1.
+        assert_check("k3r3/8/8/8/8/8/4P3/4K3 w - - 0 1", false, false);
+        // Bishop b4 to White king e1 blocked by a pawn on c3.
+        assert_check("4k3/8/8/8/1b6/2p5/8/4K3 w - - 0 1", false, false);
+        // Same diagonal without the pawn: check (above), and with a
+        // piece on d2 (the last square before the king): also blocked.
+        assert_check("4k3/8/8/8/1b6/8/3P4/4K3 w - - 0 1", false, false);
+        // Queen h4 blocked by a pawn on f2 along the diagonal.
+        assert_check("4k3/8/8/8/7q/8/5P2/4K3 w - - 0 1", false, false);
+        // A blocker *behind* the king does not matter: black rook e8,
+        // white king e4, nothing between -> check.
+        assert_check("k3r3/8/8/8/4K3/8/8/8 w - - 0 1", true, false);
+    }
+
+    #[test]
+    fn is_in_check_pinned_enemy_piece_still_attacks() {
+        // FIDE 3.1.2: a pinned piece still attacks its squares.
+        // Black bishop d6 is pinned to the black king h6 by the white
+        // rook a6 along rank 6, yet the bishop attacks e5, where the
+        // white king sits. White (to move) is in check from the bishop,
+        // while the black king itself is *not* in check: the bishop
+        // blocks the rook's ray.
+        let fen = "8/8/R2b3k/4K3/8/8/8/8 w - - 0 1";
+        assert_check(fen, true, false);
+        // Control: with the pinning rook removed the attack is unchanged.
+        assert_check("8/8/3b3k/4K3/8/8/8/8 w - - 0 1", true, false);
+        // Control: white king off the bishop's diagonal (e4) is not
+        // attacked, in the pinned position.
+        assert_check("8/8/R2b3k/8/4K3/8/8/8 w - - 0 1", false, false);
+        // The pin is real: with Black to move (white king safely on e4),
+        // every bishop move leaves rank 6 and would expose the black
+        // king to the rook, so no move from d6 is legal — yet the
+        // bishop still attacks e5 (square occupancy, not legality).
+        let board = ChessBoard::from_fen("8/8/R2b3k/8/4K3/8/8/8 b - - 0 1").unwrap();
+        assert!(
+            board.legal_moves().iter().all(|m| m.from != sq("d6")),
+            "pinned bishop must have no legal moves: {:?}",
+            board.legal_moves()
+        );
+        assert!(!board.is_in_check(White));
+        assert!(!board.is_in_check(Black));
+    }
+
+    #[test]
+    fn is_in_check_lone_kings_no_check() {
+        // A board without a king of a color cannot be built through
+        // FEN or the engine builder (exactly one king per color is
+        // required), so the missing-king `false` branch in
+        // `is_in_check` is defensive-only; see the M1 report. The
+        // closest reachable analogue: bare kings, no check either way.
+        assert_check("4k3/8/8/8/8/8/8/4K3 w - - 0 1", false, false);
+        assert_check("4k3/8/8/8/8/8/8/4K3 b - - 0 1", false, false);
     }
 }

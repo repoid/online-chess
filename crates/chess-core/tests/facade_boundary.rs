@@ -10,8 +10,8 @@
 //! concrete expected values.
 
 use chess_core::{
-    ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessMove, ChessPiece, ChessSquare,
-    GameState, PositionStatus, PromotionPiece,
+    ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessMove, ChessPiece, ChessResult,
+    ChessSquare, GameState, PositionStatus, PromotionPiece,
 };
 use std::any::{type_name, type_name_of_val};
 
@@ -120,4 +120,141 @@ fn full_public_workflow_without_naming_engine_types() {
             .sum()
     }
     assert_eq!(public_perft(&ChessBoard::new(), 3), 8_902);
+}
+
+/// M1 verification audit (task 4): every public constructor, method
+/// return type, field type, and trait representation exercised here
+/// must be project-owned. `type_name` is checked for values (not just
+/// named types), the `Debug` output of board-holding types must not
+/// describe engine internals, and `ChessError` must be usable as a
+/// plain `std::error::Error` without engine types.
+#[test]
+fn every_public_constructor_return_and_trait_is_project_owned() {
+    fn assert_project_owned(name: String, what: &str) {
+        assert!(
+            !name.contains("cozy"),
+            "{what} leaks an engine type: {name}"
+        );
+    }
+
+    // --- Constructors and their return types ---
+    let board = ChessBoard::new();
+    let board_default = ChessBoard::default();
+    assert_eq!(board, board_default);
+    let parsed: ChessResult<ChessBoard> = ChessBoard::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 150 40");
+    assert_project_owned(
+        type_name::<ChessResult<ChessBoard>>().into(),
+        "ChessResult<ChessBoard>",
+    );
+    let board = parsed.unwrap();
+    assert_project_owned(
+        type_name_of_val(&board).into(),
+        "ChessBoard::from_fen value",
+    );
+
+    let mut game = GameState::new();
+    let _ = GameState::default();
+    assert_project_owned(type_name_of_val(&game.board()).into(), "GameState::board");
+    assert_project_owned(
+        type_name_of_val(&game.history()).into(),
+        "GameState::history slice",
+    );
+    let game2: ChessResult<GameState> = GameState::from_fen(&board.to_fen());
+    assert_project_owned(
+        type_name::<ChessResult<GameState>>().into(),
+        "ChessResult<GameState>",
+    );
+    let _ = game2.unwrap();
+
+    // --- Methods returning owned/project types, by value ---
+    let legal = board.legal_moves();
+    assert_project_owned(type_name_of_val(&legal).into(), "legal_moves Vec");
+    if let Some(first) = legal.first() {
+        assert_project_owned(type_name_of_val(first).into(), "legal_moves element");
+    }
+    let applied: ChessResult<ChessBoard> =
+        ChessBoard::new().apply(ChessMove::parse_uci("e2e4").unwrap());
+    assert_project_owned(
+        type_name::<ChessResult<ChessBoard>>().into(),
+        "apply result",
+    );
+    assert!(applied.is_ok());
+    assert_project_owned(
+        type_name_of_val(&board.castling_rights_for(ChessColor::White)).into(),
+        "castling_rights_for",
+    );
+    assert_project_owned(
+        type_name_of_val(&board.en_passant()).into(),
+        "en_passant Option",
+    );
+    assert_project_owned(
+        type_name_of_val(&board.piece_at(sq_e2())).into(),
+        "piece_at Option tuple",
+    );
+    assert_project_owned(
+        type_name_of_val(&board.position_status().winner()).into(),
+        "PositionStatus::winner Option",
+    );
+    assert_project_owned(
+        type_name_of_val(&PromotionPiece::from_char('q')).into(),
+        "PromotionPiece::from_char",
+    );
+    assert_project_owned(
+        type_name_of_val(&ChessSquare::new(4, 0)).into(),
+        "ChessSquare::new Option",
+    );
+    assert_project_owned(
+        type_name_of_val(&game.make_move(ChessMove::parse_uci("e2e4").unwrap())).into(),
+        "GameState::make_move result",
+    );
+
+    // --- Public fields are project types ---
+    let mv = ChessMove::new(sq_e2(), ChessSquare::parse("e4").unwrap(), None);
+    assert_project_owned(type_name_of_val(&mv.from).into(), "ChessMove.from");
+    assert_project_owned(type_name_of_val(&mv.to).into(), "ChessMove.to");
+    assert_project_owned(
+        type_name_of_val(&mv.promotion).into(),
+        "ChessMove.promotion",
+    );
+    let rights = ChessCastleRights::default();
+    assert_eq!(
+        rights,
+        ChessCastleRights {
+            white_kingside: false,
+            white_queenside: false,
+            black_kingside: false,
+            black_queenside: false,
+        }
+    );
+    assert_project_owned(
+        type_name_of_val(&rights.white_kingside).into(),
+        "ChessCastleRights field",
+    );
+
+    // --- Traits: Debug must not describe engine internals ---
+    for (what, rendered) in [
+        ("ChessBoard Debug", format!("{:?}", ChessBoard::new())),
+        ("GameState Debug", format!("{:?}", GameState::new())),
+    ] {
+        for needle in ["cozy", "BitBoard", "Zobrist", "CastleRights", "inner:"] {
+            assert!(
+                !rendered.contains(needle),
+                "{what} leaks `{needle}`: {rendered}"
+            );
+        }
+    }
+    // Display/Debug of project types render only project content.
+    assert_eq!(ChessSquare::parse("e2").unwrap().to_string(), "e2");
+    assert_eq!(
+        ChessError::GameAlreadyOver.to_string(),
+        "Game is already over"
+    );
+    // ChessError is a std error (object-safe) with no engine payload.
+    fn assert_std_error<E: std::error::Error>(_: &E) {}
+    assert_std_error(&ChessError::GameAlreadyOver);
+    assert_std_error(&ChessError::IllegalMove(mv));
+}
+
+fn sq_e2() -> ChessSquare {
+    ChessSquare::parse("e2").unwrap()
 }
