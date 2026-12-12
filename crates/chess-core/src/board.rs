@@ -3,13 +3,14 @@ use cozy_chess::{Board, PieceMoves};
 use crate::convert;
 use crate::{
     ChessColor, ChessError, ChessMove, ChessPiece, ChessResult, ChessSquare, PositionStatus,
+    RepetitionKey,
 };
 
 /// Project-owned castling rights for both colors.
 ///
 /// Standard chess only: `kingside`/`queenside` booleans. No Chess960
 /// rook-file generality is implied by this type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ChessCastleRights {
     pub white_kingside: bool,
     pub white_queenside: bool,
@@ -179,8 +180,10 @@ impl ChessBoard {
     }
 
     /// The raw en-passant target square set by the last double pawn push,
-    /// if any. (Whether an en-passant capture is actually legal is a
-    /// move-legality question; repetition identity handled in M2.)
+    /// if any. This is the raw target only: it is present even when no
+    /// legal en-passant capture exists. Repetition identity uses the
+    /// *effective* en-passant square instead — see
+    /// [`RepetitionKey::effective_en_passant`].
     pub fn en_passant(&self) -> Option<ChessSquare> {
         let file = self.inner.en_passant()?;
         // Rank depends on side to move: white to move captures on rank 6,
@@ -301,13 +304,24 @@ impl ChessBoard {
         self.is_square_attacked(king_square, color.opposite())
     }
 
+    /// The project-owned FIDE repetition identity of this position:
+    /// piece placement, side to move, castling rights for both colors,
+    /// and the effective en-passant square (present only when a legal
+    /// en-passant capture exists). Halfmove and fullmove counters are
+    /// excluded. See [`RepetitionKey`].
+    pub fn repetition_key(&self) -> RepetitionKey {
+        RepetitionKey::from_board(self)
+    }
+
     /// FIDE position equality for repetition purposes: piece placement,
     /// side to move, castling rights, and en-passant availability (only
     /// where a legal en-passant capture exists). Halfmove/fullmove
     /// counters are ignored. This is distinct from structural equality
-    /// (`PartialEq`), which includes the counters.
+    /// (`PartialEq`), which includes the counters. Implemented with the
+    /// project-owned [`RepetitionKey`] (and therefore equivalent to
+    /// `self.repetition_key() == other.repetition_key()`).
     pub fn same_position(&self, other: &ChessBoard) -> bool {
-        self.inner.same_position(&other.inner)
+        self.repetition_key() == other.repetition_key()
     }
 
     /// Status of this single position (no history).
@@ -464,6 +478,15 @@ impl PartialEq for ChessBoard {
     fn eq(&self, other: &Self) -> bool {
         self.halfmove_clock_uncapped == other.halfmove_clock_uncapped && self.inner == other.inner
     }
+}
+
+/// Test-only differential oracle: the internal engine's own FIDE
+/// `same_position`. Used by crate-internal seeded/crafted differential
+/// tests to cross-check the project-owned [`RepetitionKey`] identity
+/// (Phase 1 M2 tripwire). Not part of the production or public API.
+#[cfg(test)]
+pub(crate) fn engine_same_position_for_test(a: &ChessBoard, b: &ChessBoard) -> bool {
+    a.inner.same_position(&b.inner)
 }
 
 #[cfg(test)]

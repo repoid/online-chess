@@ -14,6 +14,19 @@ pub enum ChessError {
     InvalidSan(String),
     /// The move is syntactically fine but illegal in the position.
     IllegalMove(ChessMove),
+    /// A move failed during history reconstruction. `ply` is the index
+    /// of the ply the move was attempted from, i.e. the number of moves
+    /// already successfully applied (applying the first move of a
+    /// sequence therefore reports `ply == 0`).
+    IllegalMoveAtPly { ply: usize, mv: ChessMove },
+    /// A stored history is internally inconsistent: a stored
+    /// [`crate::RepetitionKey`] disagrees with its position snapshot,
+    /// replaying the stored move sequence does not reproduce a stored
+    /// snapshot, the stored occurrence counts disagree with a recount,
+    /// or the snapshot/key/move sequences have inconsistent lengths.
+    /// `ply` is the index of the first inconsistent position in the
+    /// history (ply 0 is the initial position).
+    HistoryMismatch { ply: usize, reason: String },
     /// The game is already over (checkmate or stalemate); no move can be applied.
     GameAlreadyOver,
 }
@@ -25,6 +38,12 @@ impl fmt::Display for ChessError {
             ChessError::InvalidUci(s) => write!(f, "Invalid UCI move: {s}"),
             ChessError::InvalidSan(s) => write!(f, "Invalid SAN move: {s}"),
             ChessError::IllegalMove(mv) => write!(f, "Illegal move: {mv}"),
+            ChessError::IllegalMoveAtPly { ply, mv } => {
+                write!(f, "Illegal move at ply {ply}: {mv}")
+            }
+            ChessError::HistoryMismatch { ply, reason } => {
+                write!(f, "History mismatch at ply {ply}: {reason}")
+            }
             ChessError::GameAlreadyOver => write!(f, "Game is already over"),
         }
     }

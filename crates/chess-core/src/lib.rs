@@ -20,6 +20,7 @@ mod color;
 mod convert;
 mod error;
 mod game;
+mod history;
 mod piece;
 mod square;
 mod status;
@@ -29,6 +30,7 @@ pub use chess_move::ChessMove;
 pub use color::ChessColor;
 pub use error::{ChessError, ChessResult};
 pub use game::GameState;
+pub use history::{GameHistory, RepetitionKey};
 pub use piece::{ChessPiece, PromotionPiece};
 pub use square::ChessSquare;
 pub use status::PositionStatus;
@@ -37,16 +39,17 @@ pub use status::PositionStatus;
 ///
 /// This module documents the division of responsibilities between the
 /// internal move-generation engine and this project-owned facade for draw
-/// rule implementation. The draw-claim and history layers are built in
-/// later Phase 1 milestones (`GameHistory`, claim evaluation/apply,
-/// automatic fivefold/75-move draws).
+/// rule implementation. The draw-claim layer is built in later Phase 1
+/// milestones (claim evaluation/apply, automatic fivefold/75-move
+/// draws); repetition identity and history tracking are implemented by
+/// [`RepetitionKey`] / [`GameHistory`].
 ///
 /// ## Capability Matrix
 ///
 /// | Capability | Internal engine | chess-core (project-owned) | Notes |
 /// |---|---|---|---|
-/// | Position equality (`same_position`) | ✅ | ✅ `ChessBoard::same_position` | FIDE repetition identity; ignores counters |
-/// | Repetition history tracking | ❌ | 🔄 Planned (`GameHistory`) | Per-ply `RepetitionKey` counts (M2) |
+/// | Position equality (`same_position`) | ✅ | ✅ `ChessBoard::same_position`, via [`RepetitionKey`] | FIDE repetition identity; ignores counters |
+/// | Repetition history tracking | ❌ | ✅ [`GameHistory`] | Per-ply `RepetitionKey` snapshots and occurrence counts; seeded-differentially cross-checked against the engine identity in tests |
 /// | Threefold repetition claim | ❌ | 🔄 Planned | Claimable only (M3) |
 /// | Fivefold repetition (automatic) | ❌ | 🔄 Planned | Automatic at 5 occurrences (M3) |
 /// | Fifty-move rule claim | ❌ | 🔄 Planned | Claimable at halfmove clock ≥ 100 (M3) |

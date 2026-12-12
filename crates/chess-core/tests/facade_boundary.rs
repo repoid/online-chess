@@ -11,7 +11,7 @@
 
 use chess_core::{
     ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessMove, ChessPiece, ChessResult,
-    ChessSquare, GameState, PositionStatus, PromotionPiece,
+    ChessSquare, GameHistory, GameState, PositionStatus, PromotionPiece, RepetitionKey,
 };
 use std::any::{type_name, type_name_of_val};
 
@@ -28,6 +28,8 @@ fn public_type_identities_contain_no_engine_types() {
         type_name::<ChessCastleRights>(),
         type_name::<ChessError>(),
         type_name::<GameState>(),
+        type_name::<RepetitionKey>(),
+        type_name::<GameHistory>(),
     ] {
         assert!(
             !name.contains("cozy"),
@@ -208,6 +210,98 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
         "GameState::make_move result",
     );
 
+    // --- M2: RepetitionKey / GameHistory surface ---
+    let key = board.repetition_key();
+    assert_project_owned(type_name_of_val(&key).into(), "ChessBoard::repetition_key");
+    assert_project_owned(
+        type_name_of_val(&RepetitionKey::from_board(&board)).into(),
+        "RepetitionKey::from_board",
+    );
+    assert_project_owned(
+        type_name_of_val(&key.side_to_move()).into(),
+        "RepetitionKey::side_to_move",
+    );
+    assert_project_owned(
+        type_name_of_val(&key.castling_rights()).into(),
+        "RepetitionKey::castling_rights",
+    );
+    assert_project_owned(
+        type_name_of_val(&key.effective_en_passant()).into(),
+        "RepetitionKey::effective_en_passant",
+    );
+    assert_project_owned(
+        type_name_of_val(&key.piece_at(sq_e2())).into(),
+        "RepetitionKey::piece_at",
+    );
+    assert_project_owned(
+        type_name_of_val(&key.placement()).into(),
+        "RepetitionKey::placement",
+    );
+    let history_result: ChessResult<GameHistory> = GameHistory::from_fen(&board.to_fen());
+    assert_project_owned(
+        type_name::<ChessResult<GameHistory>>().into(),
+        "ChessResult<GameHistory>",
+    );
+    let history = history_result.unwrap();
+    assert_project_owned(
+        type_name_of_val(&history).into(),
+        "GameHistory::from_fen value",
+    );
+    assert_project_owned(
+        type_name_of_val(history.initial_position()).into(),
+        "GameHistory::initial_position",
+    );
+    assert_project_owned(
+        type_name_of_val(history.current_position()).into(),
+        "GameHistory::current_position",
+    );
+    assert_project_owned(
+        type_name_of_val(history.positions()).into(),
+        "GameHistory::positions slice",
+    );
+    assert_project_owned(
+        type_name_of_val(history.moves()).into(),
+        "GameHistory::moves slice",
+    );
+    assert_project_owned(
+        type_name_of_val(history.repetition_keys()).into(),
+        "GameHistory::repetition_keys slice",
+    );
+    assert_project_owned(
+        type_name_of_val(&history.key_at(0)).into(),
+        "GameHistory::key_at",
+    );
+    assert_project_owned(
+        type_name_of_val(&history.current_key()).into(),
+        "GameHistory::current_key",
+    );
+    assert_project_owned(
+        type_name_of_val(&history.position_at(0)).into(),
+        "GameHistory::position_at",
+    );
+    // A constructed history (standard start) for the mutating path.
+    let mut start_history = GameHistory::new(ChessBoard::new());
+    assert_project_owned(
+        type_name_of_val(&start_history).into(),
+        "GameHistory::new value",
+    );
+    assert_project_owned(
+        type_name_of_val(&start_history.apply_move(ChessMove::parse_uci("e2e4").unwrap())).into(),
+        "GameHistory::apply_move result",
+    );
+    assert_project_owned(
+        type_name_of_val(&start_history.validate()).into(),
+        "GameHistory::validate result",
+    );
+    assert_project_owned(
+        type_name_of_val(&GameHistory::reconstruct(
+            ChessBoard::new(),
+            &[ChessMove::parse_uci("e2e4").unwrap()],
+        ))
+        .into(),
+        "GameHistory::reconstruct result",
+    );
+
     // --- Public fields are project types ---
     let mv = ChessMove::new(sq_e2(), ChessSquare::parse("e4").unwrap(), None);
     assert_project_owned(type_name_of_val(&mv.from).into(), "ChessMove.from");
@@ -243,6 +337,27 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
             );
         }
     }
+    // RepetitionKey/GameHistory Debug: the project-owned
+    // `ChessCastleRights` legitimately appears in a key's Debug, so
+    // the needle is the engine's bare `CastleRights` rendering via
+    // `cozy`/`BitBoard`/`Zobrist`/`inner:` identifiers instead.
+    for (what, rendered) in [
+        (
+            "RepetitionKey Debug",
+            format!("{:?}", ChessBoard::new().repetition_key()),
+        ),
+        (
+            "GameHistory Debug",
+            format!("{:?}", GameHistory::new(ChessBoard::new())),
+        ),
+    ] {
+        for needle in ["cozy", "BitBoard", "Zobrist", "inner:"] {
+            assert!(
+                !rendered.contains(needle),
+                "{what} leaks `{needle}`: {rendered}"
+            );
+        }
+    }
     // Display/Debug of project types render only project content.
     assert_eq!(ChessSquare::parse("e2").unwrap().to_string(), "e2");
     assert_eq!(
@@ -253,6 +368,11 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
     fn assert_std_error<E: std::error::Error>(_: &E) {}
     assert_std_error(&ChessError::GameAlreadyOver);
     assert_std_error(&ChessError::IllegalMove(mv));
+    assert_std_error(&ChessError::IllegalMoveAtPly { ply: 2, mv });
+    assert_std_error(&ChessError::HistoryMismatch {
+        ply: 1,
+        reason: "test".to_string(),
+    });
 }
 
 fn sq_e2() -> ChessSquare {
