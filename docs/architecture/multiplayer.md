@@ -664,31 +664,37 @@ rule in §7.3, not from fsync alone.
   move-sparse (seconds between moves); cheap at MVP scale. Batched/async
   fsync is a future optimization with a *weaker* guarantee and would be an
   explicit documented downgrade.
+- **Terminology: persistence, acknowledgement, observation.** Three
+  distinct states exist for an operation:
+  - **Persisted/committed:** the operation envelope has crossed the
+    documented durability boundary — its framed record has been fully written
+    and `fsync` has returned (file) / the transaction has committed (PG).
+    This is the source-of-truth state.
+  - **Acknowledged:** the server has emitted the `ack` message *after*
+    persistence succeeded. The `ack` is a notification; the log is the
+    durability record.
+  - **Observed:** the client has received or processed the `ack` / event
+    stream. A complete valid envelope proves the operation was **persisted**.
+    It does **not** prove the client received the acknowledgement.
 - **Acknowledgement boundary (file provider).** An operation is
   **acknowledged** when its framed record has been fully written (`write_all`
   returned) **and** the file `fsync` has returned successfully. The `ack` is
   sent only after this point. The log itself is the durability record —
   there is no separate commit metadata file. A complete, valid, chain-consistent
   framed record in the log **is** the evidence that the operation was
-  acknowledged.
-- **Incomplete trailing envelope (round 9 — conservative recovery).** A crash
+  **persisted** (not that the `ack` was observed).
+- **Incomplete trailing envelope (round 10 — conservative recovery).** A crash
   mid-write can leave an incomplete final record: EOF before the complete
   `<len>:<crc32>\t` prefix, before the declared payload length, or before
-  the terminating `\n`. Such a tail is **automatically truncated only when
-  independent evidence from the log itself proves the operation was never
-  acknowledged**. Independent evidence means: (a) the preceding record is
-  complete and valid; (b) the incomplete tail begins immediately after that
-  record's `\n` terminator (no gap); (c) the tail's header prefix (the
-  `<len>:<crc32>\t` bytes that are present) declares a `base_server_seq`
-  equal to the last valid folded `server_seq` (i.e., it is the expected next
-  operation). If any of these conditions cannot be verified — including when
-  the tail is too short to read even the length prefix — the log is
-  **preserved byte-for-byte and the game is quarantined** for operator
-  recovery (§7.3 decision table, class A-ambiguous). A **complete** record
+  the terminating `\n`. **Under the initial file-backend policy, no
+  incomplete trailing envelope is automatically truncated.** Any incomplete
+  tail — regardless of whether its readable header bytes appear to declare
+  the expected `base_server_seq` — is preserved byte-for-byte and the
+  affected game is quarantined for operator recovery. A complete record
   that fails CRC/length/parse, and any chain/semantic inconsistency, are
-  **corruption, not torn writes** — recovery fails, the log is preserved
-  byte-for-byte, and acknowledged history is never silently discarded
-  (§7.3 decision table + corruption-preservation procedure).
+  **corruption** — recovery fails, the log is preserved byte-for-byte, and
+  acknowledged history is never silently discarded (§7.3 decision table +
+  corruption-preservation procedure).
 
 ### 7.3 Atomicity of a transition — operation envelopes (validate → persist → memory → broadcast)
 
@@ -731,8 +737,8 @@ OperationEnvelope = {
   fsync was still pending at power loss may simply be absent after
   recovery; that is indistinguishable from "never persisted" and safe,
   because no ack was sent before fsync returned.)
-- **File recovery — read-only validation scan, four failure classes
-   (round 9).** Recovery opens the log **read-only** and scans from offset 0,
+- **File recovery — read-only validation scan, three failure classes
+   (round 10).** Recovery opens the log **read-only** and scans from offset 0,
    record by record, folding into throwaway in-memory state; the file is not
    mutated during validation, and no writer exists yet. A record is
    **foldable iff all** of: (a) it is `\n`-terminated; (b) the header parses
@@ -746,29 +752,28 @@ OperationEnvelope = {
    and the envelope's version effects fold consistently (§7.4). Replay folds
    whole envelopes only, so outcome D can never be recovered as
    `move`-without-`draw_claim_failed`. The first failing record is classified
-   exactly once (round 9 decision table):
+   exactly once (round 10 decision table):
 
    | Class | Condition (first failing record) | Examples | Recovery action | File mutation |
    |---|---|---|---|---|
-   | **A. Incomplete trailing envelope — verifiable** | EOF reached before record complete (before complete `<len>:<crc32>\t` prefix, before declared payload length, or before terminating `\n`); **all preceding records valid**; tail starts immediately after last valid record's `\n`; tail's readable header prefix declares `base_server_seq` = last valid folded `server_seq` (expected next operation) | Interrupted `write_all`; power loss mid-append of a new operation | Truncate to the incomplete record's start offset, `fsync` the file, then resume the writer there (§7.3 writer resume) | Controlled truncation of the unacked tail only, after validation |
-   | **A-ambiguous. Incomplete trailing envelope — not verifiable** | EOF before record complete, but **independent evidence criteria not met**: preceding record invalid/missing; gap before tail; tail too short to read header prefix; header prefix declares unexpected `base_server_seq`; empty file | File externally truncated; corruption damaged a previously complete record; partial write not at expected position | **Fail recovery** for that game; preserve the original log byte-for-byte; report ambiguity (§7.3 preservation procedure) | **None — never truncate, skip, or rewrite** |
+   | **A. Incomplete trailing envelope** | EOF reached before record complete (before complete `<len>:<crc32>\t` prefix, before declared payload length, or before terminating `\n`) | Interrupted `write_all`; power loss mid-append of a new operation; external truncation/corruption of a previously acknowledged record | **Fail recovery** for that game; preserve the original log byte-for-byte; report ambiguity (§7.3 preservation procedure) | **None — never truncate, skip, or rewrite** |
    | **B. Complete but invalid envelope** | A `\n`-terminated record is present but fails framing, checksum, or parse | CRC mismatch; declared `<len>` ≠ actual payload bytes before the `\n`; malformed header; valid framing but invalid JSON; structurally invalid envelope | **Fail recovery** for that game; preserve the original log byte-for-byte; report corruption (§7.3 preservation procedure) | **None — never truncate, skip, or rewrite** |
    | **C. Chain/semantic inconsistency** | A complete, framing-valid, CRC-valid record fails the chain: non-consecutive seqs, invalid base seq/versions, duplicate `op_id` with conflicting payload, invalid version transition, event-ordering/envelope invariant violation | Seq gap; `base_pos_version` mismatch; `move`-without-`draw_claim_failed` shaped envelope | **Fail recovery** for that game; preserve the original log byte-for-byte; report corruption (§7.3 preservation procedure) | **None — never truncate, skip, or rewrite** |
 
    Classification notes: class is decided by **completeness first** — EOF
-   before the terminator is class A (verifiable or ambiguous) even though
-   the partial bytes also fail length/CRC/parse; once a `\n` terminator is
-   present the record is complete, so a length/CRC/JSON/structure failure is
-   class B, never A. Payload JSON never contains a raw `\n` (§7.3 framing),
-   so the first `\n` at/after a record start is its terminator candidate.
-   Clean EOF (zero bytes remaining, or EOF immediately after a valid record's
-   `\n`) is success, not class A. A class-B/C failure **at EOF** is still
-   corruption, not truncation: being last proves nothing about ack status — a
-   complete record may be a corrupted *acknowledged* operation. A class
-   A-ambiguous record at EOF is **not** auto-truncated: the log is preserved
-   and the game quarantined. **Round 8's "incomplete trailing envelope ⇒
-   always truncate" rule is superseded by this table.**
-- **Corruption/ambiguity preservation procedure (classes A-ambiguous, B, C;
+   before the terminator is class A even though the partial bytes also fail
+   length/CRC/parse; once a `\n` terminator is present the record is complete,
+   so a length/CRC/JSON/structure failure is class B, never A. Payload JSON
+   never contains a raw `\n` (§7.3 framing), so the first `\n` at/after a
+   record start is its terminator candidate. Clean EOF (zero bytes remaining,
+   or EOF immediately after a valid record's `\n`) is success, not class A. A
+   class-B/C failure **at EOF** is still corruption, not truncation: being
+   last proves nothing about ack status — a complete record may be a corrupted
+   *acknowledged* operation. **Round 8's "incomplete trailing envelope ⇒
+   always truncate" rule and round 9's A-verifiable/A-ambiguous split are
+   superseded by this table: no incomplete envelope is ever automatically
+   truncated.**
+- **Corruption/ambiguity preservation procedure (classes A, B, C;
    round 9).** On a class-A-ambiguous, class-B, or class-C failure recovery:
    (1) the log stays opened **read-only** — validation never mutates it, so
    the original remains byte-for-byte intact in place; (2) **no
@@ -782,34 +787,32 @@ OperationEnvelope = {
    `op_id`, evidence criteria not met) — logged loudly and surfaced to the
    operator, never reduced to a silent partial load; (4) **no `GameSession`
    and no per-game writer are created for that game** and the game is marked
-   corrupt/quarantined in memory, so the writer can never append to (or bury)
-   the corrupted log and commands for it are unavailable — other games are
-   unaffected (loads are lazy/per-game, §7.4); (5) resuming the game
-   requires **explicit operator action**: restore the log from a verified
-   backup (or `.corrupt`-preserving manual repair by operator tooling that
-   first copies the original aside), then re-run the read-only validation
-   scan from offset 0 — recovery succeeds only if the restored file validates
-   cleanly (class A-verifiable tail truncation then applies as usual).
+    corrupt/quarantined in memory, so the writer can never append to (or bury)
+    the corrupted log and commands for it are unavailable — other games are
+    unaffected (loads are lazy/per-game, §7.4); (5) resuming the game
+    requires **explicit operator action**: restore the log from a verified
+    backup (or `.corrupt`-preserving manual repair by operator tooling that
+    first copies the original aside), then re-run the read-only validation
+    scan from offset 0 — recovery succeeds only if the restored file validates
+    cleanly (zero failures, clean EOF).
    Recovery code itself never repairs, quarantines by rename, or deletes
    history. **Acknowledged history is never silently discarded.** CRC-32 is a
    corruption-*detection* mechanism only; it is not a guarantee against
    malicious modification (anyone who can rewrite the file can recompute a
    valid CRC — chain checks (e) catch accidents and naive edits, not a
    determined forger; file permissions/backups are the integrity boundary).
-- **Writer resume & duplicate `op_id` (file).** After a **class-A-verifiable**
-   truncation (only then) the writer resumes appending at the truncated EOF;
-   the next operation's `base_server_seq`/`base_pos_version`/`base_game_version`
-   are the last valid folded values, so the discarded incomplete envelope's
-   seq numbers are reused by the next committed operation (they were never
-   completed, acked, or visible) and the log stays gapless. On a clean or
-   truncated-to-valid log the writer opens for append only after the
-   read-only validation scan passes. `append_operation` checks the
-   in-session applied-`op_id` index (rebuilt during recovery): same
-   `op_id` + byte-identical payload ⇒ idempotent no-op returning the
-   already-persisted seqs; same `op_id` + different payload ⇒
-   `error(persistence)`, loud. Server-generated `op_id`s make the second
-   case unreachable in normal flow; the check exists so a retry after an
-   ambiguous failure can never double-append.
+- **Writer resume & duplicate `op_id` (file).** **No automatic truncation
+   occurs under the initial file-backend policy.** The writer opens for
+   append only after the read-only validation scan passes cleanly (zero
+   failures, clean EOF). On a clean log the writer resumes at the file end;
+   the next operation's `base_server_seq`/`base_pos_version`/
+   `base_game_version` are the last valid folded values, so the log stays
+   gapless. `append_operation` checks the in-session applied-`op_id` index
+   (rebuilt during recovery): same `op_id` + byte-identical payload ⇒
+   idempotent no-op returning the already-persisted seqs; same `op_id` +
+   different payload ⇒ `error(persistence)`, loud. Server-generated
+   `op_id`s make the second case unreachable in normal flow; the check
+   exists so a retry after an ambiguous failure can never double-append.
 - **PG provider:** `append_operation(envelope)` inserts all event rows
   (sharing `op_id`) in **one transaction** under the unique
   `(game_id, seq)` constraint — the same logical envelope semantics as
@@ -851,8 +854,8 @@ one operation; recovery is defined at every crash point:
 
 | Crash point | Log after recovery | Authoritative state after replay | Ack | Recovery behaviour |
 |---|---|---|---|---|
-| 1. Before either event persisted | No envelope (an incomplete trailing record, if any — EOF before terminator — is handled per §7.3 class A-verifiable or A-ambiguous) | Neither event: position/history/versions/ledger exactly as before the claim; claim unprocessed | Never sent (ack is post-persist) | If class A-verifiable: truncate incomplete tail; session rebuilds pre-claim state. If class A-ambiguous: game quarantined. Client reconnects, receives no delta for the claim, and may resubmit (revalidated from current state; still the claimer's turn, since no move was applied) |
-| 2. After the first event's bytes written, before the second / before write completes | **No visible partial operation**: the single framed record is incomplete (unterminated/short at EOF) → class A-verifiable or A-ambiguous per §7.3; PG = uncommitted tx → rolled back, zero rows. (A *complete* but CRC/parse-invalid record is class-B corruption → load fails, log preserved — §7.3) | Identical to case 1 — replay can never expose `move` without `draw_claim_failed` | Never sent | As case 1. (Interim bytes may exist on disk physically; they are an incomplete envelope and are never folded.) |
+| 1. Before either event persisted | No envelope (an incomplete trailing record, if any — EOF before terminator — is class A per §7.3) | Neither event: position/history/versions/ledger exactly as before the claim; claim unprocessed | Never sent (ack is post-persist) | Incomplete tail preserved, game quarantined. Client reconnects, receives no delta for the claim, and may resubmit (revalidated from current state; still the claimer's turn, since no move was applied) |
+| 2. After the first event's bytes written, before the second / before write completes | **No visible partial operation**: the single framed record is incomplete (unterminated/short at EOF) → class A per §7.3; PG = uncommitted tx → rolled back, zero rows. (A *complete* but CRC/parse-invalid record is class-B corruption → load fails, log preserved — §7.3) | Identical to case 1 — replay can never expose `move` without `draw_claim_failed` | Never sent | As case 1. (Interim bytes may exist on disk physically; they are an incomplete envelope and are never folded.) |
 | 3. After both events written (fsync'd/committed), before ack | Complete valid envelope present | Both events folded: move applied (`pos_version` +1), failure recorded (`game_version` +1), penalty ledger entry inserted (applied if clocks live, else pending — §5.7) | Possibly never sent, or sent but lost | Replay includes the envelope; reconnect delta (`hello.last_seq`, §5.3) delivers `move` then `draw_claim_failed`. Ack loss does not lose the outcome — the envelope is the source of truth, the ack is only a notification. A resubmitted duplicate cannot re-apply (turn/stale checks, §5.5/§7.5) |
 | 4. After ack | Complete valid envelope present (ack is sent only post-persist) | Identical to case 3 | Sent (may or may not have been received) | Identical to case 3; clients that already applied the events discard replayed copies by `server_seq <= last_applied` (§5.5) |
 
@@ -870,16 +873,14 @@ boundaries (§5.3), and a reconnect after outcome D always reproduces
 2. Per unfinished game: open `events.jsonl` **read-only** and replay it
    envelope-by-envelope into a fresh session — first the §7.3 validation
    scan (terminator + length + CRC-32 + parse + chain, §7.3 checks (a)–(e)),
-   classifying the first failing record per the §7.3 round-9 decision
-   table: a class-A-verifiable incomplete trailing envelope is truncated to
-   its start offset and fsync'd (all preceding records valid; nothing acked
-   can be in it); a class-A-ambiguous, class-B complete-but-invalid, or
-   class-C chain-inconsistent record **fails this game's load with the §7.3
-   corruption/ambiguity report — the file is left byte-for-byte untouched,
-   no session/writer is created for the game, and acknowledged history is
-   never discarded** (other games load normally). Then per surviving envelope
-   the chain validation: `op_id` unseen for this game, event seqs
-   consecutive from `base_server_seq + 1`, `base_pos_version`/
+   classifying the first failing record per the §7.3 round-10 decision
+   table: **any class A (incomplete trailing envelope), class B
+   (complete-but-invalid), or class C (chain-inconsistent) record fails this
+   game's load with the §7.3 corruption/ambiguity report — the file is left
+   byte-for-byte untouched, no session/writer is created for the game, and
+   acknowledged history is never discarded** (other games load normally). Then
+   per surviving envelope the chain validation: `op_id` unseen for this game,
+   event seqs consecutive from `base_server_seq + 1`, `base_pos_version`/
    `base_game_version` equal to the folded versions, and version effects
    fold consistently (`pos_version` advances once per `move` event;
    `game_version` advances at most once per envelope, iff its fold changed
@@ -988,7 +989,7 @@ zero-change distribution.
 | Level | Tests |
 |---|---|
 | Unit (chess-core) | perft (startpos d1–5, Kiwipete d1–4 — exact FEN + values in roadmap P1); castling, en passant, promotion; threefold/fivefold via `GameHistory`; **repetition identity (`RepetitionKey`, §5.7): castling-availability difference breaks repetition (incl. rook shuttle-out-and-back losing rights), castling rights present-but-not-playable-this-turn do not; en-passant FEN square with no capturable pawn ⇒ ignored, legally available en-passant capture ⇒ distinguishes, pseudo-legal but illegal en-passant capture (pinned pawn / discovered check) ⇒ ignored; side-to-move difference distinguishes; halfmove/fullmove-only difference does not**; 50/75-move incl. **mate-takes-precedence**; FIDE 5.2.2 dead positions (K+N+N v K **not** auto-drawn); draw-claim detection (§5.7): current-position and intended-move modes on a history copy, illegal-move detection, board invariance on evaluation; SAN/PGN round-trips |
-| Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); `server_seq` assignment (gapless, +1 per persisted event incl. record/`clock_penalty_applied` events); `pos_version`/`game_version` effects per §5.2 (**per-operation table: every row — start, plain/ending move, A/B/C/D, resign, timeout, penalty applied/deferred/waived, offer/accept, ephemeral clock changes; outcome D whose move ends the game increments `game_version` by exactly 1 total**); **non-persisting error acks carry the current triple and no `applied_*` (outcome B example §5.7; stale vs rejected distinction §5.5)**; snapshot-vs-delta decision (snapshot lands on envelope boundaries, carries all three versions + penalty ledger); clock expiry + recovery clamp; idempotency cache (**claim `cmd_id`s retained, never evicted; applied-`cmd_id` index rebuilt on recovery rejects resubmitted claims incl. outcome C**); **draw-claim outcomes A–D (§5.7): A (both modes) emits no `move` event, board/history/`pos_version` unchanged, `game_version` +1; B appends nothing (all versions unchanged, ack triple = current values); C appends only `draw_claim_failed`, `pos_version` unchanged, `game_version` +1, +120 s penalty applied/pending per ledger; D applies exactly one move (`pos_version` +1 exactly once) + `draw_claim_failed` in one envelope (`server_seq` +2 consecutive), +120 s penalty**; **clock-penalty ledger: deferred entries survive restart/replay/snapshot, catch-up on clock enablement applies exactly once (re-restart does not re-apply; crash mid-catch-up resumes remaining pending only), duplicate `clock_penalty_applied` is a no-op, no-clock games record `waived_no_clock`**; **operation-envelope crash tests (§7.3, all four boundaries: before persist / mid-envelope incomplete-or-uncommitted / after both-before-ack / after ack ⇒ both-events-or-neither, ack-loss does not lose outcome D)**; **file-recovery tests (§7.3 round-9 decision table, failure matrix): (1) process crash halfway through writing an uncommitted envelope → verifiable class-A truncation, prior ops recovered; (2) process crash after envelope fsync but before ack → complete envelope recovered, operation committed; (3) process crash after ack → complete envelope recovered, operation committed; (4) unterminated tail caused by later corruption of an acknowledged record → class A-ambiguous, game quarantined, log preserved byte-for-byte; (5) complete record with invalid CRC → class B, game quarantined, log preserved; (6) complete record with invalid JSON → class B, game quarantined, log preserved; (7) valid CRC but invalid sequence/version chain → class C, game quarantined, log preserved; (8) envelope referencing missing/invalid base state (invalid `base_server_seq`/`base_pos_version`/`base_game_version`) → class C, game quarantined, log preserved; (9) complete valid envelope present but recovery cannot verify fsync completed (no separate commit metadata) → treated as committed per log evidence, game loads normally; (10) every acknowledged operation present after recovery — corruption/ambiguity cases assert original bytes unchanged**; duplicate `op_id` idempotent/conflict cases both providers |
+| Unit (game-server) | command pipeline matrix (seat/status/turn/stale/dup/evicted-dup); `server_seq` assignment (gapless, +1 per persisted event incl. record/`clock_penalty_applied` events); `pos_version`/`game_version` effects per §5.2 (**per-operation table: every row — start, plain/ending move, A/B/C/D, resign, timeout, penalty applied/deferred/waived, offer/accept, ephemeral clock changes; outcome D whose move ends the game increments `game_version` by exactly 1 total**); **non-persisting error acks carry the current triple and no `applied_*` (outcome B example §5.7; stale vs rejected distinction §5.5)**; snapshot-vs-delta decision (snapshot lands on envelope boundaries, carries all three versions + penalty ledger); clock expiry + recovery clamp; idempotency cache (**claim `cmd_id`s retained, never evicted; applied-`cmd_id` index rebuilt on recovery rejects resubmitted claims incl. outcome C**); **draw-claim outcomes A–D (§5.7): A (both modes) emits no `move` event, board/history/`pos_version` unchanged, `game_version` +1; B appends nothing (all versions unchanged, ack triple = current values); C appends only `draw_claim_failed`, `pos_version` unchanged, `game_version` +1, +120 s penalty applied/pending per ledger; D applies exactly one move (`pos_version` +1 exactly once) + `draw_claim_failed` in one envelope (`server_seq` +2 consecutive), +120 s penalty**; **clock-penalty ledger: deferred entries survive restart/replay/snapshot, catch-up on clock enablement applies exactly once (re-restart does not re-apply; crash mid-catch-up resumes remaining pending only), duplicate `clock_penalty_applied` is a no-op, no-clock games record `waived_no_clock`**; **operation-envelope crash tests (§7.3, all four boundaries: before persist / mid-envelope incomplete-or-uncommitted / after both-before-ack / after ack ⇒ both-events-or-neither, ack-loss does not lose outcome D)**; **file-recovery tests (§7.3 round-10 decision table, failure matrix): (1) incomplete tail after interrupted write → quarantined, file unchanged; (2) incomplete tail from later corruption of acknowledged record → quarantined, file unchanged; (3) complete valid envelope after fsync before ack → recovered as committed, retry idempotent; (4) complete valid envelope after ack → recovered as committed; (5) complete invalid envelope (bad CRC/JSON) → quarantined, file unchanged; (6) chain/semantic inconsistency → quarantined, file unchanged; (7) every acknowledged operation present after recovery; (8) no recovery path silently truncates an incomplete envelope**; duplicate `op_id` idempotent/conflict cases both providers |
 | Integration (in-proc axum) | upgrade auth: cookie ok, ticket ok, ticket replay ⇒ 401, expired ticket ⇒ 401; hello/welcome; reconnect replaces connection; ping/pong; protocol error mapping; **outcome-B ack flows (rejected ≠ stale: in-sync client needs no resync after B; triple-ahead client resyncs by delta, not snapshot)**; **claim-outcome replay across reconnect (delta reproduces the identical event flow; snapshot and delta paths agree on `pos_version`/`game_version`/penalty state after recovery); deferred-penalty catch-up events delivered in-band on reconnect after clock enablement** |
 | E2E (two real WS clients, tokio-tungstenite dev-dep) | full game to checkmate; drop/reconnect mid-game with delta sync; drop + server restart with snapshot resync; duplicate cmd_id after ack loss; server restart after outcome D (and after a crash at each §7.3 boundary) ⇒ reconnect snapshot/delta consistent with live state |
 | **Browser E2E (MVP phase P4)** | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh — **belongs to the playable-MVP milestone, not post-MVP** |

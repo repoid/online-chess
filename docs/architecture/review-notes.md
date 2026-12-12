@@ -747,3 +747,104 @@ ADR-0008 approval; P0 spikes S-S1/S-S2; §6 clamp config value. No source,
 Cargo, dependency, or configuration files changed. **Documentation-only
 Round 9 complete. No Phase 0 started; awaiting explicit project-owner
 approval.**
+
+---
+
+## 14. File persistence recovery — conservative final correction (round 10)
+
+**Problem (identified in round 9 retrospective):** Round 9's A-verifiable
+classification claimed that an incomplete trailing envelope could be
+automatically truncated when three criteria were met: (1) preceding record
+complete and valid, (2) tail starts immediately after that record's `\n`,
+(3) tail's readable header prefix declares the expected `base_server_seq`.
+However, these criteria do **not** independently prove the operation was
+never acknowledged — a previously acknowledged and fsynced record can
+subsequently be damaged or truncated (external corruption, filesystem
+error, partial overwrite). An incomplete envelope satisfying all three
+criteria could still represent a previously acknowledged operation. The
+design must never silently discard acknowledged operations.
+
+**Decision (conservative policy, normative in multiplayer.md §7.2–§7.3):**
+For the initial file persistence implementation:
+
+- **No incomplete trailing envelope is ever automatically truncated.**
+  Any incomplete tail — regardless of its apparent header bytes — is
+  preserved byte-for-byte and the affected game is quarantined for operator
+  recovery.
+- The A-verifiable / A-ambiguous split is removed. There is now a single
+  **class A: Incomplete trailing envelope** (EOF before the complete
+  `<len>:<crc32>\t` prefix, declared payload length, or terminating `\n`).
+  All class A cases fail recovery, preserve the log, and quarantine the
+  game.
+- Complete invalid envelopes (class B) and chain/semantic inconsistencies
+  (class C) retain their existing corruption behavior: fail load, preserve
+  log, quarantine game.
+- If automatic partial-tail recovery becomes essential, a separate
+  independently durable commit protocol (e.g., a second fsync after a
+  commit marker, or a separate metadata file) must be proposed as a future
+  architectural decision. Fields within an incomplete envelope cannot prove
+  its commit status.
+
+**Terminology correction (multiplayer.md §7.2):** Three distinct states
+are now defined:
+- **Persisted/committed:** the operation envelope has crossed the
+  documented durability boundary (framed record fully written + `fsync`
+  returned / transaction committed). This is the source-of-truth state.
+- **Acknowledged:** the server has emitted the `ack` message *after*
+  persistence succeeded. The `ack` is a notification; the log is the
+  durability record.
+- **Observed:** the client has received or processed the `ack` / event
+  stream.
+
+A complete valid envelope proves the operation was **persisted**. It does
+**not** prove the client received the acknowledgement.
+
+**Crash/retry behavior (multiplayer.md §7.2, §7.3 Outcome-D table):**
+1. Envelope is persisted (fsync/committed).
+2. Server crashes before sending acknowledgement.
+3. On restart, the operation is recovered (complete valid envelope present).
+4. Client retry is handled idempotently using the persisted `op_id`.
+5. Client synchronization discovers the already-persisted result.
+
+The persistence-before-acknowledgement ordering is unchanged.
+
+**Updated recovery matrix (multiplayer.md §7.3):**
+
+| Scenario | Outcome |
+|---|---|
+| Incomplete tail after interrupted write | Quarantine; preserve bytes |
+| Incomplete tail from later corruption of acknowledged record | Quarantine; preserve bytes |
+| Complete valid envelope after fsync but before acknowledgement | Recovered as committed; retry idempotent |
+| Complete valid envelope after acknowledgement | Recovered as committed |
+| Complete invalid envelope (bad CRC/JSON/structure) | Quarantine; preserve bytes |
+| Chain/semantic inconsistency | Quarantine; preserve bytes |
+
+**Tests updated (multiplayer.md §10, roadmap P3):**
+- An incomplete tail with a readable, apparently valid header is quarantined.
+- An incomplete tail whose header is also incomplete is quarantined.
+- An incomplete tail after a valid prior envelope preserves the entire original file.
+- A persisted operation whose acknowledgement was never sent is recovered.
+- Retrying that operation ID does not append a duplicate operation.
+- Previously acknowledged operations remain present.
+- No recovery path silently truncates an incomplete envelope.
+- Outcome-D all-or-nothing tests retained.
+
+**Consistency verified:** `server_seq` gapless among committed events;
+`pos_version`/`game_version` semantics unchanged; Outcome D remains one
+atomic operation; clock-penalty replay exactly-once; PostgreSQL
+transaction semantics unchanged; FIDE draw-claim behavior and repetition
+identity unchanged; per-game quarantine isolated from other games.
+
+**Files changed (round 10):** `multiplayer.md` (§7.2 terminology +
+incomplete-tail conservative rule; §7.3 three-class decision table,
+corruption-preservation, writer resume, Outcome-D crash table, §7.4
+recovery sequence, §10 test plan), `decisions/0005-persistence.md` (§2
+recovery rule), `overview.md` (§8.1 persistence summary),
+`implementation-roadmap.md` (P3 acceptance: round-10 table, class A
+quarantine, no A-verifiable truncation), `review-notes.md` (this section).
+
+**Remaining unresolved:** none new. Pre-existing gates stand: ADR-0002 and
+ADR-0008 approval; P0 spikes S-S1/S-S2; §6 clamp config value. No source,
+Cargo, dependency, or configuration files changed. **Documentation-only
+Round 10 complete. No Phase 0 started; awaiting explicit project-owner
+approval.**

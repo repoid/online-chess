@@ -175,15 +175,13 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   ticket ok/replay/expired), full game to mate via two WS clients,
   reconnect with delta sync, server-restart recovery (snapshot resync +
   clock clamp), envelope-framing/recovery tests (multiplayer.md §7.3
-  round-9 table: **class A-verifiable** incomplete final envelope truncated
-  whole + writer resumes gapless; **class A-ambiguous** incomplete tail
-  (evidence criteria not met) fails load with file byte-for-byte unchanged
-  and no writer/session created; complete final envelope with bad CRC or bad
+  round-10 table: **class A** incomplete final envelope quarantined with
+  file byte-for-byte unchanged; complete final envelope with bad CRC or bad
   JSON (class B), earlier-envelope corruption followed by valid records
-  (class B/C), and valid-CRC chain inconsistency (class C) all fail the load
-  with the file byte-for-byte unchanged and no writer/session created; valid
-  log + partial tail recovers all prior ops truncating only the tail (class
-  A-verifiable); every acknowledged operation present after recovery;
+  (class B/C), and valid-CRC chain inconsistency (class C) all fail the
+  load with the file byte-for-byte unchanged and no writer/session created;
+  valid log + partial tail recovers all prior ops but preserves the tail
+  (class A); every acknowledged operation present after recovery;
   duplicate `op_id` idempotent/conflict cases), duplicate-cmd and evicted-dup
   tests, fsync-before-ack ordering test.
   **Draw-claim outcome flows (multiplayer.md §5.7, FIDE §9.5)** — version
@@ -225,10 +223,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     no-clock games record `waived_no_clock` (documented MVP deviation,
     multiplayer.md §5.7);
   - **outcome-D crash recovery at every boundary** (multiplayer.md §7.3):
-    crash before persist / mid-envelope (**class A-verifiable**: incomplete
-    trailing framed record truncated whole, or uncommitted tx) ⇒
-    neither event visible, claim re-submittable; **class A-ambiguous**:
-    game quarantined, log preserved; crash after persist before ack / after
+    crash before persist / mid-envelope (**class A**: incomplete
+    trailing framed record preserved whole, game quarantined, or uncommitted tx) ⇒
+    neither event visible, claim re-submittable; crash after persist before ack / after
     ack ⇒ both events recovered, ack loss loses nothing, duplicate
     resubmission cannot re-apply the move;
   - reconnect (delta and snapshot paths) reproduces each outcome's exact

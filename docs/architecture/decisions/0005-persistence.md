@@ -44,22 +44,17 @@ Adapters selected at startup by validated config + Cargo features
       D's `move` + `draw_claim_failed`): `<len>:<crc32>\t<json>\n` — length
       **and** CRC-32 checksum both verified, alongside terminator, parse,
       and the seq/version chain, before any record is folded. Recovery
-      (round 9, multiplayer.md §7.3 decision table): the log is validated
-      **read-only** first. An incomplete trailing envelope is **automatically
-      truncated only when independent evidence from the log itself proves the
-      operation was never acknowledged**: the preceding record is complete
-      and valid; the tail starts immediately after its `\n` terminator; the
-      tail's readable header prefix declares `base_server_seq` equal to the
-      last valid folded `server_seq` (class A-verifiable). If evidence
-      criteria are not met (class A-ambiguous), or a **complete** record has
+      (round 10, multiplayer.md §7.3 decision table): the log is validated
+      **read-only** first. **Any incomplete trailing envelope is preserved
+      byte-for-byte and the game is quarantined** — no automatic truncation
+      occurs under the initial file-backend policy. A complete record with
       bad length/CRC/JSON/structure (class B), or any chain/semantic
-      inconsistency (class C), the load fails with a game/offset/class report,
-      the original log is preserved byte-for-byte in place, no session/writer
-      is created for that game, and resumption requires operator restoration
-      from backup/manual repair — acknowledged history is never silently
-      truncated or discarded. (Round 8's "incomplete trailing envelope ⇒
-      always truncate" rule is superseded.) CRC-32 detects corruption; it is
-      not an anti-tampering guarantee.
+      inconsistency (class C), also fails the load with the file preserved
+      byte-for-byte and the game quarantined. Acknowledged history is never
+      silently truncated or discarded. (Round 8's "incomplete trailing
+      envelope ⇒ always truncate" rule and round 9's A-verifiable/A-ambiguous
+      split are superseded.) CRC-32 detects corruption; it is not an
+      anti-tampering guarantee.
       `append_operation` is idempotent on `op_id` (identical retry ⇒
       no-op returning persisted seqs; conflicting payload ⇒ loud
       `error(persistence)`) — identical semantics in the PG provider.

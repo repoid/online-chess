@@ -432,16 +432,14 @@ Repository traits (`UserRepository`, `SessionRepository`, `GameRepository`,
 config. File provider: single writer per game (tokio mutex), atomic
 temp+fsync+rename writes (POSIX procedure incl. parent-directory fsync —
 ADR-0005 §2), format-version header, framed envelope records (length +
-CRC-32 verified; read-only validation on recovery — an incomplete trailing
-envelope is **automatically truncated only when independent log evidence
-proves it was never acknowledged** (class A-verifiable: preceding record
-valid, tail at expected position, header declares expected next
-`base_server_seq`); otherwise the game is quarantined with the log
-preserved byte-for-byte (class A-ambiguous, class B complete-but-invalid,
-class C chain-inconsistent) and no writer created for that game). **Redis
-is ephemeral-only** — never a durability strategy for game data. Provider
-switching is an explicit, checksummed operator migration; providers refuse
-foreign layouts (no silent overwrite).
+CRC-32 verified; read-only validation on recovery — **any incomplete
+trailing envelope is preserved byte-for-byte and the game is quarantined**;
+complete invalid envelopes (class B) and chain/semantic inconsistencies
+(class C) also fail with the log preserved; no automatic truncation occurs
+under the initial file-backend policy). **Redis is ephemeral-only** — never
+a durability strategy for game data. Provider switching is an explicit,
+checksummed operator migration; providers refuse foreign layouts (no silent
+overwrite).
 
 **Durability guarantee (stated exactly):** an operation envelope
 (multiplayer.md §7.3 — one persisted unit, possibly several events, e.g.
