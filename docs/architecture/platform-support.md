@@ -8,9 +8,9 @@
 
 | Platform | Renderer | Transport | Status | Evidence |
 |---|---|---|---|---|
-| Web (desktop browsers) | 2D DOM now; 3D Bevy later (spike gate) | HTTPS + WSS | **Template-verified** for fullstack; chess features planned | `packages/web` template builds via `dx serve`; dioxus 0.7 learn docs list Web as primary target |
-| Desktop (Linux, Windows; macOS planned) | 2D DOM; 3D Bevy later | HTTPS/WSS via ticket | Template-verified skeleton; app features planned | `packages/desktop` template exists; Dioxus 0.7 supports desktop targets; macOS bundle signing **verify** in P7 |
-| Android | 2D DOM; 3D later (gated) | HTTPS/WSS via ticket | Template-verified skeleton; app features planned | `packages/mobile` template exists; Dioxus 0.7 mobile guide documents `dx serve android`/bundle tooling |
+| Web (desktop browsers) | 2D DOM now; 3D Bevy later (spike gate) | HTTPS + WSS | **Template-verified** for fullstack; chess features planned | `packages/web` template builds via `dx serve`; dioxus 0.7.10 docs list Web as primary target |
+| Desktop (Linux, Windows; macOS planned) | 2D DOM; 3D Bevy later | HTTPS/WSS via ticket | Template-verified skeleton; app features planned | `packages/desktop` template exists; Dioxus 0.7.10 supports desktop targets; macOS bundle signing **verify** in P7 |
+| Android | 2D DOM; 3D later (gated) | HTTPS/WSS via ticket | Template-verified skeleton; app features planned | `packages/mobile` template exists; Dioxus 0.7.10 mobile guide documents `dx serve android`/bundle tooling |
 | iOS | 2D DOM; 3D later (gated) | HTTPS/WSS via ticket | Template-verified skeleton; app features planned | same; requires macOS + Xcode toolchain to build — **verify** in P7 |
 
 Notes on "template-verified": the repo's platform crates are the stock
@@ -63,7 +63,7 @@ wired per manifest. They have not been *built* in this repo yet (no
 ## Verified vs planned — explicit list
 
 **Verified 2026-12-08 (metadata/docs level):**
-- Dioxus 0.7 fullstack web + server-function + routing APIs (official docs).
+- Dioxus 0.7.10 fullstack web + server-function + routing APIs (official docs).
 - `DioxusRouterExt` custom-axum mounting incl. WS co-hosting
   (docs.rs/dioxus-server 0.7.10 + dioxus-server 0.7.1 crate source).
 - axum 0.8 / tokio-tungstenite 0.28 / sqlx 0.9.1 / redis 1.8.4 /

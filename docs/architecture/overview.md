@@ -1,7 +1,7 @@
 # Online Chess — Architecture Overview
 
 > Status: **Proposed — rev. 2** (post architecture review; awaiting approval)
-> Date: 2026-12-08 · Rust toolchain: 1.100.1 · Dioxus: 0.7.1 (pinned)
+> Date: 2026-12-08 · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
 > Companions: [multiplayer.md](multiplayer.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [platform-support.md](platform-support.md), [decisions/](decisions/),
@@ -57,7 +57,7 @@ Notable facts:
 - Feature wiring **(V — manifests):** platform crates depend on `ui` +
   `dioxus` (`fullstack`+`router`); `ui` → `api`; each platform has
   `{web,desktop,mobile}` + `server` features; `ui/server → api/server`.
-- `dioxus` is `0.7.1` in `[workspace.dependencies]`; latest stable `0.7.10`
+- `dioxus` is `0.7.10` in `[workspace.dependencies]`; latest stable `0.7.10`
   **(V — crates.io, 2026-07-30)**. See ADR-0007.
 
 ### Server-dependency responsibilities (reconciled)

@@ -1,13 +1,13 @@
 # Online Chess
 
-A cross-platform online chess application built with **Rust** and **Dioxus 0.7**.
+A cross-platform online chess application built with **Rust** and **Dioxus 0.7.10**.
 
 The project uses a Cargo Workspace to organize platform-specific applications and shared libraries. Dioxus Fullstack provides server-side functionality, while Dioxus Router manages application navigation.
 
 ## Technology Stack
 
 - **Language:** Rust
-- **UI Framework:** Dioxus 0.7
+- **UI Framework:** Dioxus 0.7.10
 - **Application Architecture:** Dioxus Fullstack
 - **Navigation:** Dioxus Router
 - **Real-time Communication:** WebSockets
@@ -280,7 +280,7 @@ cargo clippy --workspace --all-targets
 
 ## Development Guidelines
 
-- Follow Dioxus 0.7 APIs and documentation.
+- Follow Dioxus 0.7.10 APIs and documentation.
 - Keep shared logic independent of platform-specific dependencies.
 - Keep chess rules independent of UI and transport layers.
 - Treat the backend as the authoritative source of game state.
