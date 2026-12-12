@@ -1,9 +1,10 @@
 # Phase 1 Plan — Chess Core and Game Domain
 
 **Project:** Online Chess · **Date:** 2026-12-12 · **Phase:** 1 (Chess Core and Game Domain)
-**Status:** PLAN ONLY — no Phase 1 implementation started. Awaiting explicit owner approval
-(§10 gates). This document was produced by read-only inspection plus re-executed
-verification commands; the only file added is this plan.
+**Status:** APPROVED by owner 2026-12-12 with decisions D4–D9 and amendments A–D (§7, §9).
+**Milestone 1 only is authorized.** M2–M5 must not start until the M1 report is reviewed.
+This document was produced by read-only inspection plus re-executed
+verification commands; the only file added originally was this plan.
 
 Authoritative inputs read in full: root `AGENTS.md`, `README.md`, `prompts/README.md`,
 `prompts/00`–`03`, all of `docs/architecture/` (`overview.md`, `multiplayer.md`,
@@ -108,15 +109,19 @@ M1: leak removal, status/ep/castling/promotion fixes, private conversions, error
 taxonomy, board-level query/apply API, special-move test breadth.
 M2: `RepetitionKey` (project-owned, not FEN string), `GameHistory` (initial position,
 per-ply keys + counts, move list, reconstruction/validation from initial + moves).
-M3: uncapped halfmove counter; position status (check/mate/stalemate/dead); automatic
+M3: uncapped halfmove counter owned by `ChessBoard` (amendment A); position status
+(check/mate/stalemate/dead); automatic
 draws (fivefold, 75-move, 4 recognized dead cases); claimable threefold/fifty with
 current-position and intended-move modes and outcomes A–D *at domain level* (grant ≠
 apply move; failed legal intended claim ⇒ move must be played by caller/`apply` path;
 illegal/wrong-player ⇒ no mutation; penalty expressed as a typed `penalty_due`
 signal only — no clock, no 120s mutation in chess-core).
-M4: FEN hardening (incl. halfmove >100 import handling, §4), UCI on the type,
-SAN format+parse (no new dependency), PGN decision (D4).
-M5: rules-level game aggregate `ChessGame` + identity/seat decision (D5) with explicit
+M4: FEN hardening (incl. halfmove >100 import/export, §4), UCI on the type,
+SAN format+parse (no new dependency). **PGN deferred entirely to Phase 5 (D4c)** —
+no PGN import/export in Phase 1.
+M5: rules-level game aggregate `ChessGame` + identity decision (**D5a: deferred** to
+`chess-models` in Phase 3; `chess-core` stays independent of multiplayer identity)
+with explicit
 non-duplication of protocol versions (`server_seq`/`game_version`/penalty ledger stay
 P3/`chess-models` per ADR-0003/0006; `pos_version` ≡ applied-move count is derivable).
 
@@ -137,6 +142,10 @@ Keep Phase-0 names (`Chess*` prefix) to avoid churn; fix semantics underneath.
   inherent methods (free fns removed).
 - ◆ `ChessBoard::castle_rights() -> ChessCastleRights` (combined, correct per-color;
   kingside = `short.is_some()` regardless of rook file) + `castle_rights_for(color)`.
+  **Amendment D (Chess960):** standard chess only. The API exposes only
+  kingside/queenside booleans; it must not name rook files, imply Chess960/Shredder-FEN
+  support, or accept Chess960 castling letters in FEN (rejected as `InvalidFen`).
+  The boolean shape preserves a clean extension path if a variant is ever approved.
 - Status split (the key design change):
   - `ChessBoard::position_status() -> PositionStatus` — single-position facts only:
     `Ongoing | Check | Checkmate { winner } | Stalemate | DeadPosition`.
@@ -149,18 +158,31 @@ Keep Phase-0 names (`Chess*` prefix) to avoid churn; fix semantics underneath.
     conditions are **not** terminal status (see M3) — exposed via
     `claimable_draws()` query, not by ending the game.
 - `ChessBoard` gains: `legal_moves()`, `is_legal_move()`, `apply(mv) -> Result<ChessBoard>`
-  (validated, immutable style — the public-API perft path), `is_in_check(color)` (side-to-move
-  semantics documented), `side_to_move`, `piece_at` (no `unwrap`), `to_fen()`/`from_fen()`,
+  (validated, immutable style — the public-API perft path), `is_in_check(color)` —
+  **amendment B: correct for either color, not only the side to move**, implemented
+  with a project-owned attack scan (pawn/knight/king offsets + sliding rays) so the
+  non-side-to-move king can be queried too; tests cover both colors and a
+  non-side-to-move king in check. `side_to_move`, `piece_at` (no `unwrap`),
+  `to_fen()`/`from_fen()` (see halfmove bullet below),
   `PartialEq` (structural board equality, distinct from repetition identity).
 - `ChessError`: structured variants (`InvalidFen(String)`, `InvalidUci(String)`,
-  `InvalidSan(String)`, `InvalidPgn(String)`, `IllegalMove(ChessMove)`,
-  `GameAlreadyOver`, `InvalidPromotion` removed by typing, `HistoryMismatch{…}` M2),
+  `InvalidSan(String)` (M4), `IllegalMove(ChessMove)`,
+  `GameAlreadyOver`, `HistoryMismatch{…}` M2),
   hand-written `Display`/`Error` (no `thiserror` dep).
 - ◆ `pub perft(&Board)` removed from public API → `#[cfg(test)]` internal + public-API
   integration perft via `ChessBoard::apply` (release-mode for d5, §6).
-- FEN halfmove >100: board parse via cozy caps at 100; facade parses the halfmove field
-  itself and stores the true value in history/game counters (M2/M3). Board movegen is
-  unaffected by the halfmove value. Documented limitation handled, not hidden.
+- **Amendment A (halfmove counter & FEN):** `ChessBoard` owns an uncapped
+  `halfmove_clock_uncapped: u32` field from M1 — not `GameHistory`-only. FEN import
+  parses the halfmove field itself, clamps only the cozy-internal copy to ≤100 for
+  movegen, and stores the true value; FEN export writes the true uncapped value, so
+  values >100 round-trip despite cozy-chess's cap. `apply` resets on pawn moves and
+  captures (incl. en-passant captures) and increments otherwise; history reconstruction
+  (M2) replays through `apply`, so counters are preserved by construction.
+- **Amendment C (public API boundary):** no cozy-chess type may appear in any public
+  field, parameter, return type, constructor, conversion trait, or exported function —
+  audited by grep over public signatures and by a strengthened facade-boundary test
+  (§6) that asserts concrete project-owned type identities (`type_name` contains no
+  `cozy_chess`) and exercises the full public workflow, not mere assignability.
 
 **M2 — history & repetition identity**
 - `RepetitionKey` (public, project-owned): `{ placement: [Option<(ChessColor,ChessPiece)>;64]-equivalent
@@ -181,10 +203,12 @@ Keep Phase-0 names (`Chess*` prefix) to avoid churn; fix semantics underneath.
   any divergence reopens ADR-0002 per its condition (gate at end of M2).
 
 **M3 — termination & draw claims (domain level only)**
-- Own uncapped counters in history/game: `halfmove_clock_uncapped: u32` seeded from FEN,
+- Own uncapped counters **in `ChessBoard`** (amendment A, implemented in M1; history
+  snapshots are `ChessBoard`s so per-ply counters ride along): `halfmove_clock_uncapped: u32`
+  seeded from FEN,
   incremented/reset exactly as FIDE (reset on pawn move/capture). Board's capped value
-  is used only for FEN output ≤100 (output uses facade counter — FEN generation is
-  project-side formatting of counters + cozy placement, so >100 round-trips).
+  is used only for cozy-internal movegen; FEN output uses the facade counter
+  (project-side formatting), so >100 round-trips.
 - `DeadPosition` recognized cases **exactly** (roadmap P1): K–K, K+B–K, K+N–K,
   K+B–K+B same bishop color. Explicitly not detected (game continues; backlog):
   K+N+N–K (mate possible), opposite-color K+B–K+B, multi-minor same-color bishops,
@@ -221,12 +245,11 @@ Keep Phase-0 names (`Chess*` prefix) to avoid churn; fix semantics underneath.
 - UCI: inherent parse/format + round-trip over all legal moves in seeded playouts.
 - SAN format: castling, disambiguation (file→rank→both vs other legal same-piece moves),
   captures, promotion, `+`/`#` suffix computed from the resulting position. SAN parse:
-  match against generated SAN of legal moves (suffix-insensitive, documented); ambiguous/
+  match against generated SAN of legal moves   (suffix-insensitive, documented); ambiguous/
   unknown ⇒ `InvalidSan`. No new dependency — generation-based matching is bounded and
-  reuses the conformance-tested movegen.
-- PGN: see decision D4. Recommendation: export (tags struct supplied by caller + movetext
-  from SAN) and flat-movetext import (comments/NAGs skipped-documented, variations
-  rejected as unsupported) in M4b; full-fidelity PGN deferred to Phase 5 (analysis).
+  reuses the conformance-tested movegen. PGN deferred to Phase 5 (D4c).
+- PGN: **deferred entirely to Phase 5 (D4c, owner-approved).** Phase 1 implements
+  FEN, UCI, and SAN only; no PGN types, parser, or exporter are added.
 
 **M5 — domain game model** (`src/game.rs`, rules aggregate only)
 - `ChessGame { history: GameHistory, /* current position derived from history */ status/result,
@@ -235,13 +258,11 @@ Keep Phase-0 names (`Chess*` prefix) to avoid churn; fix semantics underneath.
   Methods: `new()`, `from_fen()`, `apply_move(mv)`, `legal_moves()`, `status()`,
   `claimable_draws()`, `evaluate/apply_draw_claim`, `moves()`, `position_at(ply)`,
   `halfmove_clock()`, `result() -> Option<GameResult>`.
-- Identity/seats: decision D5. Recommendation: **defer `GameId`/players/auth identity to
-  `chess-models` (P3)** per ADR-0003 dependency rules; chess-core exposes a generic-free
-  aggregate that P3 wraps: `ChessGame::new(initial)` + move-count (`pos_version` equivalent,
-  derivable — not stored), terminal result, and claim evaluations. If the owner prefers
-  identity in chess-core Phase 1, add opaque caller-supplied `GameId`/`PlayerId` newtypes
-  (String-backed, no generation, no uuid dep) and `seats: [PlayerId;2]` mapping — flagged
-  as the one deliberate ADR-0003 tension to approve explicitly. Timestamps: excluded
+- Identity/seats: **D5a approved — defer `GameId`, `PlayerId`, seats, and auth
+  identity to `chess-models` in Phase 3** per ADR-0003; `chess-core` exposes a
+  generic-free aggregate that P3 wraps: `ChessGame::new(initial)` + move-count
+  (`pos_version` equivalent, derivable — not stored), terminal result, and claim
+  evaluations. No identity types are added in Phase 1. Timestamps: excluded
   (no wall clock in core; persistence metadata belongs to P3). Protocol `server_seq`/
   `game_version`/penalty ledger: excluded by design (multiplayer §5.2 is server protocol).
 
@@ -251,23 +272,23 @@ Keep Phase-0 names (`Chess*` prefix) to avoid churn; fix semantics underneath.
 
 | File | Change |
 |---|---|
-| `crates/chess-core/Cargo.toml` | Remove dead `criterion` dev-dep and unused `serde` feature (D6) — or keep serde only if D5/M5 derives are approved. No new runtime deps. Optional dev-dep `proptest` only if D8 approved (recommend seeded-RNG tests instead, §6). |
+| `crates/chess-core/Cargo.toml` | **D6 approved:** remove dead `criterion` dev-dep and unused `serde` feature in M1. No Serde derives without a concrete requirement. No new runtime deps; no `proptest` (D8). |
 | `crates/chess-core/src/lib.rs` | Slim: crate docs (incl. dead-position scope + halfmove-cap note), module decls, re-exports. Type tests move to `tests/facade_boundary.rs`. |
 | `src/color.rs`, `src/piece.rs`, `src/square.rs`, `src/chess_move.rs` *(new)* | Project-owned types with private storage; `PromotionPiece`; UCI inherent methods. |
 | `src/board.rs` *(new)* | `ChessBoard` (private inner), FEN, legal moves, apply, check/position-status, castle rights fixed, ep rank fixed. |
 | `src/status.rs` *(new)* | `PositionStatus`, `ChessGameStatus`, `DrawReason`, `GameResult`, dead-position material scan. |
 | `src/error.rs` *(new)* | Structured `ChessError`. |
 | `src/convert.rs` *(new, private)* | cozy ↔ project conversions (crate-private fns only). |
-| `src/history.rs` *(new)* | `RepetitionKey`, `GameHistory`, uncapped halfmove counter, reconstruction/validation. |
+| `src/history.rs` *(new)* | `RepetitionKey`, `GameHistory`, reconstruction/validation. Uncapped halfmove lives in `ChessBoard` snapshots (amendment A), not here. |
 | `src/draw.rs` *(new)* | Claim types + evaluation/apply logic, precedence evaluation. |
 | `src/game.rs` *(new)* | `ChessGame` aggregate (M5); `GameState` removed/renamed per D5. |
-| `src/notation/{mod,fen,uci,san,pgn}.rs` *(new)* | Notation separated from movegen (M4). |
+| `src/notation/{mod,fen,uci,san}.rs` *(new)* | Notation separated from movegen (M4). No PGN module (D4c — Phase 5). |
 | `src/perft.rs` *(new, cfg(test))* | Internal perft over private board for fast conformance. |
-| `crates/chess-core/tests/{perft,special_moves,status_and_draws,history_repetition,notation,game_model,facade_boundary}.rs` *(new)* | Public-API integration suites (§6). Test-support seeded playout generator in `tests/support/mod.rs`. |
-| `crates/chess-core/AGENTS.md` | Update API/status/type sections to implemented reality (dead-position scope, claim outcomes, PromotionPiece). |
+| `crates/chess-core/tests/{perft,special_moves,status_and_draws,history_repetition,notation,game_model,facade_boundary}.rs` *(new)* | Public-API integration suites (§6). Test-support seeded playout generator in `tests/support/mod.rs` (D8: deterministic seeded RNG, no `proptest`). |
+| `crates/chess-core/AGENTS.md` | Update API/status/type sections to implemented reality (dead-position scope = 4 cases only, explicitly **not** complete FIDE dead-position detection; claim outcomes, PromotionPiece). |
 | `docs/architecture/implementation-roadmap.md` (P1), `overview.md` §1/§10, `review-notes.md` (new round entry) | Mark P1 acceptance status per milestone; fix stale lockfile/member/ADR-status text (§1.6). No ADR changes except if D5/D4 force one (new ADR only for a genuine decision — candidates in §8). |
 | `PHASE_1_REPORT.md` *(new, at end)* | Per-milestone evidence + final validation results (§9). |
-| Spike `crates/shared-state-spike/` | Untouched until D7 decision; if removed: workspace member line + lock refresh in same change. |
+| Spike `crates/shared-state-spike/` | **D7 approved: remove at M1 close-out** (workspace member line + lock refresh in same change). Evidence preserved in `PHASE_0_REPORT.md` and Git history. |
 
 No changes to `packages/*`, no `chess-models`/`game-server` creation, no Dioxus/axum
 version changes, ADR-0002/0003/0005/0006/0007 intact.
@@ -283,12 +304,18 @@ release-mode test (`cargo test --release -- --ignored`), executed and reported a
 M1 and at phase end; PR-debug suite stays ≤ d4/d5-startpos for time.
 
 - **M1:** existing 15 (migrated) + castling (both sides, rights lost by king/rook/
-  rook-capture, through-check illegal), en passant (incl. pinned/discovered-check illegal),
-  promotion all 4 + capture-promotions + invalid promotion rejected, check/checkmate
+  rook-capture, through-check illegal; per-color independence regression for the
+  mirroring bug; Chess960 FEN castling letters rejected),
+  en passant (incl. pinned/discovered-check illegal; both-color ep square),
+  promotion all 4 + capture-promotions + invalid promotion rejected,
+  check detection for **both colors** incl. non-side-to-move king (amendment B),
+  check/checkmate
   (Black mate winner regression)/stalemate, pins & discovered attacks, illegal-move
-  rejection leaves state unchanged, FEN invalid-input battery (no panics), facade-boundary
-  compile test (public API usable without naming cozy types; grep gate for `cozy_chess`
-  outside private modules).
+  rejection leaves state unchanged, FEN invalid-input battery (no panics),
+  halfmove >100 FEN import/export round-trip and counter preservation across
+  pawn/capture/quiet moves (amendment A), facade-boundary test strengthened per
+  amendment C (`type_name` audit + full public workflow using only `chess_core`
+  imports; grep gate for `cozy_chess` outside private modules).
 - **M2:** roadmap repetition-identity suite verbatim — castling-availability difference
   (rook shuttle out-and-back ⇒ not repetition), rights-held-but-unplayable ⇒ equal;
   en-passant: no capturing pawn ⇒ ignored, legal capture ⇒ distinguishes, pseudo-legal-
@@ -306,15 +333,16 @@ M1 and at phase end; PR-debug suite stays ≤ d4/d5-startpos for time.
   near-threshold FENs (facade counter) to stay fast and deterministic.
 - **M4:** FEN round-trips (startpos, Kiwipete, ep/castling/counter variants, halfmove>100
   import), UCI round-trip for every legal move over seeded playouts, SAN format battery
-  (disambiguation file/rank/both, castling, promotion, `+`/`#`), SAN parse round-trip,
-  PGN export/import round-trip if D4-approved scope (flat games, results, headers).
+  (disambiguation file/rank/both, castling, promotion, `+`/`#`), SAN parse round-trip.
+  No PGN (D4c).
 - **M5:** aggregate invariants — move count == applied moves, terminal states reject
   further moves/claims, claim outcomes integrate with history, reconstruction from
   initial+FEN+moves equals live game (positions, keys, counters, status).
-- **Property-style coverage without new deps (D8):** seeded xorshift playout generator:
+- **Property-style coverage (D8 approved):** seeded xorshift playout generator (no new
+  deps, no `proptest`):
   random legal games asserting per-move invariants (FEN round-trip, key ⇔ cozy
   `same_position` in internal tests, SAN/UCI round-trip, repetition counts vs brute-force
-  recount, counters vs independent recount). `proptest` only if owner approves dev-dep.
+  recount, counters vs independent recount).
 
 Gates per milestone: `cargo fmt --all -- --check`, `cargo check --workspace`,
 `cargo test --workspace` (plus release perft at M1/final),
@@ -332,19 +360,25 @@ own key + equivalence tests); SAN disambiguation/`#` edge bugs (generated-SAN ma
 75-move/mate test-position construction (needs a verified mate-in-1 at halfmove 149 —
 budgeted in M3); perft d5 time (release/ignored gate).
 
-Decisions needed from owner at this gate:
-- **D4 PGN scope:** (a) M4b subset now [recommended], (b) export-only, (c) defer all PGN to Phase 5.
-- **D5 Game identity in chess-core?** (a) defer GameId/players to `chess-models` P3 [recommended per ADR-0003],
-  (b) opaque caller-supplied ids + seats in chess-core now.
-- **D6 Dead declarations:** remove unused `serde` feature + `criterion` dev-dep in M1 [recommended],
-  vs implement serde derives in Phase 1.
-- **D7 Spike:** remove `shared-state-spike` at M1 close-out [recommended; evidence preserved in report+Git],
-  vs keep until P3 composition root replaces it.
-- **D8 Property testing:** seeded-RNG playouts, no new dep [recommended] vs add `proptest` dev-dep.
-- **D9 Claim-apply ownership:** `evaluate_*` pure + `apply_draw_claim` mutating in chess-core
-  [recommended, §4 M3] vs evaluation-only (server applies transitions in P3).
-- Dead-position scope is fixed to the roadmap's 4 cases (not a decision — just confirming
-  the documented non-detected backlog is acceptable for Phase 1).
+Decisions **resolved by owner 2026-12-12**:
+- **D4 PGN scope: (c)** — defer all PGN import/export to Phase 5. Phase 1: FEN, UCI, SAN.
+- **D5 Game identity: (a)** — defer GameId/PlayerId/seats/auth identity to
+  `chess-models` in Phase 3. `chess-core` independent of multiplayer identity.
+- **D6 Dead declarations: remove** the unused optional `serde` feature and the
+  `criterion` dev-dependency in M1. No Serde derives without a concrete requirement.
+- **D7 Spike: remove** `shared-state-spike` at M1 close-out. Evidence preserved in
+  `PHASE_0_REPORT.md` and Git history.
+- **D8 Property testing: deterministic seeded-RNG** property-style tests. No `proptest`.
+- **D9 Claim-apply ownership: (approved)** pure draw-claim evaluation plus mutating
+  `apply_draw_claim` in chess-core (§4 M3). Chess-core owns chess-domain transitions;
+  clock penalties and their actual application remain outside chess-core.
+- Dead-position scope (4 recognized cases) **approved as a documented limitation**:
+  it is explicitly not complete detection of all FIDE dead positions, and this must
+  be clearly documented wherever the API/docs describe it.
+- Amendments A–D (§4) are incorporated requirements for M1: board-owned uncapped
+  halfmove with FEN >100 support; `is_in_check` for either color; zero cozy types in
+  the public API with a strengthened boundary test; standard chess only, no
+  Chess960 behavior or implication.
 
 ## 8. Milestone sequence and effort (focused engineering days, excl. review waits)
 
@@ -353,16 +387,19 @@ Decisions needed from owner at this gate:
 | M1 | Facade hardening: leak removal, status/ep/castle/promotion fixes, errors, board API, special-move tests, perft incl. Kiwipete d5 (release) | 1.5–2.5 d | Report + approval |
 | M2 | `RepetitionKey` + `GameHistory` + reconstruction + identity suite + cozy equivalence tripwire | 1.5–2 d | Report + approval |
 | M3 | Termination/draws: precedence, dead positions, fivefold/75 (uncapped counter, mate precedence), claim evaluation/apply A–D domain outcomes | 2–3 d | Report + approval |
-| M4 | Notation: FEN/UCI hardening + SAN fmt/parse (4a, 1.5–2 d); PGN subset (4b, 1.5–2 d, per D4) | 3–4 d (1.5–2 without PGN) | Report + approval |
-| M5 | `ChessGame` domain aggregate per D5 + docs (`chess-core/AGENTS.md`, roadmap, overview fixes) + `PHASE_1_REPORT.md` + final full validation (§6 gates) | 1–1.5 d | Report + approval |
-| **Total** | | **≈ 8–11 d without PGN; 10–14 d with** | |
+| M4 | Notation: FEN/UCI hardening + SAN fmt/parse. PGN deferred to Phase 5 (D4c) | 1.5–2 d | Report + approval |
+| M5 | `ChessGame` domain aggregate (identity deferred per D5a) + docs (`chess-core/AGENTS.md`, roadmap, overview fixes) + `PHASE_1_REPORT.md` + final full validation (§6 gates) | 1–1.5 d | Report + approval |
+| **Total** | | **≈ 8–11 d** (no PGN in Phase 1) | |
 
 Phase 2 (local play/UI) and all multiplayer/persistence/auth/AI work remain out of scope
 and unstarted until explicit owner approval after Phase 1.
 
-## 9. Approval requested
+## 9. Approval record
 
-Approve (with D4–D9 choices) or amend this plan. On approval, implementation proceeds
-**one milestone at a time**, stopping after each milestone report (changed files,
-decisions, commands + actual results, limitations) for owner review before continuing.
-No code changes beyond this plan file have been made in this session.
+Owner approved this plan on 2026-12-12 with decisions D4(c), D5(a), D6 (remove),
+D7 (remove spike at M1 close-out), D8 (seeded RNG), D9 (pure evaluate + mutating
+apply in chess-core), the approved 4-case dead-position limitation, and amendments
+A–D (§4). **Authorized: Milestone 1 only.** After M1, produce a detailed milestone
+report (changed files, implementation decisions, actual test commands and results,
+remaining limitations) and stop for owner review before M2. No backend, frontend,
+multiplayer, persistence, AI, or platform features are authorized by this approval.

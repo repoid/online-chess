@@ -7,7 +7,6 @@ members = [
     "packages/mobile",
     "packages/api",
     "crates/chess-core",
-    "crates/shared-state-spike",
 ]
 
 [workspace.dependencies]
