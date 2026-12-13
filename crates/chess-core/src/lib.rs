@@ -34,7 +34,7 @@ pub use draw::{
     ClaimInadmissibleReason, ClaimedDraw, DrawClaimEvaluation, DrawClaimRule, PenaltyDue,
 };
 pub use error::{ChessError, ChessResult};
-pub use game::GameState;
+pub use game::ChessGame;
 pub use history::{GameHistory, RepetitionKey};
 pub use piece::{ChessPiece, PromotionPiece};
 pub use square::ChessSquare;

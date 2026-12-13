@@ -10,10 +10,10 @@
 //! concrete expected values.
 
 use chess_core::{
-    ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessGameStatus, ChessMove, ChessPiece,
-    ChessResult, ChessSquare, ClaimInadmissibleReason, ClaimedDraw, DrawClaimEvaluation,
-    DrawClaimRule, DrawReason, GameHistory, GameState, PenaltyDue, PositionStatus, PromotionPiece,
-    RepetitionKey,
+    ChessBoard, ChessCastleRights, ChessColor, ChessError, ChessGame, ChessGameStatus, ChessMove,
+    ChessPiece, ChessResult, ChessSquare, ClaimInadmissibleReason, ClaimedDraw,
+    DrawClaimEvaluation, DrawClaimRule, DrawReason, GameHistory, PenaltyDue, PositionStatus,
+    PromotionPiece, RepetitionKey,
 };
 use std::any::{type_name, type_name_of_val};
 
@@ -36,7 +36,7 @@ fn public_type_identities_contain_no_engine_types() {
         type_name::<PenaltyDue>(),
         type_name::<ChessCastleRights>(),
         type_name::<ChessError>(),
-        type_name::<GameState>(),
+        type_name::<ChessGame>(),
         type_name::<RepetitionKey>(),
         type_name::<GameHistory>(),
     ] {
@@ -51,9 +51,9 @@ fn public_type_identities_contain_no_engine_types() {
     }
 
     // Values returned by the public API are project-owned too.
-    let game = GameState::new();
+    let game = ChessGame::new();
     let values: Vec<String> = vec![
-        type_name_of_val(&game.board().clone()).to_string(),
+        type_name_of_val(&game.current_position().clone()).to_string(),
         type_name_of_val(&game.side_to_move()).to_string(),
         type_name_of_val(&game.legal_moves()[0]).to_string(),
         type_name_of_val(&game.castling_rights()).to_string(),
@@ -70,7 +70,7 @@ fn public_type_identities_contain_no_engine_types() {
 
 #[test]
 fn full_public_workflow_without_naming_engine_types() {
-    let mut game = GameState::new();
+    let mut game = ChessGame::new();
     assert_eq!(game.side_to_move(), ChessColor::White);
     assert_eq!(game.halfmove_clock(), 0);
     assert_eq!(game.fullmove_number(), 1);
@@ -91,11 +91,11 @@ fn full_public_workflow_without_naming_engine_types() {
     for uci in ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"] {
         let mv = ChessMove::parse_uci(uci).unwrap();
         assert_eq!(mv.to_uci_string(), uci);
-        game.make_move(mv).unwrap();
+        game.apply_move(mv).unwrap();
     }
-    assert_eq!(game.history().len(), 6);
+    assert_eq!(game.moves().len(), 6);
     assert_eq!(game.side_to_move(), ChessColor::White);
-    assert_eq!(game.status(), PositionStatus::Ongoing);
+    assert_eq!(game.status(), ChessGameStatus::Ongoing);
     assert!(!game.is_in_check(ChessColor::White));
     assert!(!game.is_in_check(ChessColor::Black));
 
@@ -163,17 +163,20 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
         "ChessBoard::from_fen value",
     );
 
-    let mut game = GameState::new();
-    let _ = GameState::default();
-    assert_project_owned(type_name_of_val(&game.board()).into(), "GameState::board");
+    let mut game = ChessGame::new();
+    let _ = ChessGame::default();
+    assert_project_owned(
+        type_name_of_val(&game.current_position()).into(),
+        "ChessGame::current_position",
+    );
     assert_project_owned(
         type_name_of_val(&game.history()).into(),
-        "GameState::history slice",
+        "ChessGame::history slice",
     );
-    let game2: ChessResult<GameState> = GameState::from_fen(&board.to_fen());
+    let game2: ChessResult<ChessGame> = ChessGame::from_fen(&board.to_fen());
     assert_project_owned(
-        type_name::<ChessResult<GameState>>().into(),
-        "ChessResult<GameState>",
+        type_name::<ChessResult<ChessGame>>().into(),
+        "ChessResult<ChessGame>",
     );
     let _ = game2.unwrap();
 
@@ -215,8 +218,8 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
         "ChessSquare::new Option",
     );
     assert_project_owned(
-        type_name_of_val(&game.make_move(ChessMove::parse_uci("e2e4").unwrap())).into(),
-        "GameState::make_move result",
+        type_name_of_val(&game.apply_move(ChessMove::parse_uci("e2e4").unwrap())).into(),
+        "ChessGame::apply_move result",
     );
 
     // --- M2: RepetitionKey / GameHistory surface ---
@@ -472,9 +475,11 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
     // --- Traits: Debug must not describe engine internals ---
     for (what, rendered) in [
         ("ChessBoard Debug", format!("{:?}", ChessBoard::new())),
-        ("GameState Debug", format!("{:?}", GameState::new())),
+        ("ChessGame Debug", format!("{:?}", ChessGame::new())),
     ] {
-        for needle in ["cozy", "BitBoard", "Zobrist", "CastleRights", "inner:"] {
+        // The project-owned `ChessCastleRights` type legitimately
+        // appears in derived Debug output of keys and history.
+        for needle in ["cozy", "BitBoard", "Zobrist", "inner:"] {
             assert!(
                 !rendered.contains(needle),
                 "{what} leaks `{needle}`: {rendered}"

@@ -344,3 +344,79 @@ fn public_is_in_check_pinned_and_blocked() {
     assert!(b.is_in_check(ChessColor::Black));
     assert!(!b.is_in_check(ChessColor::White));
 }
+
+// ---------------------------------------------------------------------
+// Regression (discovered during Phase 1 M5): castling translation must
+// be piece-aware. The engine encodes castling as "king captures rook"
+// (e1h1/e1a1); a *non-king* piece on e1/e8 that can reach those squares
+// (e.g. a promoted queen) must keep its ordinary moves untranslated.
+// Before the fix, a queen on e1 produced duplicate e1c1/e1g1 entries
+// (from mistranslated e1a1/e1h1) and lost the genuine e1a1/e1h1 moves.
+// ---------------------------------------------------------------------
+
+#[test]
+fn non_king_back_rank_moves_are_not_translated_as_castling() {
+    // White queen e1 (promoted), king h2; black king d8 out of the way.
+    let board = ChessBoard::from_fen("3k4/8/8/8/8/8/7K/4Q3 w - - 0 1").unwrap();
+    let legal = board.legal_moves();
+
+    // No duplicate moves.
+    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    for m in &legal {
+        *counts.entry(m.to_uci_string()).or_default() += 1;
+    }
+    let dups: Vec<_> = counts.iter().filter(|(_, c)| **c > 1).collect();
+    assert!(dups.is_empty(), "duplicate legal moves: {dups:?}");
+
+    // The genuine queen moves to the back-rank corners exist exactly once.
+    for uci in ["e1a1", "e1h1", "e1c1", "e1g1"] {
+        assert_eq!(
+            counts.get(uci),
+            Some(&1),
+            "queen move {uci} must appear exactly once"
+        );
+    }
+
+    // Applying them lands the queen on the *public* destination, not on
+    // the engine's castling rook square.
+    let after_c1 = apply(&board, "e1c1");
+    assert_eq!(
+        after_c1.piece_at(sq("c1")),
+        Some((ChessColor::White, ChessPiece::Queen))
+    );
+    assert_eq!(after_c1.piece_at(sq("a1")), None);
+    let after_a1 = apply(&board, "e1a1");
+    assert_eq!(
+        after_a1.piece_at(sq("a1")),
+        Some((ChessColor::White, ChessPiece::Queen))
+    );
+    assert_eq!(after_a1.piece_at(sq("c1")), None);
+    let after_h1 = apply(&board, "e1h1");
+    assert_eq!(
+        after_h1.piece_at(sq("h1")),
+        Some((ChessColor::White, ChessPiece::Queen))
+    );
+    assert_eq!(after_h1.piece_at(sq("g1")), None);
+
+    // Black mirror: queen e8 with a8/h8 reachable.
+    let board_b = ChessBoard::from_fen("4q3/8/8/8/k7/8/8/K7 b - - 0 1").unwrap();
+    let legal_b = board_b.legal_moves();
+    let mut counts_b: std::collections::HashMap<String, usize> = Default::default();
+    for m in &legal_b {
+        *counts_b.entry(m.to_uci_string()).or_default() += 1;
+    }
+    let dups_b: Vec<_> = counts_b.iter().filter(|(_, c)| **c > 1).collect();
+    assert!(
+        dups_b.is_empty(),
+        "duplicate legal moves (black): {dups_b:?}"
+    );
+    for uci in ["e8a8", "e8h8", "e8c8", "e8g8"] {
+        assert_eq!(counts_b.get(uci), Some(&1), "black queen move {uci}");
+    }
+    let after = apply(&board_b, "e8c8");
+    assert_eq!(
+        after.piece_at(sq("c8")),
+        Some((ChessColor::Black, ChessPiece::Queen))
+    );
+    assert_eq!(after.piece_at(sq("a8")), None);
+}

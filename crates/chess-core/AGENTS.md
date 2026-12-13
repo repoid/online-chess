@@ -35,20 +35,20 @@ The chess-core library is responsible for determining whether a move is legal an
 
 Use strongly typed representations for chess concepts.
 
-The implementation should provide types equivalent to:
+Implemented reality (Phase 1 M1–M5): the public API uses these
+project-owned type names —
 
-- `Color`
-- `Piece`
-- `PieceKind`
-- `Square`
-- `Board`
-- `Position`
-- `Move`
-- `MoveKind`
-- `CastlingRights`
-- `GameState`
-- `GameStatus`
-- `MoveError`
+- `ChessColor`
+- `ChessPiece` (+ `PromotionPiece`)
+- `ChessSquare`
+- `ChessBoard`
+- `ChessMove`
+- `ChessGame` (the authoritative rules-level game aggregate, M5)
+- `GameHistory` + `RepetitionKey`
+- `PositionStatus`, `ChessGameStatus`, `DrawReason`
+- draw-claim types: `DrawClaimRule`, `DrawClaimEvaluation`,
+  `ClaimInadmissibleReason`, `ClaimedDraw`, `PenaltyDue`
+- `ChessError` / `ChessResult`
 
 Avoid using arbitrary strings or integers throughout the public API when a domain type is more appropriate.
 
@@ -110,6 +110,16 @@ Never implement legality as only checking whether a piece can geometrically reac
 - Check that the king does not pass through an attacked square.
 - Check that the king does not land on an attacked square.
 - Update castling rights after the move.
+
+The engine encodes castling as "king captures rook" (`e1h1`/`e1a1`);
+the public UCI form is the king's destination (`e1g1`/`e1c1`). The
+conversion in `src/convert.rs` must be **piece-aware**: only a *king*
+moving between those back-rank squares is castling. A non-king piece
+on e1/e8 (e.g. a promoted queen) that reaches a1/h1/g1/c1 has an
+ordinary move and must pass through untranslated. (A pre-M5 bug
+translated every such square pair as castling, duplicating/losing
+moves; fixed in M5 with a regression test in
+`tests/m1_verification.rs`.)
 
 **En passant**
 
@@ -179,6 +189,21 @@ evaluation plus a mutating `apply_draw_claim`; a granted
 intended-move claim ends the game without playing the intended
 move, and a failed claim reports only a `PenaltyDue` beneficiary
 signal (clock amounts stay outside chess-core).
+
+Implemented reality (Phase 1 M5): `ChessGame` (`src/game.rs`) is the
+authoritative rules-level game aggregate. It owns a single
+`GameHistory`; the current position is always the last history
+snapshot (no duplicate mutable board state). `move_count()` is
+derived from the history ply — there is no stored protocol/version
+counter. Terminal games reject further moves (`ChessError::GameAlreadyOver`)
+and further draw claims (`DrawClaimEvaluation::Inadmissible` with
+`GameAlreadyOver`). `status()` returns the game-level
+`ChessGameStatus`; `result()` is `None` while ongoing and
+`Some(status)` when terminal. `reconstruct` / `reconstruct_from_fen`
+replay a move sequence over the approved `GameHistory` reconstruction
+and produce a history indistinguishable from one built move by move.
+Identity, seats, clocks, timestamps, `server_seq`, `game_version`,
+`pos_version`, and penalty ledgers are excluded (owner decision D5a).
 
 Implement repetition detection using a position identity that accounts for relevant chess state, not merely the board arrangement.
 
@@ -252,6 +277,17 @@ The public interface should allow callers to:
 - Inspect the board and pieces.
 
 Use `Result` for operations that can fail.
+
+Implemented reality (Phase 1 M5): the aggregate API on `ChessGame`
+covers the full game workflow — `new` / `from_board` / `from_fen`
+construction, `apply_move`, `legal_moves` / `is_legal_move`,
+`status` / `is_terminal` / `result`, `claimable_draws`,
+`evaluate_draw_claim` / `apply_draw_claim`, `moves` / `move_count`,
+`positions` / `position_at`, `halfmove_clock`, and
+`reconstruct` / `reconstruct_from_fen`. Position-level queries
+(`side_to_move`, `piece_at`, `to_fen`, castling/ep views) delegate to
+the current board. The obsolete `GameState` type was removed in M5;
+there is no compatibility alias (no downstream consumers).
 
 Do not expose internal board representations unless there is a clear reason.
 

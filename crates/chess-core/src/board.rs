@@ -209,8 +209,9 @@ impl ChessBoard {
     pub fn legal_moves(&self) -> Vec<ChessMove> {
         let mut moves = Vec::new();
         self.inner.generate_moves(|piece_moves: PieceMoves| {
+            let piece = piece_moves.piece;
             for mv in piece_moves {
-                if let Some(mv) = convert::move_from_engine(mv) {
+                if let Some(mv) = convert::move_from_engine(mv, piece) {
                     moves.push(mv);
                 }
             }
@@ -239,7 +240,8 @@ impl ChessBoard {
         if !self.is_legal_move(mv) {
             return Err(ChessError::IllegalMove(mv));
         }
-        let is_pawn = matches!(self.piece_at(mv.from), Some((_, ChessPiece::Pawn)));
+        let moving_piece = self.piece_at(mv.from).map(|(_, p)| p);
+        let is_pawn = matches!(moving_piece, Some(ChessPiece::Pawn));
         let is_capture =
             self.piece_at(mv.to).is_some() || (is_pawn && self.en_passant() == Some(mv.to));
         let halfmove_clock_uncapped = if is_pawn || is_capture {
@@ -249,7 +251,7 @@ impl ChessBoard {
         };
 
         let mut inner = self.inner.clone();
-        inner.play_unchecked(convert::move_to_engine(mv));
+        inner.play_unchecked(convert::move_to_engine(mv, moving_piece));
         // Keep the engine-internal counter clamped to its supported range;
         // the true counter lives in the field above.
         inner.set_halfmove_clock(halfmove_clock_uncapped.min(100) as u8);

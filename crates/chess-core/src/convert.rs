@@ -90,12 +90,18 @@ pub(crate) fn square_from_engine(square: Square) -> ChessSquare {
         .expect("engine square is always within the board")
 }
 
-pub(crate) fn move_to_engine(mv: ChessMove) -> Move {
+pub(crate) fn move_to_engine(mv: ChessMove, moving_piece: Option<ChessPiece>) -> Move {
     // The engine encodes castling as "king captures rook" (e1h1), while
-    // UCI/public form is the king's destination (e1g1). Standard chess
-    // only: castling rights imply the king on e1/e8 and rook on a/h, and
-    // neither square pair is reachable by any non-castling king move.
-    let (from, to) = translate_public_castle(mv.from, mv.to);
+    // UCI/public form is the king's destination (e1g1). Only a *king*
+    // moving between the back-rank king/rook squares is castling; a
+    // queen, rook, or any other piece on e1/e8 that reaches a1/h1/g1/c1
+    // is an ordinary move and must pass through untranslated.
+    let is_king = matches!(moving_piece, Some(ChessPiece::King));
+    let (from, to) = if is_king {
+        translate_public_castle(mv.from, mv.to)
+    } else {
+        (mv.from, mv.to)
+    };
     Move {
         from: square_to_engine(from),
         to: square_to_engine(to),
@@ -103,15 +109,20 @@ pub(crate) fn move_to_engine(mv: ChessMove) -> Move {
     }
 }
 
-pub(crate) fn move_from_engine(mv: Move) -> Option<ChessMove> {
+pub(crate) fn move_from_engine(mv: Move, piece: Piece) -> Option<ChessMove> {
     // The engine only ever generates legal promotions, but be defensive:
     // an unrepresentable promotion piece must never leak into the API.
     let promotion = match mv.promotion {
         Some(piece) => Some(promotion_from_engine(piece)?),
         None => None,
     };
-    let (from, to) =
-        translate_engine_castle(square_from_engine(mv.from), square_from_engine(mv.to));
+    // Only the king's engine-form back-rank move (king captures rook)
+    // is castling; every other piece's move to those squares is ordinary.
+    let (from, to) = if matches!(piece, Piece::King) {
+        translate_engine_castle(square_from_engine(mv.from), square_from_engine(mv.to))
+    } else {
+        (square_from_engine(mv.from), square_from_engine(mv.to))
+    };
     Some(ChessMove {
         from,
         to,

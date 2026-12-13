@@ -848,3 +848,108 @@ ADR-0008 approval; P0 spikes S-S1/S-S2; §6 clamp config value. No source,
 Cargo, dependency, or configuration files changed. **Documentation-only
 Round 10 complete. No Phase 0 started; awaiting explicit project-owner
 approval.**
+---
+
+## 15. Phase 1 Milestone 5 completion — ChessGame aggregate and a defect found in M1 castling translation (round 11)
+
+**Scope:** Phase 1 M5 only (owner-authorized): the `ChessGame`
+domain aggregate in `crates/chess-core`, its integration test suite,
+Phase 1 documentation close-out, and final validation. No Phase 2,
+multiplayer, backend, `packages/*`, or new-crate work.
+
+**Delivered:**
+
+- `ChessGame` (`src/game.rs`) is now the authoritative rules-level
+  game aggregate: it owns a single `GameHistory`; the current position
+  is always the last history snapshot (no duplicate mutable board
+  state); `move_count()` is derived from the history ply (no stored
+  protocol/version counter, per D5a). Construction: `new`,
+  `from_board`, `from_fen`; evolution: `apply_move`,
+  `apply_draw_claim`; queries: `status`, `is_terminal`, `result`,
+  `claimable_draws`, `evaluate_draw_claim`, `moves`, `positions`,
+  `position_at`, `halfmove_clock`, plus
+  `reconstruct`/`reconstruct_from_fen` (aggregate-level wrappers over
+  the approved M2 `GameHistory` reconstruction, required by the plan's
+  reconstruction-equivalence test). The obsolete `GameState` public API
+  was removed without a compatibility alias (no downstream consumers;
+  decision D5).
+- Terminal-state enforcement is delegated to the approved M2/M3
+  behavior: ended games reject further moves (`GameAlreadyOver`) and
+  further claims (`Inadmissible { GameAlreadyOver }`); precedence
+  (mate/stalemate before automatic draws; mate over the 75-move rule
+  on the same applied move) is unchanged; claimable threefold/fifty-move
+  conditions remain non-terminal.
+- `tests/game_model.rs` (27 tests): construction, move-application
+  invariants, terminal games, all five mandatory draw-claim outcomes,
+  reconstruction equivalence (standard and non-standard FEN), and
+  seeded playout invariant checks with the inline deterministic
+  `XorShift64` RNG (D8; no `proptest`).
+- `crates/chess-core/AGENTS.md`, `docs/architecture/overview.md` (§1
+  update note, §10 ADR-0003 status, duplicate ADR-0008 row removed),
+  `docs/architecture/implementation-roadmap.md` (P1 status block), and
+  `PHASE_1_REPORT.md` updated/created.
+
+**Defect found during M5 (in previously approved M1 code) and fixed:**
+
+The M1 castling translation in `src/convert.rs` was **not
+piece-aware**. The engine encodes castling as "king captures rook"
+(`e1h1`/`e1a1`); the public UCI form is the king's destination
+(`e1g1`/`e1c1`). `translate_engine_castle`/`translate_public_castle`
+matched those square pairs for **every** piece. When a non-king piece
+occupied e1/e8 and could reach a1/h1/g1/c1 (e.g. a promoted queen —
+reachable in ordinary play), its genuine `e1a1`/`e1h1` moves were
+mistranslated into `e1c1`/`e1g1`: `legal_moves()` then contained
+duplicate entries and lost the real corner moves, SAN parsing failed
+with a false "ambiguous" error, and `apply` could move the piece to
+the wrong square. The M5 seeded-playout invariant "SAN/UCI behavior
+remains valid" exposed it at ply 175 of seed `0x1234_5678_ABCD`
+(position `2B5/8/8/1N6/5k2/1K1Rp3/P3R2r/4q3 b - - 0 88`, black queen
+on e1). Engine-level comparison proved the divergence (engine: `e1a1`
++ `e1h1` present, no duplicates; wrapper: duplicates, corners
+missing).
+
+**Fix:** `move_from_engine`/`move_to_engine` now take the moving
+piece and apply the castling translation only for `Piece::King`; all
+other pieces pass through untranslated. `legal_moves` forwards the
+`PieceMoves` piece; `apply` forwards the piece on the move's source
+square. Regression test:
+`tests/m1_verification.rs::non_king_back_rank_moves_are_not_translated_as_castling`
+(white and black mirrors: no duplicates, corner moves present exactly
+once, `apply` lands the piece on the public destination). After the
+fix, the wrapper's move set is identical to the engine's for the
+trigger position, and the full workspace suite passes.
+
+**Why this did not invalidate M1–M4 acceptance:** perft reference
+values (startpos d1–5, Kiwipete d1–5 incl. the release gate
+193,690,690) are unaffected — the trigger requires a non-king piece on
+e1/e8 with those corners reachable, which does not occur in the perft
+positions at the tested depths; M1–M4 unit/integration tests use
+positions without the trigger. The defect was a latent correctness
+bug, not a regression introduced by M5.
+
+**Validation (actual results, 2026-12-13):** `cargo fmt --all --
+--check` clean; `cargo check --workspace` OK (8 pre-existing workspace
+manifest warnings: unused `axum`, `chess-core`, `futures`, `serde`,
+`serde_json`, `tokio`, `tower`, `uuid`); `cargo test --workspace` all
+green (chess-core: 43 lib + 3 facade + 27 game_model + 19
+history_repetition + 7 m1_verification + 24 san + 30 status_and_draws,
+1 ignored perft); `cargo clippy --workspace --all-targets
+--all-features` exit 0 (chess-core: 1 pre-existing warning
+`san.rs:330` manual_contains — M4 code, untouched in M5; `packages/ui`
+template: 1 redundant-closure warning); `cargo check -p chess-core
+--target wasm32-unknown-unknown` OK; `cargo doc -p chess-core
+--no-deps` OK; `cargo test --release -- --ignored` →
+`perft_kiwipete_depth_5_release ... ok` (asserts 193,690,690).
+
+**Files changed (round 11):** `crates/chess-core/src/{game,board,convert,lib}.rs`,
+`crates/chess-core/tests/{game_model,m1_verification,facade_boundary}.rs`,
+`crates/chess-core/AGENTS.md`, `docs/architecture/overview.md`,
+`docs/architecture/implementation-roadmap.md`, `PHASE_1_REPORT.md`
+(new), `review-notes.md` (this section).
+
+**Remaining unresolved:** none new. Pre-existing notes stand:
+ADR-0008 approval gate; dead-position detection limited to the four
+approved cases (explicitly not complete FIDE detection); PGN deferred
+to Phase 5 (D4c); identity/seats/clocks deferred to Phase 3 (D5a).
+**Round 11 complete. Phase 1 (M1–M5) finished; Phase 2 not started;
+awaiting explicit project-owner review and approval.**

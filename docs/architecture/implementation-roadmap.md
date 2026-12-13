@@ -59,6 +59,18 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 ## P1 — Chess core correctness
 
+> **Status: COMPLETE (M1–M5, 2026-12-13)** — implemented, tested, and
+> validated behind the ADR-0002 facade; evidence, actual test output,
+> release perft results, and known limitations: [`PHASE_1_REPORT.md`](../../PHASE_1_REPORT.md).
+> Scope notes below are the approved-plan text; two clarifications
+> recorded during Phase 1: **PGN import/export is deferred entirely to
+> Phase 5 (decision D4c)** — Phase 1 implements FEN, UCI, and SAN only;
+> and dead-position recognition covers **only the four approved cases**
+> (K–K, K+B–K, K+N–K, K+B–K+B same bishop color), explicitly **not**
+> complete FIDE dead-position detection. The M5 aggregate is `ChessGame`
+> (the pre-M5 `GameState` was removed without an alias); identity/seats/
+> clocks remain deferred per D5a.
+
 - **Objective:** `crates/chess-core` complete and provably correct behind the
   facade over the approved rules library (ADR-0002).
 - **Scope:** facade types (`Position`, `Square`, `Piece`, `Color`, `Move`,
