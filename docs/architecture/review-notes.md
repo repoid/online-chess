@@ -1304,3 +1304,112 @@ not decided; the ADR-0008 approval gate.
 **Round 14 complete. The Phase 2 architecture remains Proposed / pending
 explicit project-owner approval; no implementation, crate creation,
 protobuf generation, or milestone start is authorized by this round.**
+
+## 19. Phase 2 architecture — Stage 1.2: idempotency and roadmap consistency (round 15)
+
+Documentation-only round. Owner review of commit `6a7644f` found three
+remaining architecture inconsistencies; this round corrects them in the
+contract documents. No implementation milestone is authorized; the
+architecture remains **Proposed / pending owner approval**.
+
+1. **Concurrent idempotency retry race** (§8.2–§8.5; roadmap P3-M2/M3/M4;
+   `overview.md`; ADR-0005/0006/0009): the early idempotency lookup (step
+   2) was a fast path only — two identical concurrent requests could both
+   miss it; the second then acquired the game-row lock **after** the first
+   committed, failed the expected-version check, and returned
+   `STALE_VERSION` instead of replaying the stored result. The §8.2
+   sequence now **repeats the idempotency lookup after the row lock** (new
+   step 5). The sequence grew from 12 to 13 steps; renumbering: membership
+   5→6, lifecycle 6→7, legality 7→8, expected-version 8→9, compute 9→10,
+   atomic persist 10→11, commit 11→12, publish 12→13. The
+   `UNIQUE (game_id, player_id, command_id)` constraint is retained as the
+   final safeguard against concurrent duplicate insertion. §8.3 invariant
+   table, §8.4 (race explanation + both mechanisms + retained
+   conflicting-payload rule), and §8.5 (step 13 never runs) updated to
+   match. All downstream `§8.2 step` references renumbered: multiplayer.md
+   §3, §5.5, §6.5, §7.4, §8.1, §9.4, §10; `overview.md` (sequence summary
+   + durability steps 12/13); ADR-0005 (enforcement table + sequence
+   bullet), ADR-0006, ADR-0009 (membership check step 6); roadmap P3-M2
+   (steps 2–9), P3-M3 (sequence + acceptance), P3-M4 (step 12 → 13).
+
+   **Concurrency test scenario (explicit, §12 Concurrency row + P3-M3
+   acceptance):** two identical requests with the same
+   `(game_id, player_id, command_id)` and the same payload arrive
+   concurrently; the first request commits; the second **replays the
+   original stored result via the post-lock re-lookup (§8.2 step 5) — not
+   `STALE_VERSION`**; exactly one move and one version increment are
+   committed. The conflicting-payload scenario is retained: the same
+   idempotency key with a different payload is rejected `DUPLICATE_COMMAND`
+   at either lookup (step 3 or 6), never replayed. Durable-before-publish
+   is unchanged: acknowledgment and publication only after commit (step
+   13).
+2. **In-memory vs PostgreSQL concurrency** (new §8.7; roadmap P3-M2/P3-
+   M3): the §8.2 sequence is the normative contract, and its requirements
+   are now split into **behavioral invariants** (logical per-game command
+   ordering; idempotent replay including concurrent identical retries;
+   expected-version check against the latest committed state; monotonic
+   version; durable-before-publish per the implementation's persistence
+   guarantee) and **PostgreSQL-specific mechanisms** (transactions,
+   `SELECT ... FOR UPDATE`, compare-and-swap, `UNIQUE` constraints, atomic
+   multi-table commit — P3-M3 only). P3-M2 provides serialization with a
+   **per-game keyed mutex (or equivalent)** and runs the step 2–9 checks
+   inside the critical section; it explicitly does **not** implement
+   PostgreSQL locking or durable persistence ("durable" there = recorded
+   in the authoritative in-memory state, no guarantee beyond process
+   lifetime). P3-M3 implements the full SQL form; the file adapter follows
+   the same contract via whole-document atomic replacement. Roadmap P3-M2
+   scope/acceptance/exclusions and P3-M3 scope/acceptance updated to
+   reflect the distinction; both implementations must satisfy the same
+   observable command, version, idempotency, and durable-before-publish
+   semantics appropriate to their persistence guarantees.
+3. **PGN and P5 roadmap reconciliation** (roadmap P1, P9; full-roadmap
+   audit): P1 **scope** no longer includes PGN import/export — marked
+   deferred to the P9 backlog (decision D4c); P1 **acceptance** no longer
+   requires PGN round-trips (marked deferred, not an acceptance
+   requirement); the P1 **risk** note reworded — the cozy-chess PGN gap is
+   moot for P1, and a facade-over-SAN+history implementation would apply
+   only if PGN is ever promoted from the backlog. PGN now consistently
+   appears as P9 backlog (P1 status note + P9 entry). The phase map already
+   describes P5 as **Auth provider**; every roadmap P5/PostgreSQL
+   reference was audited and is consistent with PostgreSQL introduced at
+   P3-M3 and P5 as the real-auth-provider phase (revision-history rows are
+   historical records and left as written). Phase 1 implementation and the
+   `PHASE_1_REPORT.md` are untouched.
+
+**Corrections of record:** the round-14 12-step §8.2 sequence fixed the
+lock-before-checks ordering but left the concurrent identical-retry race
+open (early-lookup miss ⇒ `STALE_VERSION` instead of replay); corrected
+here with the post-lock re-lookup. Historical review records (rounds 1–14)
+and the `PHASE_*` reports are left as written.
+
+**ADR status audit:** no status changes this round. Approved — 0002
+(cozy-chess), 0007 (Dioxus version). Proposed / pending owner approval —
+0001, 0003 (rev. 2), 0004, 0005 (rev. 2), 0006 (rev. 3), 0008 (requires
+explicit owner approval), 0009. Only cross-reference fixes were applied to
+the ADRs.
+
+**Validation performed:** §8.2, §8.3, §8.4, and §8.5 verified to agree on
+idempotency and concurrency behavior; every `§8.2 step` / `steps N–M`
+reference across `docs/` re-grepped and renumbered against the 13-step
+sequence; the concurrent duplicate-request scenario is explicitly specified
+(§12 Concurrency row, §12.1, roadmap P3-M3 acceptance); P3-M2 and P3-M3
+concurrency descriptions verified distinct and technically accurate
+(§8.7 ↔ roadmap); the roadmap searched for obsolete PGN-to-Phase-5 and
+Auth+PostgreSQL references — none remain outside historical records;
+affected relative Markdown links resolve; the architecture remains
+Proposed / pending owner approval.
+
+**Files changed (round 15):** `docs/architecture/multiplayer.md`;
+`docs/architecture/overview.md`;
+`docs/architecture/implementation-roadmap.md`;
+`docs/architecture/decisions/0005-persistence.md`;
+`docs/architecture/decisions/0006-protocol-and-auth.md`;
+`docs/architecture/decisions/0009-auth-abstraction.md`;
+`docs/architecture/review-notes.md` (this section).
+
+**Remaining unresolved:** the seven §14 owner decisions (1–7); the
+ADR-0008 approval gate.
+
+**Round 15 complete. The Phase 2 architecture remains Proposed / pending
+explicit project-owner approval; no implementation milestone was started
+or is authorized by this round.**

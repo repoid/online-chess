@@ -96,7 +96,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   **claimable only** — current-position or intended-move claims; automatic
   fivefold/75-move/recognized FIDE 5.2.2 dead positions, **mate precedence
   over 75-move**);
-  SAN/PGN import/export; `no_std`-safe surface; no Dioxus/async/IO deps.
+  SAN import/export (**PGN import/export deferred to the P9 backlog**,
+  decision D4c — not in P1 scope); `no_std`-safe surface; no
+  Dioxus/async/IO deps.
 - **Dependencies:** P0; ADR-0002 approval (library choice).
 - **Files/crates:** `crates/chess-core/` (manifest + src + tests).
 - **Acceptance:**
@@ -108,7 +110,8 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     (d5=193,690,690 optional, CI-gated or nightly job).
   - Castling (all rights combos, through-check), en passant (incl. pinned
     ep), promotion (all pieces, capture-promo), FEN round-trips, SAN
-    disambiguation, PGN round-trips.
+    disambiguation (**PGN round-trips deferred to the P9 backlog per D4c —
+    not an acceptance requirement here**).
   - Repetition: threefold/fivefold via `GameHistory` (not library status
     alone); 50/75-move; FIDE 5.2.2 dead positions (K v K, K+B v K, K+N v K,
     K+B v K+B same-colour) with **K+N+N v K NOT auto-drawn**;
@@ -158,8 +161,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   - Facade boundary test: no third-party type appears in any public signature
     (`cargo public-api` or manual review gate).
 - **Tests:** all of the above; perft run in CI (d5 startpos ≈ seconds).
-- **Risks:** approved library gaps (e.g., PGN absent from cozy-chess ⇒
-  facade implements PGN itself over SAN+history — scoped, not a blocker);
+- **Risks:** approved library gaps (PGN absent from cozy-chess is **moot
+  for P1** — PGN import/export is deferred to the P9 backlog per D4c; if
+  ever promoted, the facade would implement PGN itself over SAN+history);
   perft d5 CI time budget.
 
 ## P2 — Local playable chess (2D)
@@ -229,9 +233,13 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 ### P3-M2 — Application foundation (game-server, in-memory)
 
 - **Scope:** `crates/game-server` skeleton: `GameRegistry`, per-game
-  session task, command pipeline application logic (§8.2 steps 2–8:
-  idempotency lookup, row lock, membership, lifecycle, turn/legality,
-  expected-version), lifecycle
+  session task, command pipeline application logic (§8.2 steps 2–9:
+  idempotency lookup, row lock, post-lock idempotency re-lookup,
+  membership, lifecycle, turn/legality, expected-version), **per-game
+  in-memory serialization (keyed mutex or equivalent, §8.7)** providing
+  the logical command ordering the §8.2 contract requires — no PostgreSQL
+  locking and no durable persistence at this milestone (those land in
+  P3-M3); lifecycle
   state machine §5.1 (`WaitingForPlayers → Ready → Active → Finished →
   Archived`), seats/participation §5.2 (exactly two seats; disconnect
   never forfeits), draw-offer application state §5.5 (offers/cancel/accept/
@@ -257,9 +265,13 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   rejection matrix (membership/lifecycle/turn/version/idempotency), every
   invalid draw-offer transition, claim granted/inadmissible + automatic
   draws, version CAS + monotonicity (§6.1), error mapping (§10), lifecycle
-  transitions incl. both resignation and checkmate paths.
-- **Exclusions:** no persistence (in-memory only), no transport, no clocks
-  or penalty ledger (dropped with clocks, §13).
+  transitions incl. both resignation and checkmate paths; **concurrent
+  identical-retry scenario** (§12 Concurrency row) exercised against the
+  in-memory serialization: two identical commands for one game — the first
+  commits, the second replays the stored result (§8.2 step 5, §8.7).
+- **Exclusions:** no persistence (in-memory only — no PostgreSQL locking,
+  transactions, or durability guarantees, §8.7; those land in P3-M3), no
+  transport, no clocks or penalty ledger (dropped with clocks, §13).
 
 ### P3-M3 — Persistence (PostgreSQL + file adapter)
 
@@ -268,9 +280,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   `game_commands`) with the §7.4 constraints (unique seats, unique
   `(game_id, player_id, command_id)`, ply constraint); `commit_transition`
   implementing the full §8.2 transaction sequence (idempotency lookup,
-  row lock, membership/lifecycle/legality/expected-version checks,
-  candidate transition, CAS + atomic multi-table insert, commit, then
-  publish); file adapter per §7.7
+  row lock, post-lock idempotency re-lookup, membership/lifecycle/
+  legality/expected-version checks, candidate transition, CAS + atomic
+  multi-table insert, commit, then publish); file adapter per §7.7
   (whole-document atomic replacement, corruption detection, quarantine —
   dev/test only); deterministic reconstruction (§7.5) + restart recovery;
   retention rules §7.6/§7.8 (finished games retained indefinitely — no
@@ -280,8 +292,13 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   mid-transaction failure ⇒ no rows visible, no broadcast, no accepted
   ack — §8.5); seat uniqueness; idempotency-key replay returns the stored
   ack, different payload ⇒ `DUPLICATE_COMMAND`; concurrent CAS loser ⇒
-  `STALE_VERSION`; concurrent duplicate insert ⇒ DB unique-constraint
-  backstop (§8.4); same-payload replay after ack loss is a no-op; file-
+  `STALE_VERSION`; **concurrent identical retries** (same
+  `(game_id, player_id, command_id)` + payload): the first commits, the
+  second **replays the original stored result — not `STALE_VERSION`**
+  (post-lock re-lookup, §8.2 step 5), with exactly one move and one
+  version increment committed (§12 Concurrency row); concurrent duplicate
+  insert ⇒ DB unique-constraint backstop (§8.4); same-payload replay after
+  ack loss is a no-op; file-
   adapter corruption ⇒ quarantine with the file byte-for-byte unchanged
   and no session created; restart reconstructs every non-terminal game
   from durable state (§7.5). Test report states which guarantees were
@@ -298,7 +315,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   snapshot/subscribe race mechanism (§6.3); logical-subscription fan-out
   per `(game_id, player_id)` with multi-device support (§6.4 — no
   `replaced` event; disconnect never forfeits); `ConnectionReady`;
-  commit-then-publish ordering (§8.2 step 11 → 12); `packages/web` server
+  commit-then-publish ordering (§8.2 step 12 → 13); `packages/web` server
   composition root (custom axum router + `DioxusRouterExt` mount +
   `/healthz`); E2E harness with two real WS clients (`tokio-tungstenite`
   as dev-dependency only, §3).

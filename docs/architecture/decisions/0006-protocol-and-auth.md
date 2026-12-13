@@ -88,7 +88,7 @@ semantics on a JSON envelope model. Phase 2 consolidation
   `ConnectionReady`.
 - **No client-supplied identity is ever trusted** — identity fields in
   commands are ignored; membership/authorization is checked per command
-  against the verified principal (`multiplayer.md` §9.4, §8.2 step 5).
+  against the verified principal (`multiplayer.md` §9.4, §8.2 step 6).
 - Log hygiene: `?ticket=` redacted in `/ws/game` access/span logs.
 - Alternative rejected: first-message auth — the connection would be live
   before identity exists (race windows, awkward error paths), with no upside.

@@ -128,7 +128,7 @@ graph TD
 - **Game state model:** each active game has an in-memory session owning a
   `chess_core::ChessGame` aggregate plus application state (lifecycle,
   seats, draw offer). In-memory state advances **only after** a durable
-  commit (§8.2 step 11). The registry is the fan-out root (§6.4).
+  commit (§8.2 step 12). The registry is the fan-out root (§6.4).
 - **Server functions** (Dioxus fullstack) remain for non-real-time
   operations: profiles, lobby/open-game listing, WS ticket issuance when a
   WebView cannot carry cookies (§9.2). Game-lifecycle operations
@@ -385,7 +385,7 @@ Invalid transitions and their errors:
 | Respond by a non-opponent (offeror or third party) | `DRAW_OFFER_NOT_PENDING` / `not_opponent` |
 | Offer while one is pending | `DRAW_OFFER_NOT_PENDING` / `offer_already_pending` |
 | Offer/claim/resign while not `Active` | `GAME_NOT_ACTIVE` |
-| Stale `expected_version` on any mutating command | `STALE_VERSION` (§8.2 step 8) |
+| Stale `expected_version` on any mutating command | `STALE_VERSION` (§8.2 step 9) |
 
 ### 5.6 Draw claims and automatic draws
 
@@ -528,7 +528,7 @@ loses nothing durable — the client resyncs by version gap on reconnect.
 A durable per-event log is **not required** for the initial release:
 
 1. Every transition is **durably committed before it is published** (§8.2
-   step 11), so the durable record is the game record + move history +
+   step 12), so the durable record is the game record + move history +
    command records (§7) — not an event stream.
 2. Clients detect any gap by **version comparison** and recover with an
    authoritative **snapshot** (§6.2); the subscribe-then-snapshot mechanism
@@ -644,13 +644,13 @@ game_commands(
 
 | Invariant | Enforcement |
 |---|---|
-| `lifecycle_state = Finished ⇔ result IS NOT NULL` | `CHECK` constraint on `games` + transaction logic (§8.2 step 9) |
+| `lifecycle_state = Finished ⇔ result IS NOT NULL` | `CHECK` constraint on `games` + transaction logic (§8.2 step 10) |
 | No result before finish | same `CHECK` |
-| Move indices unique & ordered per game | `UNIQUE (game_id, ply)`; `ply` allocated as `move_count + 1` under the game-row lock (§8.2 step 9) |
-| Game version monotonic | compare-and-swap `UPDATE ... WHERE current_version = expected` (§8.2 step 10) |
+| Move indices unique & ordered per game | `UNIQUE (game_id, ply)`; `ply` allocated as `move_count + 1` under the game-row lock (§8.2 step 10) |
+| Game version monotonic | compare-and-swap `UPDATE ... WHERE current_version = expected` (§8.2 step 11) |
 | Seats unique; a player cannot hold both seats | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
 | Idempotency keys unique per game/player scope | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, required because an app-level lookup alone is vulnerable to concurrent duplicates (§8.4) |
-| History ↔ version consistency | every accepted move command has a `game_moves` row and a `game_commands` row sharing the same `resulting_version`, inserted atomically in one transaction (§8.2 step 10) |
+| History ↔ version consistency | every accepted move command has a `game_moves` row and a `game_commands` row sharing the same `resulting_version`, inserted atomically in one transaction (§8.2 step 11) |
 
 ### 7.5 Move history and deterministic reconstruction
 
@@ -722,68 +722,96 @@ Every mutating command carries:
 - `expected_version` — the client's last-known authoritative version.
 - A canonical **payload hash** (SHA-256) computed server-side from the
   command's semantic content, stored in `game_commands.payload_hash` for
-  duplicate detection (§8.2 step 3).
+  duplicate detection (§8.2 steps 3, 6).
 
 ### 8.2 Transaction sequence (normative — every mutating command)
 
 ```text
  1. BEGIN transaction
- 2. Idempotency lookup: SELECT game_commands WHERE (game_id, player_id, command_id)
+ 2. Idempotency lookup (early fast path):
+    SELECT game_commands WHERE (game_id, player_id, command_id)
  3.   ├─ found, same payload_hash  ⇒ return the STORED result (idempotent replay); COMMIT; stop
  3.   └─ found, different payload_hash ⇒ reject DUPLICATE_COMMAND; COMMIT; stop
  4. Lock the game row: SELECT ... FOR UPDATE
     (all state-dependent checks below read this locked, up-to-date row)
- 5. Membership/authorization: player is a seated member of the game (§9.4)
- 6. Lifecycle preconditions (e.g. Active for moves; Ready for start)
- 7. (move/claim) legality & application-state validation via chess-core / §5
- 8. Expected-version check: expected_version == games.current_version?
+ 5. REPEAT the idempotency lookup (post-lock — a concurrent identical
+    command may have committed between steps 2 and 4):
+ 5.   ├─ found, same payload_hash  ⇒ return the STORED result (idempotent replay); COMMIT; stop
+ 5.   └─ found, different payload_hash ⇒ reject DUPLICATE_COMMAND; COMMIT; stop
+ 6. Membership/authorization: player is a seated member of the game (§9.4)
+ 7. Lifecycle preconditions (e.g. Active for moves; Ready for start)
+ 8. (move/claim) legality & application-state validation via chess-core / §5
+ 9. Expected-version check: expected_version == games.current_version?
     (reads the locked row)
- 9. Compute candidate transition (unpublished) from the locked current
+10. Compute candidate transition (unpublished) from the locked current
     state: allocate ply/version, build new state
-10. Persist atomically in ONE transaction:
+11. Persist atomically in ONE transaction:
       - UPDATE games SET current_version = current_version + 1, ...
         WHERE id = $1 AND current_version = $expected   (compare-and-swap)
       - INSERT game_moves / game_players / lifecycle change as applicable
       - INSERT game_commands (outcome + resulting_version)
       - record notification intent (in-transaction marker)
-11. COMMIT
-12. ONLY after commit: update in-memory state and publish the event (§6.3/§6.4)
+12. COMMIT
+13. ONLY after commit: update in-memory state and publish the event (§6.3/§6.4)
 ```
 
-Steps 2–3 make replays idempotent — the lookup reads `game_commands`, not
-game state, so it stays ahead of the lock and keeps the replay path fast;
-the DB unique constraint remains the backstop against concurrent duplicates
-(§8.4). Step 4 locks the game row **before** any state-dependent check, so
-steps 5–8 are evaluated against the locked, up-to-date row and can never
-authorize against a stale snapshot; the step-8 expected-version check reads
-that same locked row. Step 9 computes the candidate transition from the
-locked current state. Step 10 makes the transition, move history, version
+Steps 2–3 make replays idempotent on the fast path — the lookup reads
+`game_commands`, not game state, so it stays ahead of the lock and keeps the
+replay path cheap. Step 4 locks the game row **before** any state-dependent
+check, so steps 6–9 are evaluated against the locked, up-to-date row and can
+never authorize against a stale snapshot; the step-9 expected-version check
+reads that same locked row. Step 5 **repeats the idempotency lookup after
+the lock**: a concurrent identical command may have committed between steps
+2 and 4, and without the re-lookup the late retry would fail the
+expected-version check and return `STALE_VERSION` instead of replaying the
+stored result (§8.4). Step 10 computes the candidate transition from the
+locked current state. Step 11 makes the transition, move history, version
 bump, command result, and notification intent **atomic**; its compare-and-
 swap is a retained concurrency safeguard — zero rows affected ⇒
 `STALE_VERSION`, rollback — even though the step-4 lock already serializes
-per-game commands. Step 12 enforces "durable before visible": in-memory
-state and publication happen only after the commit (§8.5).
+per-game commands, and the `UNIQUE (game_id, player_id, command_id)`
+constraint remains the final backstop against concurrent duplicate insertion
+(§8.4). Step 13 enforces "durable before visible": in-memory state and
+publication happen only after the commit (§8.5).
 
 ### 8.3 How invariants are protected
 
 | Invariant | Mechanism |
 |---|---|
-| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`, step 4) **before** the membership/lifecycle/legality/expected-version checks (steps 5–8), so the checks read the locked, current row and can never authorize against a stale snapshot. The step-10 version compare-and-swap is the concurrency backstop: a concurrent transition either waits (then the loser's `expected_version` fails the CAS) or commits first (then the CAS fails ⇒ rollback). |
-| Monotonic version | CAS `WHERE current_version = expected` (step 10) — zero rows affected ⇒ `STALE_VERSION`, rollback. |
+| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`, step 4) **before** the membership/lifecycle/legality/expected-version checks (steps 6–9), so the checks read the locked, current row and can never authorize against a stale snapshot. The step-11 version compare-and-swap is the concurrency backstop: a concurrent transition either waits (then the loser's `expected_version` fails the CAS) or commits first (then the CAS fails ⇒ rollback). |
+| Monotonic version | CAS `WHERE current_version = expected` (step 11) — zero rows affected ⇒ `STALE_VERSION`, rollback. |
 | Unique seats / one player per seat | DB unique constraints (§7.4). |
-| Idempotency | DB unique constraint + step-2 lookup (the constraint is the backstop against concurrent duplicates, §8.4). |
-| History ↔ version | single transaction inserts the move row and the version bump together (step 10). |
-| Finished ⇔ result | `CHECK` constraint + step-9 logic (the candidate transition is computed from the locked state; result and lifecycle persist atomically with it). |
+| Idempotency | DB unique constraint + step-2 early lookup + **step-5 post-lock re-lookup** — the re-lookup makes concurrent identical retries replay-safe instead of `STALE_VERSION` (§8.4); the constraint is the final backstop against concurrent duplicate insertion. |
+| History ↔ version | single transaction inserts the move row and the version bump together (step 11). |
+| Finished ⇔ result | `CHECK` constraint + step-10 logic (the candidate transition is computed from the locked state; result and lifecycle persist atomically with it). |
 
 ### 8.4 Concurrency analysis (why app-level checks alone are insufficient)
 
 An app-level "look up the command id, then insert" sequence is **vulnerable
 to concurrent duplicates**: two in-flight retries can both pass the lookup
-before either inserts. The `UNIQUE (game_id, player_id, command_id)`
-**database constraint** is therefore mandatory — the second concurrent
-insert fails at the DB level and is mapped to the idempotent replay path
-(step 3). Likewise, lifecycle/seat checks must run against the **locked**
-row inside the transaction, not against a pre-read copy.
+before either inserts. Two mechanisms are therefore normative:
+
+1. **Post-lock re-lookup (steps 4–5).** The early lookup (step 2) is a fast
+   path only: a concurrent identical command can commit between the lookup
+   and the row lock (step 4). After acquiring the lock, the sequence repeats
+   the lookup (step 5) against committed state, so the late retry sees the
+   stored result and **replays it — it does not fail the expected-version
+   check with `STALE_VERSION`**. Without the re-lookup the following race
+   would break idempotency: requests A and B carry the same
+   `(game_id, player_id, command_id)` and payload; both miss the step-2
+   lookup; A commits (version advances); B then acquires the lock, its
+   `expected_version` no longer matches, and B returns `STALE_VERSION`
+   instead of replaying A's stored result.
+2. **DB unique constraint.** `UNIQUE (game_id, player_id, command_id)` is
+   mandatory — the final safeguard against concurrent duplicate insertion:
+   if both transactions nonetheless reach the insert, the second fails at
+   the DB level and is mapped to the idempotent replay path (steps 3, 6).
+
+Conflicting-payload handling is unchanged and terminal: the same idempotency
+key with a **different** payload is rejected `DUPLICATE_COMMAND` at either
+lookup (step 3 or step 6), never silently replayed. Likewise,
+lifecycle/seat checks must run against the **locked** row inside the
+transaction, not against a pre-read copy.
 
 ### 8.5 Failure behavior (normative)
 
@@ -792,7 +820,7 @@ If the transaction fails (constraint violation, CAS miss, persistence error):
 - **No broadcast** of the event.
 - **No accepted ack** — the client gets `Error` (`STALE_VERSION`,
   `DUPLICATE_COMMAND`, or `INTERNAL_ERROR`).
-- In-memory state is **not** advanced (step 12 never runs).
+- In-memory state is **not** advanced (step 13 never runs).
 - The failure is **recoverable**: the client may retry (same `command_id`
   for `INTERNAL_ERROR`; a fresh `expected_version` after a `RequestSync` for
   `STALE_VERSION`).
@@ -805,6 +833,48 @@ Concurrency is controlled by **database transactions + version
 compare-and-swap + unique constraints** only. There are no distributed
 locks, no Redis-based locking, and no game-ownership leases in the initial
 release (§11 documents the future seams).
+
+### 8.7 In-memory vs PostgreSQL concurrency (P3-M2 vs P3-M3)
+
+The §8.2 sequence is the **normative contract**. Its requirements split
+into two classes:
+
+**Behavioral invariants (both implementations, appropriate to their
+persistence guarantees):**
+
+- Logical per-game command ordering — one mutating command in flight per
+  game at a time.
+- Idempotent replay: the same `(game_id, player_id, command_id)` with the
+  same payload returns the stored result; a different payload ⇒
+  `DUPLICATE_COMMAND` — including under **concurrent identical retries**
+  (the step-5 re-lookup, applied after whichever serialization mechanism
+  the implementation uses).
+- Expected-version check against the latest committed state; monotonic
+  version.
+- Durable-before-publish: a command is acknowledged and published only
+  after its transition is durably recorded, per the implementation's
+  persistence guarantee.
+
+**PostgreSQL-specific mechanisms (P3-M3 only):** SQL transactions;
+`SELECT ... FOR UPDATE` row lock; compare-and-swap
+`UPDATE ... WHERE current_version = expected`; `UNIQUE` constraints;
+atomic multi-table commit.
+
+**P3-M2 (in-memory application foundation)** provides serialization with a
+**per-game keyed mutex (or equivalent)** inside the `GameRegistry`; the §8.2
+check ordering (steps 2–9) runs inside the critical section, and the
+step-5 re-lookup applies to the in-memory command store. P3-M2 does
+**not** implement PostgreSQL locking or durable persistence — "durable"
+there means recorded in the authoritative in-memory state before
+acknowledgment and publication, with no guarantee beyond process lifetime.
+
+**P3-M3 (PostgreSQL persistence)** implements the full SQL form above; the
+file adapter (dev/test) follows the same contract via whole-document atomic
+replacement (§7.7).
+
+Both implementations must satisfy the same observable command, version,
+idempotency, and durable-before-publish semantics appropriate to their
+persistence guarantees (§12 Concurrency row).
 
 ---
 
@@ -890,7 +960,7 @@ abstraction):
    supplied identity fields anywhere in the protocol are **ignored**.
 3. **Only seated players** may issue game commands for a game — both
    mutating commands and `RequestSync` (§4.3) (membership checked per
-   command, §8.2 step 5).
+   command, §8.2 step 6).
 4. Authorization is enforced **server-side**; client-side checks are
    convenience only (root AGENTS.md rule).
 
@@ -929,7 +999,7 @@ text by clients. `classification` tells the client how to react.
 | `NOT_YOUR_TURN` | Not the player to move | `wrong_color` | terminal; resync if stale |
 | `STALE_VERSION` | `expected_version` ≠ current | `version_mismatch` | **requires sync** (carries `current_version`) |
 | `ILLEGAL_MOVE` | Move rejected by chess-core | `malformed_uci`, `not_a_legal_move`, `game_already_over` | terminal |
-| `DUPLICATE_COMMAND` | Same `command_id`, **different** payload | `conflicting_payload` | terminal (same-payload replay returns the stored result, §8.2 step 3) |
+| `DUPLICATE_COMMAND` | Same `command_id`, **different** payload | `conflicting_payload` | terminal (same-payload replay returns the stored result, §8.2 steps 3, 6) |
 | `DRAW_OFFER_NOT_PENDING` | Draw-offer policy violation (§5.5) | `no_pending_offer`, `not_opponent`, `offer_already_pending` | terminal |
 | `INVALID_COMMAND` | Malformed/unknown command | `unknown_variant`, `missing_required_field`, `bad_payload` | terminal |
 | `PROTOCOL_VERSION_UNSUPPORTED` | Major-version mismatch | `major_mismatch` | terminal (close) |
@@ -938,7 +1008,7 @@ text by clients. `classification` tells the client how to react.
 Classification semantics:
 
 - **retryable** — the client may resend the *same* `command_id` (idempotent
-  replay, §8.2 step 3).
+  replay, §8.2 steps 3, 6).
 - **requires sync** — the client's view is behind; `RequestSync` for a fresh
   snapshot before retrying with a new `expected_version`.
 - **terminal** — the command will not succeed as stated; the client must
@@ -991,7 +1061,7 @@ publish path, and repository traits.
 | Unit (game-server) | Command pipeline matrix (membership/lifecycle/turn/version/idempotency); version CAS + monotonicity; lifecycle validation; draw-offer policy (§5.5, every invalid transition); draw-claim granted/inadmissible; automatic draws; deterministic reconstruction (§7.5); error taxonomy mapping (§10) |
 | Unit (persistence) | PG transaction atomicity; unique constraints (seats, idempotency key, ply); file-adapter atomic replacement, corruption detection, quarantine-on-corruption, restart recovery |
 | Sync | Snapshot version/gap detection; **snapshot/subscription race** (§6.3): no committed transition lost between snapshot and subscribe; multi-device fan-out (§6.4); duplicate/stale event idempotency (§6.2) |
-| Concurrency | Concurrent commands on one game (CAS loser gets `STALE_VERSION`); duplicate `command_id` same-payload (replay) and different-payload (`DUPLICATE_COMMAND`); concurrent duplicate inserts (DB constraint backstop, §8.4) |
+| Concurrency | Concurrent commands on one game (CAS loser gets `STALE_VERSION`); duplicate `command_id` same-payload (replay) and different-payload (`DUPLICATE_COMMAND`); **concurrent identical retries** — two requests with the same `(game_id, player_id, command_id)` and the same payload arrive concurrently: the first request commits; the second **replays the original stored result via the post-lock re-lookup (§8.2 step 5) — not `STALE_VERSION`** — and exactly one move and one version increment are committed (§12.1, against real PostgreSQL); concurrent duplicate inserts (DB constraint backstop, §8.4) |
 | Integration (in-proc axum) | Upgrade auth (cookie ok, ticket ok, ticket replay ⇒ 401, expired ⇒ 401); `ConnectionReady`; `RequestSync` → snapshot → events; `RequestSync` while not seated ⇒ `NOT_AUTHORIZED`; persistence failure ⇒ `INTERNAL_ERROR`, no broadcast, no accepted ack |
 | E2E (two real WS clients, tokio-tungstenite dev-dep) | Full game to checkmate; drop/reconnect mid-game with snapshot resync; multi-device (two connections, one player) both receive events; server restart ⇒ reconnect + snapshot consistent with durable state (the client re-authenticates with its seeded dev credential, §9.3 — not automatic session recovery); duplicate `command_id` after ack loss |
 | Browser E2E (MVP gate, P4) | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh |
@@ -1001,7 +1071,7 @@ publish path, and repository traits.
 - **Preferred:** exercise the PG adapter against a **real PostgreSQL** —
   Docker, Testcontainers, or the existing CI service — to validate
   transactions, unique constraints, and concurrency (CAS losers, duplicate
-  inserts).
+  inserts, concurrent identical-retry replay, §8.2 step 5).
 - **Not an unconditional developer-machine requirement:** developers without
   Docker/PG may run the fallback.
 - **Fallback:** unit tests for the transaction logic (against the trait,
@@ -1047,8 +1117,12 @@ under #5 were added by the 2026-12-13 documentation reconciliation
 (review-notes round 13). Round 14 (Stage 1.1 consistency corrections, also
 2026-12-13) fixed stale section references, aligned the §8.2 transaction
 sequence with its §8.3/§8.4 explanations, and clarified the identity model
-(§9.3) and the #5/#6 timing below — consistency corrections only; no
-contract substance changed and no decision approved. The recommendations
+(§9.3) and the #5/#6 timing below. Round 15 (Stage 1.2, same day) corrected
+the concurrent idempotency retry race (§8.2 post-lock re-lookup, §8.4) and
+split the concurrency contract into behavioral invariants vs
+PostgreSQL-specific mechanisms (§8.7; P3-M2 vs P3-M3) — consistency
+corrections only; no contract substance beyond the corrected §8.2 sequence
+changed and no decision approved. The recommendations
 below are proposals for the owner, not approved decisions.
 
 ### 1. Real auth provider (session store, registration/login)
@@ -1194,4 +1268,4 @@ documentation contradictions.
   `chess-core`; new `chess-protocol` crate; all conversions in `game-server`.
   Supersedes ADR-0003 (→ rev. 2), ADR-0005 (→ rev. 2), ADR-0006 (→ rev. 3);
   adds ADR-0009. **Proposed — pending owner approval; no implementation
-  authorized.** Round history: review-notes.md rounds 3–14.
+  authorized.** Round history: review-notes.md rounds 3–15.
