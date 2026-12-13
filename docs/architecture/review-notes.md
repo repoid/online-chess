@@ -1190,3 +1190,117 @@ commit-message gap recorded above; the ADR-0008 approval gate.
 **Round 13 complete. The Phase 2 architecture remains Proposed / pending
 explicit project-owner approval; no implementation, crate creation,
 protobuf generation, or milestone start is authorized by this round.**
+
+## 18. Phase 2 architecture — Stage 1.1: contract consistency corrections (round 14)
+
+Owner review of `8d333ab` surfaced internal inconsistencies in the Phase 2
+contract documents. This round is **documentation-only**: consistency
+corrections so the documents state one coherent contract. No contract
+substance changed, no owner decision approved, no milestone started.
+
+**Fixes applied:**
+
+1. **§8.2 transaction ordering** (`multiplayer.md`): the previous sequence
+   ran membership/lifecycle/legality/expected-version checks (steps 4–7)
+   *before* the `SELECT ... FOR UPDATE` row lock (step 8), contradicting
+   §8.3 ("checks read the locked, current row") and §8.4. Rewritten as a
+   12-step sequence: idempotency lookup (steps 2–3) → game-row lock
+   (4) → membership/authZ (5) → lifecycle (6) → legality (7) →
+   expected-version (8) → candidate transition from the locked state (9) →
+   atomic persist with CAS (10) → COMMIT (11) → post-commit in-memory
+   update + publish (12). The explanation now states why the idempotency
+   lookup stays ahead of the lock (it reads `game_commands`, not game
+   state), why the lock precedes every state-dependent check, and that the
+   CAS is a retained concurrency backstop even though the lock serializes
+   per-game commands. The §8.3 invariant table was rewritten against the
+   new steps; §8.1, §8.5, §3, §5.5, §6.5, §7.4 and §9.4 step references
+   renumbered to match. Idempotency (lookup + DB unique-constraint
+   backstop) and durable-before-publish are unchanged in strength.
+2. **Guest identity / reconnect model** (`multiplayer.md` §9.3, §9.5,
+   §6.6, §12, §14 #6; roadmap P3-M4): §9.3 now carries a **four state
+   layers** table — ephemeral connection state; dev/test auth-session
+   state (in-memory, lost on restart); stable seeded `PlayerId`
+   (deterministic, survives restarts); durable game/seat state (§7) — and
+   specifies how two browser test clients get distinct identities (two
+   distinct seeded dev credentials), how a page refresh re-establishes the
+   same `PlayerId` (cookie survives → `RequestSync` from watermark), and
+   how a dev/test server restart does (auth-session layer empty ⇒ 401 ⇒
+   re-authenticate with the seeded credential ⇒ same `PlayerId` ⇒ resume
+   via the durable seat mapping; single-use tickets are consumed at upgrade
+   and are not a restart-recovery path). Seed stability is recorded as a
+   dev/test property, not a session-recovery promise; production identity
+   remains a real provider (§9.5 note added; decision #1 unchanged). The
+   §12 restart E2E row and roadmap P3-M4 acceptance now state the harness
+   re-authenticates; §14 #6 clarifies that a restart loses the
+   auth-session layer, not the `PlayerId` or durable state, and that
+   restart-resume is re-authentication-based, not automatic.
+3. **Stale section references** (`multiplayer.md`): §6.2 diagram
+   "authorize membership (§9.5)" → §9.4; §8.2 membership step "(§9.5)" →
+   §9.4 (now step 5); §3 WS ticket issuance "(§9.4)" → §9.2 (ticket rules
+   live in §9.2 item 2). §9.4 item 3 broadened from "mutating commands" to
+   "game commands — mutating commands and `RequestSync`", matching §4.3
+   sync semantics. Downstream step references fixed in ADR-0005
+   (step 8 → 9 + sequence order), ADR-0006 (step 4 → 5), ADR-0009
+   (step 4 → 5), `overview.md` (sequence order + steps 10/11 → 11/12),
+   and the roadmap (P3-M2 steps 4–7 → 2–8; P3-M3 sequence order; P3-M4
+   step 10 → 11 → 11 → 12). Legitimate §9.5 references (real-provider
+   prerequisite) were audited and left unchanged. The pre-existing
+   "§9.2.2" shorthand in the roadmap/overview (meaning §9.2 item 2; no
+   sub-section exists) was noted and left as-is.
+4. **Invitation-token timing** (§14 #5; roadmap P3-M1, P3-M2): §14 #5 now
+   separates **when the owner must decide** (before the P3-M1
+   `.proto`/`chess-models` definitions are finalized — `JoinGame` carries
+   the join secret; distinct from the §9.2 WS transport ticket), **which
+   interfaces/models must account for it** (`chess-protocol`
+   `ClientMessage::JoinGame` §4.2, the §4.3 create/join surface, and a new
+   invitation-token type in `chess-models` if adopted), and **when
+   issuance, verification, and joining are implemented** (server logic
+   P3-M2; product lobby flow P4 over the P3-M4 transport; not P3-M1). The
+   separate-token recommendation remains explicitly pending — §4.3 is
+   unchanged and nothing is approved. Roadmap P3-M1 gained a timing note;
+   P3-M2 scope notes the conditional invitation logic.
+5. **P4 release status** (roadmap P4): new **Release status** bullet — P4
+   is a **development/test MVP** (two browsers against the in-memory
+   dev/test verifier), **not** production-shippable; production readiness
+   additionally requires the resolved real auth provider (owner decision
+   #1, §9.5, ADR-0009), which lands in **P5**. P3-M4 may be built and
+   tested against the dev/test verifier. No phase reordering and no
+   production release implied.
+6. `multiplayer.md` §14 preamble: round-14 note (consistency corrections
+   only; no substance change; recommendations remain proposals). §15
+   round-history pointer "rounds 3–12" → "rounds 3–14".
+
+**Corrections of record:** the §8.2 sequence as printed before this round
+(checks before row lock) was an error against §8.3/§8.4 and is corrected
+here in `multiplayer.md`, `overview.md`, ADR-0005, and the roadmap.
+Historical review records (rounds 1–13) and the `PHASE_*` reports are left
+as written — corrected by this round, not rewritten.
+
+**ADR status audit:** no status changes this round. Approved — 0002
+(cozy-chess), 0007 (Dioxus version). Proposed / pending owner approval —
+0001, 0003 (rev. 2), 0004, 0005 (rev. 2), 0006 (rev. 3), 0008 (requires
+explicit owner approval), 0009. Only cross-reference and sequence-order
+fixes were applied to the ADRs.
+
+**Validation performed:** every `§8.2 step` / `steps N–M` reference across
+`docs/` was grepped and renumbered against the new 12-step sequence; all
+§9.4/§9.5 references audited (membership authZ vs real-provider
+prerequisite); the §8.2 sequence now matches the §8.3 invariant table and
+the §8.4 backstop wording; the §9.3 layers match §6.3/§6.4, §7.7, §9.1–
+§9.2, and §14 #6; the roadmap/overview sequence summaries match §8.2;
+relative Markdown links in the edited files resolve.
+
+**Files changed (round 14):** `docs/architecture/multiplayer.md`;
+`docs/architecture/overview.md`;
+`docs/architecture/implementation-roadmap.md`;
+`docs/architecture/decisions/0005-persistence.md`;
+`docs/architecture/decisions/0006-protocol-and-auth.md`;
+`docs/architecture/decisions/0009-auth-abstraction.md`;
+`docs/architecture/review-notes.md` (this section).
+
+**Remaining unresolved:** the seven §14 owner decisions (1–7) — #5
+(invitation-secret shape) and #6 (restart-resume model) are clarified but
+not decided; the ADR-0008 approval gate.
+**Round 14 complete. The Phase 2 architecture remains Proposed / pending
+explicit project-owner approval; no implementation, crate creation,
+protobuf generation, or milestone start is authorized by this round.**

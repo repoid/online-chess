@@ -498,16 +498,17 @@ validated config. PostgreSQL: SQLx migrations are the single source of
 truth; §7.4 constraints (unique seats per game, unique
 `(game_id, player_id, command_id)`, ply constraint, `Finished ⇔ result IS
 NOT NULL`); `commit_transition` implements the §8.2 transaction sequence
-(idempotency lookup → membership/lifecycle/legality/expected-version
-checks → row lock → CAS → atomic multi-table insert → commit → publish).
+(idempotency lookup → row lock → membership/lifecycle/legality/
+expected-version checks → candidate transition → CAS + atomic multi-table
+insert → commit → publish).
 File adapter (dev/test only): **whole-document atomic replacement**;
 corruption detected on load ⇒ **quarantine with the file preserved
 byte-for-byte** (§7.7). Retention: finished games are retained
 indefinitely — no archival automation (owner decision, §7.8).
 
 **Durability guarantee (stated exactly):** a command is acknowledged
-(`CommandAck`) only **after its transaction commits** (§8.2 step 10), and
-state is published to subscribers only after that same commit (step 11) —
+(`CommandAck`) only **after its transaction commits** (§8.2 step 11), and
+state is published to subscribers only after that same commit (step 12) —
 ack ⇒ durable, and broadcast never precedes persistence. Nothing stronger
 is claimed: no group commit. All-or-nothing visibility comes from the single
 transaction (PG) / whole-document replacement (file), not fsync alone, and

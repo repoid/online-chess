@@ -128,10 +128,10 @@ graph TD
 - **Game state model:** each active game has an in-memory session owning a
   `chess_core::ChessGame` aggregate plus application state (lifecycle,
   seats, draw offer). In-memory state advances **only after** a durable
-  commit (§8.2 step 10). The registry is the fan-out root (§6.4).
+  commit (§8.2 step 11). The registry is the fan-out root (§6.4).
 - **Server functions** (Dioxus fullstack) remain for non-real-time
   operations: profiles, lobby/open-game listing, WS ticket issuance when a
-  WebView cannot carry cookies (§9.4). Game-lifecycle operations
+  WebView cannot carry cookies (§9.2). Game-lifecycle operations
   (create/join/start/move/…) travel over the WebSocket (§4.3).
 - No HTTP polling for game updates (root AGENTS.md rule).
 
@@ -385,7 +385,7 @@ Invalid transitions and their errors:
 | Respond by a non-opponent (offeror or third party) | `DRAW_OFFER_NOT_PENDING` / `not_opponent` |
 | Offer while one is pending | `DRAW_OFFER_NOT_PENDING` / `offer_already_pending` |
 | Offer/claim/resign while not `Active` | `GAME_NOT_ACTIVE` |
-| Stale `expected_version` on any mutating command | `STALE_VERSION` (§8.2 step 7) |
+| Stale `expected_version` on any mutating command | `STALE_VERSION` (§8.2 step 8) |
 
 ### 5.6 Draw claims and automatic draws
 
@@ -440,7 +440,7 @@ counter, one meaning, carried on every event, ack, and snapshot.
 client                                server
   │  RequestSync { game_id, since_version: L }   (L = 0 for full)
   ├──────────────────────────────────▶│
-  │                                   │ authorize membership (§9.5)
+  │                                   │ authorize membership (§9.4)
   │                                   │ register subscription (§6.3) + read snapshot at current N
   │  Snapshot { version: N, ... }     │
   │◀──────────────────────────────────┤
@@ -528,7 +528,7 @@ loses nothing durable — the client resyncs by version gap on reconnect.
 A durable per-event log is **not required** for the initial release:
 
 1. Every transition is **durably committed before it is published** (§8.2
-   step 10), so the durable record is the game record + move history +
+   step 11), so the durable record is the game record + move history +
    command records (§7) — not an event stream.
 2. Clients detect any gap by **version comparison** and recover with an
    authoritative **snapshot** (§6.2); the subscribe-then-snapshot mechanism
@@ -552,7 +552,9 @@ Connecting ──upgrade ok──▶ Ready ──RequestSync──▶ Syncing �
 
 The client persists `(game_id, last_applied_version)` locally for resume
 across restart; on reopen it re-authenticates (upgrade) and `RequestSync`s
-from its watermark.
+from its watermark. Which state survives a page refresh vs a server
+restart — and how the same `PlayerId` is re-established in each case — is
+specified by the four state layers in §9.3.
 
 ---
 
@@ -642,13 +644,13 @@ game_commands(
 
 | Invariant | Enforcement |
 |---|---|
-| `lifecycle_state = Finished ⇔ result IS NOT NULL` | `CHECK` constraint on `games` + transaction logic (§8.2 step 8) |
+| `lifecycle_state = Finished ⇔ result IS NOT NULL` | `CHECK` constraint on `games` + transaction logic (§8.2 step 9) |
 | No result before finish | same `CHECK` |
-| Move indices unique & ordered per game | `UNIQUE (game_id, ply)`; `ply` allocated as `move_count + 1` under the game-row lock (§8.2 step 8) |
-| Game version monotonic | compare-and-swap `UPDATE ... WHERE current_version = expected` (§8.2 step 8) |
+| Move indices unique & ordered per game | `UNIQUE (game_id, ply)`; `ply` allocated as `move_count + 1` under the game-row lock (§8.2 step 9) |
+| Game version monotonic | compare-and-swap `UPDATE ... WHERE current_version = expected` (§8.2 step 10) |
 | Seats unique; a player cannot hold both seats | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
 | Idempotency keys unique per game/player scope | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, required because an app-level lookup alone is vulnerable to concurrent duplicates (§8.4) |
-| History ↔ version consistency | every accepted move command has a `game_moves` row and a `game_commands` row sharing the same `resulting_version`, inserted atomically in one transaction (§8.2 step 9) |
+| History ↔ version consistency | every accepted move command has a `game_moves` row and a `game_commands` row sharing the same `resulting_version`, inserted atomically in one transaction (§8.2 step 10) |
 
 ### 7.5 Move history and deterministic reconstruction
 
@@ -720,7 +722,7 @@ Every mutating command carries:
 - `expected_version` — the client's last-known authoritative version.
 - A canonical **payload hash** (SHA-256) computed server-side from the
   command's semantic content, stored in `game_commands.payload_hash` for
-  duplicate detection (§8.2 step 4).
+  duplicate detection (§8.2 step 3).
 
 ### 8.2 Transaction sequence (normative — every mutating command)
 
@@ -729,37 +731,49 @@ Every mutating command carries:
  2. Idempotency lookup: SELECT game_commands WHERE (game_id, player_id, command_id)
  3.   ├─ found, same payload_hash  ⇒ return the STORED result (idempotent replay); COMMIT; stop
  3.   └─ found, different payload_hash ⇒ reject DUPLICATE_COMMAND; COMMIT; stop
- 4. Membership/authorization: player is a seated member of the game (§9.5)
- 5. Lifecycle preconditions (e.g. Active for moves; Ready for start)
- 6. (move/claim) legality & application-state validation via chess-core / §5
- 7. Expected-version check: expected_version == games.current_version?
- 8. Compute candidate transition (unpublished): lock the game row
-    (SELECT ... FOR UPDATE), allocate ply/version, build new state
- 9. Persist atomically in ONE transaction:
+ 4. Lock the game row: SELECT ... FOR UPDATE
+    (all state-dependent checks below read this locked, up-to-date row)
+ 5. Membership/authorization: player is a seated member of the game (§9.4)
+ 6. Lifecycle preconditions (e.g. Active for moves; Ready for start)
+ 7. (move/claim) legality & application-state validation via chess-core / §5
+ 8. Expected-version check: expected_version == games.current_version?
+    (reads the locked row)
+ 9. Compute candidate transition (unpublished) from the locked current
+    state: allocate ply/version, build new state
+10. Persist atomically in ONE transaction:
       - UPDATE games SET current_version = current_version + 1, ...
         WHERE id = $1 AND current_version = $expected   (compare-and-swap)
       - INSERT game_moves / game_players / lifecycle change as applicable
       - INSERT game_commands (outcome + resulting_version)
       - record notification intent (in-transaction marker)
-10. COMMIT
-11. ONLY after commit: update in-memory state and publish the event (§6.3/§6.4)
+11. COMMIT
+12. ONLY after commit: update in-memory state and publish the event (§6.3/§6.4)
 ```
 
-Steps 2–3 make replays idempotent; step 7 + the step-9 CAS make concurrent
-transitions safe; step 9 makes the transition, move history, version bump,
-command result, and notification intent **atomic**; step 11 enforces
-"durable before visible".
+Steps 2–3 make replays idempotent — the lookup reads `game_commands`, not
+game state, so it stays ahead of the lock and keeps the replay path fast;
+the DB unique constraint remains the backstop against concurrent duplicates
+(§8.4). Step 4 locks the game row **before** any state-dependent check, so
+steps 5–8 are evaluated against the locked, up-to-date row and can never
+authorize against a stale snapshot; the step-8 expected-version check reads
+that same locked row. Step 9 computes the candidate transition from the
+locked current state. Step 10 makes the transition, move history, version
+bump, command result, and notification intent **atomic**; its compare-and-
+swap is a retained concurrency safeguard — zero rows affected ⇒
+`STALE_VERSION`, rollback — even though the step-4 lock already serializes
+per-game commands. Step 12 enforces "durable before visible": in-memory
+state and publication happen only after the commit (§8.5).
 
 ### 8.3 How invariants are protected
 
 | Invariant | Mechanism |
 |---|---|
-| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`) inside the transaction (step 8) **and** version compare-and-swap (step 9): a concurrent transition either waits (then the loser's `expected_version` fails the CAS) or commits first (then the CAS fails ⇒ rollback). Checks read the locked, current row, so they can never authorize against a stale snapshot. |
-| Monotonic version | CAS `WHERE current_version = expected` — zero rows affected ⇒ `STALE_VERSION`, rollback. |
+| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`, step 4) **before** the membership/lifecycle/legality/expected-version checks (steps 5–8), so the checks read the locked, current row and can never authorize against a stale snapshot. The step-10 version compare-and-swap is the concurrency backstop: a concurrent transition either waits (then the loser's `expected_version` fails the CAS) or commits first (then the CAS fails ⇒ rollback). |
+| Monotonic version | CAS `WHERE current_version = expected` (step 10) — zero rows affected ⇒ `STALE_VERSION`, rollback. |
 | Unique seats / one player per seat | DB unique constraints (§7.4). |
-| Idempotency | DB unique constraint + step-2 lookup (the constraint is the backstop against concurrent duplicates). |
-| History ↔ version | single transaction inserts the move row and the version bump together (step 9). |
-| Finished ⇔ result | `CHECK` constraint + step-8 logic. |
+| Idempotency | DB unique constraint + step-2 lookup (the constraint is the backstop against concurrent duplicates, §8.4). |
+| History ↔ version | single transaction inserts the move row and the version bump together (step 10). |
+| Finished ⇔ result | `CHECK` constraint + step-9 logic (the candidate transition is computed from the locked state; result and lifecycle persist atomically with it). |
 
 ### 8.4 Concurrency analysis (why app-level checks alone are insufficient)
 
@@ -778,7 +792,7 @@ If the transaction fails (constraint violation, CAS miss, persistence error):
 - **No broadcast** of the event.
 - **No accepted ack** — the client gets `Error` (`STALE_VERSION`,
   `DUPLICATE_COMMAND`, or `INTERNAL_ERROR`).
-- In-memory state is **not** advanced (step 11 never runs).
+- In-memory state is **not** advanced (step 12 never runs).
 - The failure is **recoverable**: the client may retry (same `command_id`
   for `INTERNAL_ERROR`; a fresh `expected_version` after a `RequestSync` for
   `STALE_VERSION`).
@@ -842,14 +856,41 @@ abstraction):
 - It is enabled **only** under a dev/test feature; config validation
   **rejects** it when the production flag is set.
 
+**Four distinct state layers** — the identity story for refresh and restart:
+
+| Layer | What it is | Lifetime |
+|---|---|---|
+| Ephemeral connection state | the WS `ConnectionId`, socket, and logical subscription (§6.3/§6.4) | dies with the socket; never an identity |
+| Dev/test auth-session state | session cookies / WS tickets resolved by the in-memory verifier (§9.2) | in-memory only; **lost on server restart**; a stale credential gets HTTP 401 |
+| Stable dev/test player identity | the seeded test-player `PlayerId`s (§9.1), deterministic under the test seed configuration | **stable across restarts** (re-seeded deterministically); the only identity referenced by seats and command authorization (§9.4) |
+| Durable game/seat state | `games` / `game_players` / `game_moves` rows (§7) | survives restarts (§7.7); independent of any session |
+
+- **Two browser test clients** obtain distinct identities by authenticating
+  at upgrade (§9.2) with two distinct seeded dev credentials;
+  client-supplied identity fields are ignored (§9.4).
+- **Page refresh:** the session cookie survives; the client re-authenticates
+  with the same credential, resolves the same `PlayerId`, and `RequestSync`s
+  from its watermark (§6.6).
+- **Server restart (dev/test only):** the auth-session layer is empty (§14
+  #6), so the previous credential is rejected (401). The client/harness
+  re-authenticates with its seeded dev credential, resolves the **same**
+  `PlayerId`, and the durable seat mapping (§7) lets it resume and resync.
+  This is re-authentication, **not** automatic session recovery; single-use
+  WS tickets (§9.2) are consumed at upgrade and are not a restart-recovery
+  path.
+- Seed-stability is a dev/test property, not a session-recovery promise: in
+  production the session layer is a real auth provider (decision #1, §9.5,
+  ADR-0009, roadmap P5).
+
 ### 9.4 Security invariants (normative)
 
 1. **Every WebSocket connection authenticates** at upgrade; unauthenticated
    connections receive no game messages.
 2. **Player identity comes only from the verified principal.** Client-
    supplied identity fields anywhere in the protocol are **ignored**.
-3. **Only seated players** may issue mutating commands for a game
-   (membership checked per command, §8.2 step 4).
+3. **Only seated players** may issue game commands for a game — both
+   mutating commands and `RequestSync` (§4.3) (membership checked per
+   command, §8.2 step 5).
 4. Authorization is enforced **server-side**; client-side checks are
    convenience only (root AGENTS.md rule).
 
@@ -863,6 +904,12 @@ prerequisite for the transport milestone (P3-M4) reaching production
 readiness** — P3-M4 may be built and tested against the in-memory verifier,
 but shipping P3-M4 to real users requires a resolved provider. See
 [ADR-0009](decisions/0009-auth-abstraction.md) and §14.
+
+The real provider replaces the **session layer** (credential
+verification), not the `PlayerId` identity contract: seats, subscriptions,
+and command authorization (§9.4) keep referencing the stable `PlayerId`,
+and the dev/test restart-resume behavior documented in §9.3 is a property
+of the seeded dev/test identity, not of the production session mechanism.
 
 ---
 
@@ -946,7 +993,7 @@ publish path, and repository traits.
 | Sync | Snapshot version/gap detection; **snapshot/subscription race** (§6.3): no committed transition lost between snapshot and subscribe; multi-device fan-out (§6.4); duplicate/stale event idempotency (§6.2) |
 | Concurrency | Concurrent commands on one game (CAS loser gets `STALE_VERSION`); duplicate `command_id` same-payload (replay) and different-payload (`DUPLICATE_COMMAND`); concurrent duplicate inserts (DB constraint backstop, §8.4) |
 | Integration (in-proc axum) | Upgrade auth (cookie ok, ticket ok, ticket replay ⇒ 401, expired ⇒ 401); `ConnectionReady`; `RequestSync` → snapshot → events; `RequestSync` while not seated ⇒ `NOT_AUTHORIZED`; persistence failure ⇒ `INTERNAL_ERROR`, no broadcast, no accepted ack |
-| E2E (two real WS clients, tokio-tungstenite dev-dep) | Full game to checkmate; drop/reconnect mid-game with snapshot resync; multi-device (two connections, one player) both receive events; server restart ⇒ reconnect + snapshot consistent with durable state; duplicate `command_id` after ack loss |
+| E2E (two real WS clients, tokio-tungstenite dev-dep) | Full game to checkmate; drop/reconnect mid-game with snapshot resync; multi-device (two connections, one player) both receive events; server restart ⇒ reconnect + snapshot consistent with durable state (the client re-authenticates with its seeded dev credential, §9.3 — not automatic session recovery); duplicate `command_id` after ack loss |
 | Browser E2E (MVP gate, P4) | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh |
 
 ### 12.1 PostgreSQL test policy (P3-M3)
@@ -997,8 +1044,12 @@ invitation/joining** (§4.3).
 Recorded here rather than guessed; each blocks only the milestone noted.
 Decisions 1–5 were recorded at rev. 3; decisions 6–7 and the recommendation
 under #5 were added by the 2026-12-13 documentation reconciliation
-(review-notes round 13). **No rev. 3 contract text changed**, and the
-recommendations below are proposals for the owner, not approved decisions.
+(review-notes round 13). Round 14 (Stage 1.1 consistency corrections, also
+2026-12-13) fixed stale section references, aligned the §8.2 transaction
+sequence with its §8.3/§8.4 explanations, and clarified the identity model
+(§9.3) and the #5/#6 timing below — consistency corrections only; no
+contract substance changed and no decision approved. The recommendations
+below are proposals for the owner, not approved decisions.
 
 ### 1. Real auth provider (session store, registration/login)
 
@@ -1063,23 +1114,47 @@ recommendations below are proposals for the owner, not approved decisions.
 - **Consequences:** If adopted, invitation issuance/verification is added
   to the create/join flow (P3-M2/P4); if rejected, the UUID-privacy
   argument stands and the current §4.3 text remains authoritative.
-- **Blocks:** P3-M1 (confirm; low risk either way).
+- **Decision timing (clarified round 14):** the owner must decide **before
+  the P3-M1 protocol/model definitions are finalized** — `JoinGame` carries
+  the join secret, so the `.proto` and `chess-models` shapes depend on it.
+  This is distinct from the §9.2 WS ticket, which is a transport credential,
+  not a game-join secret.
+- **Interfaces/models that must account for the decision:** the `chess-
+  protocol` `ClientMessage::JoinGame` definition (§4.2), the §4.3
+  create/join operation surface, and — if the separate token is adopted — a
+  new invitation-token type in `chess-models` (P3-M1 scope).
+- **Implementation timing:** issuance, verification, and joining are
+  implemented in the create/join application logic — server-side at
+  **P3-M2**, product lobby flow at **P4** (delivered over the P3-M4
+  transport) — **not** at P3-M1, which only defines the shapes.
+- **Blocks:** P3-M1 (confirm; low risk either way — the decision changes
+  the join-secret shape, not the command pipeline).
 - **Owner approval required:** Yes — the recommendation is explicitly
   pending; nothing is decided until the owner rules.
 
-### 6. Guest-session persistence and lifetime (added by the 2026-12-13 reconciliation)
+### 6. Guest-session persistence and lifetime (added by the 2026-12-13 reconciliation; clarified round 14)
 
 - **Current proposal:** In-memory dev/test guest sessions (§9.3) are
   dev/test-only and are **lost on server restart**; guests are never
   production authentication.
+- **Clarification (round 14):** what is lost on restart is the
+  **auth-session layer** (§9.3); the seeded `PlayerId` and the durable
+  game/seat state (§7) are **not** lost. Re-establishing the same identity
+  after a restart is therefore possible in dev/test — but **only** by
+  re-authenticating with the seeded dev credential (§9.3), not by automatic
+  session recovery. The restart-recovery E2E (§12; roadmap P3-M4) depends
+  on the harness re-authenticating and must not be read as automatic
+  recovery.
 - **Recommendation:** Keep the in-memory verifier strictly behind the
   dev/test feature; production always uses a real provider (decision #1).
-- **Consequences:** Guest state does not survive restarts outside
-  dev/test — acceptable because production accounts land in P5, and the
-  restart-recovery tests (§12) already assume durable state for seated
-  games.
-- **Blocks:** P4 guest profile display only (low risk).
-- **Owner approval required:** Yes — confirm the dev/test-only boundary.
+- **Consequences:** Guest auth-session state does not survive restarts
+  outside dev/test — acceptable because production accounts land in P5, and
+  the restart-recovery tests (§12) already assume durable state for seated
+  games plus the §9.3 re-authentication path.
+- **Blocks:** P3-M4 restart-E2E re-auth path (harness responsibility);
+  P4 guest profile display (low risk).
+- **Owner approval required:** Yes — confirm the dev/test-only boundary and
+  the re-authentication-based restart-resume model.
 
 ### 7. Operational limits for production (added by the 2026-12-13 reconciliation)
 
@@ -1119,4 +1194,4 @@ documentation contradictions.
   `chess-core`; new `chess-protocol` crate; all conversions in `game-server`.
   Supersedes ADR-0003 (→ rev. 2), ADR-0005 (→ rev. 2), ADR-0006 (→ rev. 3);
   adds ADR-0009. **Proposed — pending owner approval; no implementation
-  authorized.** Round history: review-notes.md rounds 3–12.
+  authorized.** Round history: review-notes.md rounds 3–14.

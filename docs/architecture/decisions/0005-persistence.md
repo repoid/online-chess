@@ -63,7 +63,7 @@ the exact DDL, constraints, and invariant-enforcement table in
 
 | Invariant | Enforcement |
 |---|---|
-| `Finished ⇔ result IS NOT NULL` | `CHECK` constraint + transaction logic (§8.2 step 8) |
+| `Finished ⇔ result IS NOT NULL` | `CHECK` constraint + transaction logic (§8.2 step 9) |
 | Move indices unique & ordered | `UNIQUE (game_id, ply)`; `ply` allocated under the game-row lock |
 | Monotonic version | compare-and-swap `UPDATE ... WHERE current_version = expected` |
 | Unique seats / one player per seat | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
@@ -73,9 +73,9 @@ the exact DDL, constraints, and invariant-enforcement table in
 - sqlx 0.9 with **SQLx migrations** (`sqlx::migrate!`, migrations checked in
   under `crates/game-server/migrations/`). No separate migration tool in MVP.
 - Transactions for every mutating command follow the normative sequence in
-  `multiplayer.md` §8.2 (idempotency lookup → membership → lifecycle →
-  legality → expected-version check → locked candidate transition → atomic
-  persist → commit → publish).
+  `multiplayer.md` §8.2 (idempotency lookup → row lock → membership →
+  lifecycle → legality → expected-version check → candidate transition →
+  atomic persist → commit → publish).
 - **No distributed locks** (`multiplayer.md` §8.6): concurrency is controlled
   by transactions + version CAS + unique constraints only.
 

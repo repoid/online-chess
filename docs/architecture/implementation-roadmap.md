@@ -212,6 +212,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   `ServerMessage` oneofs, §4.2), `prost-build` in `build.rs`, committed
   generated types, versioning rules §4.5; build documentation pinning the
   required `protoc` version (§4.6 — owner decision #2).
+- **Timing note (round 14):** the owner must decide invitation-secret shape
+  **before** the `.proto`/`chess-models` definitions are finalized —
+  `JoinGame` carries the join secret (multiplayer.md §14 #5, decision
+  timing). This milestone only defines the shapes; issuance, verification,
+  and joining are implemented later (P3-M2 server logic, P4 lobby flow).
 - **Dependencies:** P0, P1; ADR-0003 rev. 2 + ADR-0006 rev. 3 approvals.
 - **Acceptance:** workspace builds with `protoc` present (dev + CI);
   Protobuf round-trip + compatibility-rule tests green (§12 row 1);
@@ -224,8 +229,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 ### P3-M2 — Application foundation (game-server, in-memory)
 
 - **Scope:** `crates/game-server` skeleton: `GameRegistry`, per-game
-  session task, command pipeline application logic (§8.2 steps 4–7:
-  membership, lifecycle, turn, expected-version, idempotency), lifecycle
+  session task, command pipeline application logic (§8.2 steps 2–8:
+  idempotency lookup, row lock, membership, lifecycle, turn/legality,
+  expected-version), lifecycle
   state machine §5.1 (`WaitingForPlayers → Ready → Active → Finished →
   Archived`), seats/participation §5.2 (exactly two seats; disconnect
   never forfeits), draw-offer application state §5.5 (offers/cancel/accept/
@@ -241,7 +247,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   `security` module with the `SessionVerifier`/`AuthProvider` abstraction
   (§9.1) plus the in-memory dev/test implementation behind a dev/test
   feature (§9.3), seeded test players (dev/test only), in-memory repository
-  implementation for tests.
+  implementation for tests. If the owner adopts a separate invitation token
+  (multiplayer.md §14 #5 — pending), its issuance/verification/joining
+  logic lands in this milestone's create/join application logic; if
+  rejected, the public `game_id` join secret stays as-is (§4.3).
 - **Dependencies:** P3-M1; ADR-0003/0006/0009 approvals. The real auth
   provider is **not** required at this milestone (§9.5, owner decision #1).
 - **Acceptance:** unit matrix green (§12 rows 2, 4, 5): command-pipeline
@@ -259,8 +268,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   `game_commands`) with the §7.4 constraints (unique seats, unique
   `(game_id, player_id, command_id)`, ply constraint); `commit_transition`
   implementing the full §8.2 transaction sequence (idempotency lookup,
-  membership/lifecycle/legality/expected-version checks, row lock, CAS,
-  atomic multi-table insert, commit, then publish); file adapter per §7.7
+  row lock, membership/lifecycle/legality/expected-version checks,
+  candidate transition, CAS + atomic multi-table insert, commit, then
+  publish); file adapter per §7.7
   (whole-document atomic replacement, corruption detection, quarantine —
   dev/test only); deterministic reconstruction (§7.5) + restart recovery;
   retention rules §7.6/§7.8 (finished games retained indefinitely — no
@@ -288,7 +298,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   snapshot/subscribe race mechanism (§6.3); logical-subscription fan-out
   per `(game_id, player_id)` with multi-device support (§6.4 — no
   `replaced` event; disconnect never forfeits); `ConnectionReady`;
-  commit-then-publish ordering (§8.2 step 10 → 11); `packages/web` server
+  commit-then-publish ordering (§8.2 step 11 → 12); `packages/web` server
   composition root (custom axum router + `DioxusRouterExt` mount +
   `/healthz`); E2E harness with two real WS clients (`tokio-tungstenite`
   as dev-dependency only, §3).
@@ -298,7 +308,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   full game to checkmate over two WS clients; drop/reconnect with snapshot
   resync from the client watermark (§6.2); multi-device fan-out delivers
   committed state changes to all subscriptions; server restart ⇒
-  reconnect + snapshot consistent with durable state; duplicate
+  reconnect + snapshot consistent with durable state (harness
+  re-authenticates with its seeded dev credential — multiplayer.md §9.3,
+  §14 #6; not automatic session recovery); duplicate
   `command_id` after ack loss handled idempotently.
 - **Owner gate:** P3-M4 may be built and tested against the in-memory
   verifier, but **production readiness additionally requires the resolved
@@ -316,6 +328,13 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 - **Objective:** **MVP milestone** — two humans play a complete standard
   game online from two browsers, with reconnect and resync.
+- **Release status (clarified round 14):** P4 is a **development/test
+  MVP** — two-browser local play against the in-memory dev/test verifier
+  (§9.3) — **not** a production-shippable release. Production readiness
+  additionally requires the resolved real auth provider (owner decision
+  #1, multiplayer.md §9.5/§14 #1, ADR-0009), which lands in **P5**. The
+  phase sequence and gates are unchanged: P3-M4 may be built and tested
+  against the dev/test verifier; shipping to real users waits for P5.
 - **Scope:** online lobby (private create + join by shared `game_id` —
   the UUID invite is the join secret, owner decision #5; a lobby list is
   an optional convenience. *Reconciliation 3a note:* decision #5 carries

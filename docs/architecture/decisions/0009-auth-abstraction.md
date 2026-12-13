@@ -24,7 +24,7 @@ Constraints that must hold regardless of provider:
 2. Player identity comes **only** from the verified principal; any
    client-supplied identity field is ignored (`multiplayer.md` §9.4).
 3. Only **seated players** may issue mutating commands for a game; membership
-   is checked per command inside the transaction (§8.2 step 4).
+   is checked per command inside the transaction (§8.2 step 5).
 4. Authorization is enforced **server-side**; client checks are convenience
    only (root AGENTS.md).
 5. Desktop/mobile WebView cookie state may be unreliable (platform spike,
