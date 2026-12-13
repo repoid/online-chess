@@ -377,6 +377,51 @@ fn malformed_san_rejected() {
 }
 
 #[test]
+fn utf8_input_is_never_panicked() {
+    // Arbitrary valid UTF-8 input must be rejected as malformed, never
+    // panic, even when it lands on a byte index that is not a character
+    // boundary.
+    let start = ChessBoard::new();
+
+    let three_byte = "中"; // U+4E2D, 3 bytes
+    let four_byte = "😀"; // U+1F600, 4 bytes
+
+    let cases: Vec<String> = vec![
+        three_byte.to_string(),
+        four_byte.to_string(),
+        format!("{three_byte}{three_byte}"),
+        format!("N{three_byte}f3"),
+        format!("e4{four_byte}"),
+        format!("Nf3{four_byte}"),
+        format!("Qh4#{three_byte}"),
+        format!("Nf3!{four_byte}"),
+        format!("Nf3?!?{three_byte}"),
+        "e中4".to_string(),
+        "中e4".to_string(),
+        "O中O".to_string(),
+        "a中=Q".to_string(),
+    ];
+    for s in &cases {
+        assert!(
+            matches!(start.parse_san(s), Err(ChessError::InvalidSan(_))),
+            "{s:?} should be rejected as malformed, not panic"
+        );
+    }
+
+    // Empty and very short malformed strings.
+    for s in ["", " ", "中", "😀", "N", "é", "中 "] {
+        assert!(
+            matches!(start.parse_san(s), Err(ChessError::InvalidSan(_))),
+            "{s:?} should be rejected as malformed, not panic"
+        );
+    }
+
+    // Valid ASCII still works.
+    assert_eq!(parse(&start, "e4"), mv("e2e4"));
+    assert_eq!(parse(&start, "Nf3"), mv("g1f3"));
+}
+
+#[test]
 fn suffix_must_be_correct_when_present() {
     // Rh8 is check, not mate.
     let b = board("4k3/8/8/8/8/8/8/4K2R w - - 0 1");

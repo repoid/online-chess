@@ -282,39 +282,52 @@ impl ChessBoard {
         }
 
         // Promotion suffix: exactly '=Q'/'=R'/'=B'/'=N' (uppercase).
+        // From here on the parser works in char space (`Vec<char>`), so no
+        // byte slicing is performed on `core`. Arbitrary UTF-8 input can
+        // therefore never hit a mid-character boundary and panic; it is
+        // always rejected as malformed instead.
+        let chars: Vec<char> = core.chars().collect();
+
         let mut promotion: Option<PromotionPiece> = None;
-        {
-            let bytes = core.as_bytes();
-            if bytes.len() >= 2 && bytes[bytes.len() - 2] == b'=' {
-                let letter = bytes[bytes.len() - 1] as char;
-                promotion = Some(promotion_from_letter(letter).ok_or_else(|| {
-                    invalid(format!(
+        let mut body: &[char] = &chars;
+        if body.len() >= 2 && body[body.len() - 2] == '=' {
+            match promotion_from_letter(*body.last().expect("body non-empty")) {
+                Some(p) => {
+                    promotion = Some(p);
+                    body = &body[..body.len() - 2];
+                }
+                None => {
+                    let letter = body.last().expect("body non-empty");
+                    return Err(invalid(format!(
                         "invalid promotion piece '={letter}' in `{san}` \
                          (expected =Q, =R, =B, or =N)"
-                    ))
-                })?);
-                core = &core[..core.len() - 2];
+                    )));
+                }
             }
         }
-        if core.len() < 2 {
+        if body.is_empty() {
             return Err(invalid(format!("malformed SAN `{san}`")));
         }
 
         // Destination square is the final two characters.
-        let dest_str = &core[core.len() - 2..];
-        let dest = ChessSquare::parse(dest_str).ok_or_else(|| {
-            invalid(format!(
-                "invalid destination square `{dest_str}` in `{san}`"
-            ))
-        })?;
-        let mut head = &core[..core.len() - 2];
+        let dest: ChessSquare = {
+            if body.len() < 2 {
+                return Err(invalid(format!("malformed SAN `{san}`")));
+            }
+            let ds: String = body[body.len() - 2..].iter().collect();
+            ChessSquare::parse(&ds)
+                .ok_or_else(|| invalid(format!("invalid destination square `{ds}` in `{san}`")))?
+        };
+        let head = &body[..body.len() - 2];
 
         // Optional capture marker directly before the destination.
-        let capture = head.ends_with('x');
-        if capture {
-            head = &head[..head.len() - 1];
-        }
-        if head.contains('x') {
+        let capture = head.last() == Some(&'x');
+        let head_body = if capture {
+            &head[..head.len() - 1]
+        } else {
+            head
+        };
+        if head_body.iter().any(|c| *c == 'x') {
             return Err(invalid(format!("misplaced 'x' in `{san}`")));
         }
 
@@ -322,38 +335,46 @@ impl ChessBoard {
         let mut piece = ChessPiece::Pawn;
         let mut disambig_file: Option<u8> = None;
         let mut disambig_rank: Option<u8> = None;
-        if let Some(first) = head.chars().next() {
+        if let Some(&first) = head_body.first() {
             if let Some(kind) = piece_from_letter(first) {
                 piece = kind;
-                let rest = &head[first.len_utf8()..];
+                let rest = &head_body[1..];
                 match rest.len() {
                     0 => {}
                     1 => {
-                        let c = rest.as_bytes()[0];
-                        if (b'a'..=b'h').contains(&c) {
-                            disambig_file = Some(c - b'a');
-                        } else if (b'1'..=b'8').contains(&c) {
-                            disambig_rank = Some(c - b'1');
+                        let c = rest[0];
+                        if c.is_ascii() && (b'a'..=b'h').contains(&(c as u8)) {
+                            disambig_file = Some(c as u8 - b'a');
+                        } else if c.is_ascii() && (b'1'..=b'8').contains(&(c as u8)) {
+                            disambig_rank = Some(c as u8 - b'1');
                         } else {
                             return Err(invalid(format!("invalid disambiguation in `{san}`")));
                         }
                     }
                     2 => {
-                        let (f, r) = (rest.as_bytes()[0], rest.as_bytes()[1]);
-                        if !(b'a'..=b'h').contains(&f) || !(b'1'..=b'8').contains(&r) {
+                        let (f, r) = (rest[0], rest[1]);
+                        if f.is_ascii()
+                            && (b'a'..=b'h').contains(&(f as u8))
+                            && r.is_ascii()
+                            && (b'1'..=b'8').contains(&(r as u8))
+                        {
+                            disambig_file = Some(f as u8 - b'a');
+                            disambig_rank = Some(r as u8 - b'1');
+                        } else {
                             return Err(invalid(format!(
-                                "invalid disambiguation `{rest}` in `{san}` \
+                                "invalid disambiguation in `{san}` \
                                  (expected file then rank, e.g. Nf3, Nbd7, Qh4e1)"
                             )));
                         }
-                        disambig_file = Some(f - b'a');
-                        disambig_rank = Some(r - b'1');
                     }
                     _ => {
                         return Err(invalid(format!("disambiguation too long in `{san}`")));
                     }
                 }
-            } else if head.len() == 1 && (b'a'..=b'h').contains(&(first as u32 as u8)) {
+            } else if head_body.len() == 1
+                && first.is_ascii()
+                && (b'a'..=b'h').contains(&(first as u8))
+            {
                 // Pawn capture origin file ("exd5"); a push has no head.
                 disambig_file = Some(first as u8 - b'a');
             } else {
