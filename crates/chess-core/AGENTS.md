@@ -219,6 +219,19 @@ Support SAN move notation, including:
 
 Consider PGN parsing and export as a separate capability.
 
+Implemented reality (Phase 1 M4): SAN generation and parsing live in
+`src/san.rs` as `ChessBoard::to_san` / `ChessBoard::parse_san`, plus
+`GameHistory::san_at` / `san_moves` helpers that generate SAN from each
+move's pre-move position. Generation emits minimal disambiguation and
+derives `+`/`#` from the resulting position's status (true mate only).
+Parsing resolves the notation against legal moves (never string
+manipulation alone): the `x` capture marker (en passant included) and
+`=` promotion suffix must match, castling must be written `O-O`/`O-O-O`
+(digit-zero spellings accepted on input), a supplied `+`/`#` must be
+exactly right while an absent suffix is accepted, and one or two
+trailing `!`/`?` annotation glyphs are accepted and ignored. PGN
+remains deferred to Phase 5.
+
 Invalid input must return descriptive errors rather than panic.
 
 ## 9. Public API

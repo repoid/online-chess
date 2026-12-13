@@ -23,6 +23,7 @@ mod error;
 mod game;
 mod history;
 mod piece;
+mod san;
 mod square;
 mod status;
 
@@ -62,6 +63,8 @@ pub use status::{ChessGameStatus, DrawReason, PositionStatus};
 /// | Dead position detection | ❌ | ✅ Limited scope | Only K–K, K+B–K, K+N–K, K+B–K+B (same bishop color). **This is not complete detection of all FIDE dead positions**; other dead material (e.g. opposite-color bishops) is deliberately not auto-drawn in Phase 1. |
 /// | Move generation & legality | ✅ | ✅ Facade | Complete via internal engine |
 /// | FEN parsing/serialization | ✅ | ✅ Facade, project-owned counters | Halfmove values >100 round-trip |
+/// | SAN generation | ❌ | ✅ `ChessBoard::to_san` | Minimal disambiguation; `+`/`#` from the resulting position |
+/// | SAN parsing | ❌ | ✅ `ChessBoard::parse_san` | Resolved against legal moves; trailing `!`/`?` annotations accepted and ignored |
 /// | Check/checkmate/stalemate | ✅ (via engine primitives) | ✅ `PositionStatus` (single position) + `ChessGameStatus` (game, with history) | Computed project-side; checkmate winner is the side not to move |
 ///
 /// ## Design Principle

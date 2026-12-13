@@ -10,7 +10,10 @@ pub enum ChessError {
     InvalidFen(String),
     /// The UCI move string is syntactically invalid.
     InvalidUci(String),
-    /// The SAN string is syntactically invalid or ambiguous (added in M4).
+    /// The SAN string is malformed (including a wrong capture marker,
+    /// promotion suffix, or check/checkmate suffix), ambiguous (more
+    /// than one legal move matches), or matches no legal move in the
+    /// position. See [`crate::ChessBoard::parse_san`].
     InvalidSan(String),
     /// The move is syntactically fine but illegal in the position.
     IllegalMove(ChessMove),

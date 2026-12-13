@@ -409,6 +409,43 @@ fn every_public_constructor_return_and_trait_is_project_owned() {
         );
     }
 
+    // --- M4: SAN surface ---
+    let san_board = ChessBoard::new();
+    let san_mv = ChessMove::parse_uci("e2e4").unwrap();
+    let san_result: ChessResult<String> = san_board.to_san(san_mv);
+    assert_project_owned(
+        type_name::<ChessResult<String>>().into(),
+        "ChessBoard::to_san result",
+    );
+    let san_text = san_result.unwrap();
+    assert_eq!(san_text, "e4");
+    assert_project_owned(
+        type_name_of_val(&san_text).into(),
+        "ChessBoard::to_san String value",
+    );
+    assert_project_owned(
+        type_name_of_val(&san_board.parse_san("e4")).into(),
+        "ChessBoard::parse_san result",
+    );
+    assert_project_owned(
+        type_name_of_val(&san_mv.to_uci_string()).into(),
+        "ChessMove::to_uci_string String value",
+    );
+    let mut san_history = GameHistory::new(ChessBoard::new());
+    assert_project_owned(
+        type_name_of_val(&san_history.apply_move(san_mv)).into(),
+        "GameHistory::apply_move result (SAN section)",
+    );
+    assert_project_owned(
+        type_name_of_val(&san_history.san_at(0)).into(),
+        "GameHistory::san_at Option<String>",
+    );
+    assert_project_owned(
+        type_name_of_val(&san_history.san_moves()).into(),
+        "GameHistory::san_moves Vec<String>",
+    );
+    assert_eq!(san_history.san_moves(), ["e4"]);
+
     // --- Public fields are project types ---
     let mv = ChessMove::new(sq_e2(), ChessSquare::parse("e4").unwrap(), None);
     assert_project_owned(type_name_of_val(&mv.from).into(), "ChessMove.from");
