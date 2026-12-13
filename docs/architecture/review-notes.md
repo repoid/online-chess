@@ -1067,3 +1067,126 @@ approval table's stale rows are historical and intentionally left as
 recorded. **Round 12 complete. The Phase 2 architecture remains Proposed /
 pending explicit project-owner approval; no implementation, crate creation,
 protobuf generation, or milestone start is authorized by this round.**
+
+---
+
+## 17. Phase 2 documentation reconciliation — Stage 1 (round 13)
+
+**Scope:** documentation-only reconciliation of the committed rev. 3
+Phase 2 architecture documentation (HEAD `df8fea1`) against the
+implementation roadmap, ADRs, README, platform docs, and the original
+project prompts. No Rust, Cargo, manifest, protobuf, migration, or
+frontend changes; no milestone started; the architecture remains
+**Proposed / pending owner approval** — nothing in this round approves a
+decision or starts a milestone.
+
+**Stage 0 gap (recorded, not repaired):** the HEAD commit message is
+"PHASE_2_INVENTORY_REPORT.md — Stage 0: Repository Inventory", but the
+commit's actual content is the 11-file rev. 3 documentation consolidation
+(2065 insertions / 1439 deletions under `docs/architecture/**`), and
+`PHASE_2_INVENTORY_REPORT.md` exists neither in the tree nor in history.
+The commit is already pushed to `origin/main`, and history rewriting
+(amend / rebase / force-push) is forbidden by the Stage 1 constraints, so
+the mismatch is recorded here as a Stage 0 gap; the report is not
+fabricated retroactively.
+
+**Changes (this round):**
+
+1. `prompts/README.md` + 10 prompt files (`00-project-brief`,
+   `01-discovery-and-architecture`, `02-phase-execution`,
+   `03-review-and-release`, `architecture/project-architecture`,
+   `architecture/multiplayer-architecture`, `backend/game-management`,
+   `backend/matchmaking`, `chess-core/pgn-notation`,
+   `testing/multiplayer`): added supersession banners — historical
+   requirement input, partially superseded by
+   `docs/architecture/multiplayer.md` rev. 3 (`pgn-notation`: unscheduled);
+   conflicting statements are not normative; original text preserved, none
+   deleted. Prompt files verified non-conflicting and left unchanged:
+   `backend/websocket-communication.md`, the four `frontend/*.md` files,
+   `testing/chess-rules.md`, and the remaining `chess-core/*.md` files.
+2. `README.md`: project structure rewritten to the actual repository tree;
+   new "Proposed crates (not yet implemented)" block (`chess-models` P3-M1,
+   `chess-protocol` P3-M1, `game-server` P3-M2 per ADR-0003 rev. 2);
+   `game_clock.rs` removed from the UI example (clocks dropped,
+   multiplayer.md §13); PGN import/export marked deferred (P9 backlog);
+   "matchmaking requests" replaced by game invitations (public matchmaking
+   out of initial-release scope); links to the architecture documents
+   added.
+3. `platform-support.md`: `redis` clarified as metadata completeness only —
+   Redis is excluded from the initial implementation in any role
+   (multiplayer.md §13; ADR-0005 rev. 2); its only documented future role
+   is the P9 scaling seam (§11.2).
+4. `implementation-roadmap.md` (addendum 3a): header status notes the
+   reconciliation; the P1 status note and the P9 backlog list locate PGN
+   import/export in the **P9 backlog** (the former "deferred to Phase 5"
+   pointer is obsolete — P5 is now the auth-provider phase); P4 scope
+   annotates owner decision #5's pending recommendation (separate
+   high-entropy single-use invitation token, §14 #5); new cross-phase
+   **owner-approval gate** bullet (no phase or milestone — including P2,
+   P4, P7, P8 — starts without explicit project-owner approval); revision
+   history row **3a**.
+5. `overview.md`: new **document status convention** block after the
+   evidence convention (five classes — authoritative `multiplayer.md`
+   rev. 3 → supporting docs → ADRs with explicit statuses → historical
+   prompt input → implementation reports / review records; on conflict the
+   earlier class wins); §10 now points to the full open owner-decision list
+   (1–7) in multiplayer.md §14; review-notes pointer updated
+   "(round 12)" → "(rounds 12–13)".
+6. `multiplayer.md` §14: expanded from a five-row table to seven
+   per-decision entries (Current proposal / Recommendation / Consequences /
+   Blocks / Owner approval required), adding **#6 guest-session persistence
+   and lifetime** (in-memory dev/test only, lost on restart, never
+   production auth; blocks P4 guest profile display) and **#7 production
+   operational limits** (message-size caps, per-connection rate limits,
+   maximum connections; blocks P3-M4 production readiness). The **#5**
+   recommendation (a separate high-entropy single-use invitation token
+   instead of the public `game_id` as the sole authorization secret) is
+   recorded as pending — §4.3 is unchanged until the owner decides. No
+   rev. 3 contract text changed; recommendations are proposals, not
+   decisions.
+7. `decisions/0003-crate-layout.md`: workspace-member milestone labels
+   corrected — `chess-models` `(P3)` → `(P3-M1)`, `game-server`
+   `(P3-M1)` → `(P3-M2)` (matching the roadmap P3 split); the `chess-core`
+   crate-table entry annotated with PGN `(P9 backlog — deferred per D4c)`.
+   The decision itself is unchanged.
+8. `crates/chess-core/AGENTS.md`: "PGN remains deferred to Phase 5" →
+   deferred per D4c and located in the roadmap **P9 backlog** (the former
+   Phase 5 pointer is obsolete).
+9. This section.
+
+**Corrections of record:** PGN is deferred per D4c and located in the P9
+backlog wherever stated as future work. The round 11 note above ("PGN
+deferred to Phase 5 (D4c)"), the round 3 note, and the `PHASE_1_*` reports
+are historical records left as written — corrected by this round, not
+rewritten. The original prompts' internal phase numbering (e.g. "Phase 5 —
+AI and analysis" in `prompts/02-phase-execution.md`) is likewise
+historical and covered by their banners; the roadmap P0–P9 sequence is the
+only authoritative phase scheme.
+
+**ADR status audit:** no status changes this round. Approved — 0002
+(cozy-chess), 0007 (Dioxus version). Proposed / pending owner approval —
+0001, 0003 (rev. 2), 0004, 0005 (rev. 2), 0006 (rev. 3), 0008 (requires
+explicit owner approval), 0009.
+
+**Validation performed:** all relative `.md` links in the edited documents
+(README, `docs/architecture/**`, prompt banners) resolve; milestone IDs
+used are within the defined set (P0–P9, P3-M1…M4); §14 decision headings
+numbered 1–7 and the §14 references from the roadmap and overview match;
+ADR statuses are consistent across the ADR files, overview §10, and this
+file; no remaining future-work "Phase 5" references outside the historical
+records and banner-covered prompts.
+
+**Files changed (round 13):** `prompts/README.md` and the 10 prompt files
+listed in item 1; `README.md`; `docs/architecture/overview.md`;
+`docs/architecture/multiplayer.md`;
+`docs/architecture/implementation-roadmap.md`;
+`docs/architecture/platform-support.md`;
+`docs/architecture/decisions/0003-crate-layout.md`;
+`docs/architecture/review-notes.md` (this section);
+`crates/chess-core/AGENTS.md`.
+
+**Remaining unresolved:** the seven §14 owner decisions (1–7); the Stage 0
+commit-message gap recorded above; the ADR-0008 approval gate.
+**Round 13 complete. The Phase 2 architecture remains Proposed / pending
+explicit project-owner approval; no implementation, crate creation,
+protobuf generation, or milestone start is authorized by this round.**

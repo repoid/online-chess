@@ -1,5 +1,18 @@
 # Prompt: Implement Matchmaking and Game Invitations
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../../docs/architecture/multiplayer.md)
+> rev. 3 (authoritative server contract), the
+> [ADRs](../../docs/architecture/decisions/), or the
+> [implementation roadmap](../../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** public matchmaking (queues,
+> ratings, leaderboards) — excluded from the initial release
+> (multiplayer.md §13); initial discovery is private game creation +
+> invitation/joining (§4.3). The invitation lifecycle, seat-conflict
+> prevention, deterministic color assignment, and idempotency requirements
+> below remain valid guidance for P3/P4; nothing was deleted.
+
 ## Objective
 Design and implement a matchmaking workflow appropriate to the current product scope. Inspect existing requirements before choosing queue, invitation, or rating features.
 

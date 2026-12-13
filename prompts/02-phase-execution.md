@@ -1,5 +1,21 @@
 # Prompt 02 — Implement the next project phase
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../docs/architecture/multiplayer.md) rev. 3
+> (authoritative server contract), the [ADRs](../docs/architecture/decisions/),
+> or the [implementation roadmap](../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** the phase ordering below
+> (Phases 1–7) is replaced by the canonical roadmap P0–P9
+> (`implementation-roadmap.md` rev. 3) — no competing roadmap exists.
+> Phase 3 clocks, matchmaking, and spectators — excluded from the initial
+> release (multiplayer.md §13; private create + invite/join only, §4.3).
+> Phase 4 Redis adapter — Redis is excluded (§13). Phase 5 FEN/PGN import
+> and export — FEN landed in P1; PGN is roadmap P9 backlog (§13).
+> "Versioned protocol" — the Phase 2 protocol is binary Protobuf
+> (ADR-0006 rev. 3, multiplayer.md §4). Requirements that do not conflict
+> remain valid guidance; nothing below was deleted.
+
 Use this prompt repeatedly. Work on exactly one phase or one clearly bounded milestone at a time.
 
 ## First: establish current state

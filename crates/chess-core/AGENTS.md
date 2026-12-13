@@ -255,7 +255,9 @@ manipulation alone): the `x` capture marker (en passant included) and
 (digit-zero spellings accepted on input), a supplied `+`/`#` must be
 exactly right while an absent suffix is accepted, and one or two
 trailing `!`/`?` annotation glyphs are accepted and ignored. PGN
-remains deferred to Phase 5.
+remains deferred (decision D4c) and is located in the roadmap **P9
+backlog** — the former "Phase 5" pointer is obsolete, since P5 is now the
+auth-provider phase.
 
 Invalid input must return descriptive errors rather than panic.
 

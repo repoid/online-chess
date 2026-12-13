@@ -1,5 +1,27 @@
 # Prompt 01 — Discovery, feasibility and architecture
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../docs/architecture/multiplayer.md) rev. 3
+> (authoritative server contract), the [ADRs](../docs/architecture/decisions/),
+> or the [implementation roadmap](../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** Redis clients and use cases
+> (§2, §6) — Redis is excluded from the initial release (multiplayer.md
+> §13). Authoritative clock strategy (§5) — clocks are excluded (§13).
+> Spectator synchronization (§5) — spectators are excluded (§13). "Move
+> sequence/version" with replay semantics — superseded by a single per-game
+> `version: u64` + snapshot resync from the client watermark (multiplayer.md
+> §6.1–§6.2). Multi-server coordination (§4, §5) — initial deployment is a
+> single instance (§11.1); scaling seams are documented only (§11.2).
+> Deliverable paths (§8): the actual documents are
+> `docs/architecture/overview.md` (as listed),
+> `docs/architecture/platform-support.md` (not `platform-support-matrix.md`),
+> `docs/architecture/decisions/` (not `docs/adr/`), and
+> `docs/architecture/implementation-roadmap.md` (not `docs/roadmap.md`);
+> `protocol.md` and `storage.md` were folded into multiplayer.md rev. 3
+> (§4 protocol, §7 persistence). Requirements that do not conflict remain
+> valid guidance; nothing below was deleted.
+
 Before substantial implementation, perform a technical discovery and architecture phase for this project.
 
 ## 1. Inspect the repository

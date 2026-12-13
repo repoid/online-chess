@@ -71,7 +71,11 @@ remain planned (P0 env setup, P7 matrix).
   (docs.rs/dioxus-server 0.7.10 + dioxus-server 0.7.1 crate source).
 - axum 0.8 / tokio-tungstenite 0.28 / sqlx 0.9.1 / redis 1.8.4 /
   shakmaty 0.30.3 / **cozy-chess 0.3.4 (MIT)** / bevy 0.20.1 versions,
-  licenses, and maintenance status (crates.io API).
+  licenses, and maintenance status (crates.io API). The `redis` entry is
+  metadata completeness only: Redis is **excluded from the initial
+  implementation in any role** (multiplayer.md §13; ADR-0005 rev. 2); its
+  only documented future role is the P9 scaling seam (multiplayer.md
+  §11.2).
 - **Arasan 26.1** release assets and LICENSE scope (arasanchess.org,
   github.com/jdart1/arasan-chess) — metadata-level only; binary-level
   verification is a P6 task.

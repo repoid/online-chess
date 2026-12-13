@@ -995,14 +995,106 @@ invitation/joining** (§4.3).
 ## 14. Open owner decisions
 
 Recorded here rather than guessed; each blocks only the milestone noted.
+Decisions 1–5 were recorded at rev. 3; decisions 6–7 and the recommendation
+under #5 were added by the 2026-12-13 documentation reconciliation
+(review-notes round 13). **No rev. 3 contract text changed**, and the
+recommendations below are proposals for the owner, not approved decisions.
 
-| # | Decision | Proposed default | Blocks |
-|---|---|---|---|
-| 1 | **Real auth provider** (session store, registration/login) | Defer; build P3-M1–M3 against the `SessionVerifier` abstraction + in-memory impl (§9.5) | P3-M4 production readiness only |
-| 2 | **Exact protoc version** to pin | Pin in the P3-M1 build documentation; CI protobuf-check job enforces (§4.6) | P3-M1 build doc (not design) |
-| 3 | **Archival timing/automation** (`Finished → Archived`) | No automation in the initial release; retain Finished indefinitely (§7.8) | Future archival feature |
-| 4 | **Color assignment at creation** | Creator chooses white/black (default white) (§4.3) | P3-M1 (confirm; low risk) |
-| 5 | **Invite secret** | `game_id` (UUID, non-guessable) is the invite; no separate invite secret in the initial release (§4.3) | P3-M1 (confirm; low risk) |
+### 1. Real auth provider (session store, registration/login)
+
+- **Current proposal:** Defer; build P3-M1–M3 against the `SessionVerifier`
+  abstraction + in-memory impl (§9.5). P3-M4 may be built and tested
+  against the in-memory verifier, but production readiness requires the
+  resolved provider (§9.5, ADR-0009).
+- **Recommendation:** None beyond the deferral — the abstraction exists
+  precisely so this choice can wait.
+- **Consequences:** Deferring keeps P3 moving; a later provider choice
+  swaps the `AuthProvider` implementation without protocol or persistence
+  changes.
+- **Blocks:** P3-M4 production readiness only.
+- **Owner approval required:** Yes — the provider choice gates P5 entry.
+
+### 2. Exact protoc version to pin
+
+- **Current proposal:** Pin in the P3-M1 build documentation; the CI
+  protobuf-check job enforces it (§4.6).
+- **Recommendation:** Pin the latest stable `protoc` available at P3-M1
+  start; record the exact version in the build doc and CI.
+- **Consequences:** A pinned version keeps generated code reproducible;
+  drift fails the protobuf-check job instead of silently changing wire
+  types.
+- **Blocks:** P3-M1 build doc (not design).
+- **Owner approval required:** No product decision — a build-tooling pin
+  confirmed when the P3-M1 build doc lands.
+
+### 3. Archival timing/automation (`Finished → Archived`)
+
+- **Current proposal:** No automation in the initial release; retain
+  Finished indefinitely (§7.8).
+- **Recommendation:** Keep the none/manual policy until storage evidence
+  demands automation.
+- **Consequences:** Retention stays simple and predictable; a future
+  archival job is additive and does not change the state machine.
+- **Blocks:** Future archival feature only.
+- **Owner approval required:** Yes — retention policy is a product choice.
+
+### 4. Color assignment at creation
+
+- **Current proposal:** Creator chooses white/black (default white) (§4.3).
+- **Recommendation:** Keep creator's choice with default white; fairness
+  refinements (e.g. alternating colors in rematches) can come later
+  without changing the creation flow.
+- **Consequences:** Deterministic, testable seat assignment; the unique
+  seat constraints (§7.4) are unaffected.
+- **Blocks:** P3-M1 (confirm; low risk).
+- **Owner approval required:** Yes — confirm or amend.
+
+### 5. Invite secret
+
+- **Current proposal:** `game_id` (UUID, non-guessable) is the invite; no
+  separate invite secret in the initial release (§4.3).
+- **Recommendation (added by the 2026-12-13 reconciliation, pending owner
+  decision):** use a separate high-entropy single-use invitation token
+  instead of the public `game_id` as the sole authorization secret.
+  Rationale: the `game_id` also serves lookup, resync, and reconnection,
+  so treating it as the join secret couples authorization to an identifier
+  that is widely shared and logged; a dedicated token can expire and be
+  revoked independently. §4.3 is **unchanged** until the owner decides.
+- **Consequences:** If adopted, invitation issuance/verification is added
+  to the create/join flow (P3-M2/P4); if rejected, the UUID-privacy
+  argument stands and the current §4.3 text remains authoritative.
+- **Blocks:** P3-M1 (confirm; low risk either way).
+- **Owner approval required:** Yes — the recommendation is explicitly
+  pending; nothing is decided until the owner rules.
+
+### 6. Guest-session persistence and lifetime (added by the 2026-12-13 reconciliation)
+
+- **Current proposal:** In-memory dev/test guest sessions (§9.3) are
+  dev/test-only and are **lost on server restart**; guests are never
+  production authentication.
+- **Recommendation:** Keep the in-memory verifier strictly behind the
+  dev/test feature; production always uses a real provider (decision #1).
+- **Consequences:** Guest state does not survive restarts outside
+  dev/test — acceptable because production accounts land in P5, and the
+  restart-recovery tests (§12) already assume durable state for seated
+  games.
+- **Blocks:** P4 guest profile display only (low risk).
+- **Owner approval required:** Yes — confirm the dev/test-only boundary.
+
+### 7. Operational limits for production (added by the 2026-12-13 reconciliation)
+
+- **Current proposal:** No message-size caps, per-connection rate limits,
+  or maximum-connection limits are specified in rev. 3.
+- **Recommendation:** Set conservative defaults before real users arrive:
+  per-message size caps (Protobuf frame limits), per-connection command
+  rate limits, and a global connection ceiling — enforced at the axum
+  layer without touching game logic.
+- **Consequences:** Limits protect the single-instance deployment (§11.1)
+  from trivial abuse; they are tunable and change neither the protocol nor
+  the command pipeline.
+- **Blocks:** P3-M4 production readiness (operational, not design).
+- **Owner approval required:** Yes — thresholds are an operational product
+  choice.
 
 No conflict in this consolidation required a guess: every superseded rev. 2
 statement is mapped in §1.2, and the items above are product choices, not

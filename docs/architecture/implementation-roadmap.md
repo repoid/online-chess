@@ -1,6 +1,7 @@
 # Implementation Roadmap
 
-> Status: **Proposed — rev. 3** (Phase 2 consolidation, 2026-12-13) —
+> Status: **Proposed — rev. 3** (Phase 2 consolidation, 2026-12-13;
+> includes the same-day documentation-reconciliation addendum 3a) —
 > **pending owner approval; no milestone started.** The authoritative
 > server contract is [multiplayer.md](multiplayer.md) rev. 3; this roadmap
 > sequences it. Rules: one phase (or one bounded milestone) at a time
@@ -71,8 +72,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > validated behind the ADR-0002 facade; evidence, actual test output,
 > release perft results, and known limitations: [`PHASE_1_REPORT.md`](../../PHASE_1_REPORT.md).
 > Scope notes below are the approved-plan text; two clarifications
-> recorded during Phase 1: **PGN import/export is deferred entirely to
-> Phase 5 (decision D4c)** — Phase 1 implements FEN, UCI, and SAN only;
+> recorded during Phase 1: **PGN import/export is deferred entirely
+> (decision D4c) and located in the P9 backlog** — the former "Phase 5"
+> pointer is obsolete, P5 is now the auth-provider phase — Phase 1
+> implements FEN, UCI, and SAN only;
 > and dead-position recognition covers **only the four approved cases**
 > (K–K, K+B–K, K+N–K, K+B–K+B same bishop color), explicitly **not**
 > complete FIDE dead-position detection. The M5 aggregate is `ChessGame`
@@ -315,7 +318,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   game online from two browsers, with reconnect and resync.
 - **Scope:** online lobby (private create + join by shared `game_id` —
   the UUID invite is the join secret, owner decision #5; a lobby list is
-  an optional convenience), `GameConnection` client state machine
+  an optional convenience. *Reconciliation 3a note:* decision #5 carries
+  a pending recommendation — a separate high-entropy single-use
+  invitation token instead of the public `game_id` as the sole
+  authorization secret, multiplayer.md §14 #5; §4.3 is unchanged until
+  the owner decides), `GameConnection` client state machine
   (`Connecting → Ready → Syncing → Live`, §6.6) in `packages/ui`, online
   board mode wired to the WS pipeline (optimistic apply + rollback,
   version-gap resync via `RequestSync` from the client watermark, §6.2),
@@ -442,8 +449,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 Redis presence/matchmaking scale-out (multiplayer.md §11.2 seams — Redis
 is **excluded from the initial release**, §13; revisit only with owner
 approval), cross-node relay, player ratings, correspondence controls, chat,
-spectator features, clocks + any future claim-penalty policy, analysis
-board (engine-backed), i18n. Each is promoted to a phase only with its own
+spectator features, clocks + any future claim-penalty policy, PGN
+import/export (deferred per decision D4c; the former "Phase 5" pointer is
+obsolete — P5 is now the auth-provider phase), analysis board
+(engine-backed), i18n. Each is promoted to a phase only with its own
 acceptance criteria.
 
 ---
@@ -455,6 +464,10 @@ acceptance criteria.
   `cargo test --workspace`, `dx check` (where applicable) — all green.
 - One phase (or one bounded milestone) per execution
   (`prompts/02-phase-execution.md`).
+- **Owner-approval gate (all phases):** no phase or milestone — including
+  P2, P4, P7, and P8 — starts without explicit project-owner approval;
+  the rev. 3 architecture as a whole remains Proposed / pending owner
+  approval (multiplayer.md §14).
 - Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
   time); **P1** required the ADR-0002 library decision specifically;
   **P3** requires, per milestone: M1 — ADR-0003 rev. 2 + ADR-0006 rev. 3;
@@ -499,3 +512,4 @@ already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
 | 1 | 2026-12 | Initial phase plan P0–P9. |
 | 2 | 2026-12 | Post architecture review (rounds 1–11): P3 monolith with envelopes/penalty ledger; P5 accounts + PostgreSQL. |
 | 3 | 2026-12-13 | Phase 2 consolidation per multiplayer.md rev. 3: P3 split into P3-M1…M4 with per-milestone scope/dependencies/acceptance/exclusions; P4 rewritten (spectators/clocks dropped, §5.5/§5.6/§6.2/§6.6 flows); P5 becomes real auth provider only (PostgreSQL moved to P3-M3); P9 Redis marked excluded; approval gates extended to ADR-0009 + §9.5 owner gate; P1 draw-claim references updated §5.7→§5.6 with status note; milestone mapping table added. Status remains Proposed / pending owner approval. |
+| 3a | 2026-12-13 | Documentation reconciliation (Stage 1): PGN located in the P9 backlog (the former "deferred to Phase 5" pointer obsolete — P5 is now the auth-provider phase); P4 owner decision #5 annotated with the invitation-token recommendation (pending owner decision); owner-approval gate extended to every phase. Status unchanged: Proposed / pending owner approval. |

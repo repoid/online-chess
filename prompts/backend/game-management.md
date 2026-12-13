@@ -1,5 +1,19 @@
 # Prompt: Implement Backend Game Management
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../../docs/architecture/multiplayer.md)
+> rev. 3 (authoritative server contract), the
+> [ADRs](../../docs/architecture/decisions/), or the
+> [implementation roadmap](../../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** the persistence section's
+> file/Redis/PostgreSQL adapter options — Redis is excluded from the
+> initial release in any role (multiplayer.md §13); the adapters are
+> PostgreSQL (authoritative, §7.1) plus a file adapter for dev/test only
+> (§7.7), per ADR-0005 rev. 2. Core use cases, authoritative-state
+> handling, concurrency, and idempotency requirements remain valid;
+> nothing below was deleted.
+
 ## Objective
 Implement the application service and persistence workflow for chess games. Keep game orchestration separate from chess rules and transport handlers.
 

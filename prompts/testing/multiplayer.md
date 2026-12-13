@@ -1,5 +1,18 @@
 # Prompt: Test Multiplayer Correctness and Resilience
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../../docs/architecture/multiplayer.md)
+> rev. 3 (authoritative server contract), the
+> [ADRs](../../docs/architecture/decisions/), or the
+> [implementation roadmap](../../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** the "sequence too old for
+> incremental replay" scenario — recovery is a snapshot resync from the
+> client watermark under a single per-game `version: u64` (multiplayer.md
+> §6.2); the test intent (stale client ⇒ resync, no lost/duplicate state)
+> remains valid. Core invariants, authorization checks, and idempotency
+> scenarios remain valid; nothing below was deleted.
+
 ## Objective
 Build integration and system tests that verify multiplayer games remain consistent under normal operation and network failure.
 

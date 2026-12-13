@@ -22,6 +22,28 @@ phasing, platform matrix, ADRs, and the review record.
 The repository has since been built and tested (Phases 0–1; see the update
 note in §1); nothing below claims otherwise.
 
+**Document status convention.** Documents in this repository fall into five
+classes; where they appear to conflict, the earlier class wins:
+
+1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 3 controls the
+   Phase 2 server contract (protocol, sync, persistence, errors,
+   deployment).
+2. **Supporting** — this overview,
+   [implementation-roadmap.md](implementation-roadmap.md), and
+   [platform-support.md](platform-support.md) elaborate the authoritative
+   contract; they do not override it.
+3. **ADRs** — [decisions/](decisions/): each carries its own status
+   (Approved / Proposed). A *Proposed* ADR is not a decision until the
+   owner approves it; where an ADR and multiplayer.md disagree,
+   multiplayer.md wins (stated explicitly in the ADRs themselves).
+4. **Historical requirement input** — `prompts/`: the original development
+   prompts. Never normative; conflicting items carry supersession notices
+   and are preserved for context, not deleted.
+5. **Implementation report / review record** — `PHASE_*.md` reports and
+   [review-notes.md](review-notes.md): past states of the work, written at
+   their time. They are evidence, not specifications, and are corrected by
+   later review rounds rather than rewritten.
+
 ---
 
 ## 1. Verified current repository state
@@ -549,4 +571,6 @@ config (fail fast); `GET /healthz`.
 must not be assumed approved; the **real auth provider** (owner decision
 #1, multiplayer.md §14) gates P3-M4 production readiness and P5.
 ADR-0002 and ADR-0007 are approved; all others are standard proposals.
-See [review-notes.md](review-notes.md) (round 12).
+The full list of open owner decisions (1–7) is in
+[multiplayer.md](multiplayer.md) §14.
+See [review-notes.md](review-notes.md) (rounds 12–13).

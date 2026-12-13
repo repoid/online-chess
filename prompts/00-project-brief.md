@@ -1,5 +1,27 @@
 # Prompt 00 — Project brief
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../docs/architecture/multiplayer.md) rev. 3
+> (authoritative server contract), the [ADRs](../docs/architecture/decisions/),
+> or the [implementation roadmap](../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** Redis as an initial persistence
+> option (objective; storage providers item 3) — Redis is excluded from the
+> initial release in any role (multiplayer.md §13); its only documented
+> future role is the scaling seam (§11.2, roadmap P9). Clocks and time
+> controls in initial product scope — excluded (§13; roadmap P9 backlog).
+> Matchmaking, spectators, friends, presence, and chat in the initial
+> release — excluded (§13); initial discovery is private creation +
+> invite/join (§4.3). "Evaluate Protobuf … do not choose binary encoding
+> merely for fashion" / JSON-first protocol — the Phase 2 protocol is
+> binary Protobuf (ADR-0006 rev. 3, multiplayer.md §4), a documented
+> decision, not a fashion choice. Event-replay/multi-version scheme —
+> superseded by a single per-game `version: u64` + snapshot resync
+> (multiplayer.md §6). PGN in initial chess scope — PGN import/export is
+> roadmap P9 backlog (§13). Horizontal scaling — initial deployment is a
+> single instance (§11.1). Requirements that do not conflict remain valid
+> guidance; nothing below was deleted.
+
 Act as the lead Rust architect and implementation agent for a cross-platform 3D multiplayer chess platform.
 
 ## Objective

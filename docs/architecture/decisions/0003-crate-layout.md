@@ -40,9 +40,9 @@ members = [
   "packages/ui", "packages/web",
   # appended per phase, one explicit entry + manifest each:
   # "crates/chess-core",     (present — Phase 0)
-  # "crates/chess-models",   (P3)
+  # "crates/chess-models",   (P3-M1)
   # "crates/chess-protocol", (P3-M1)
-  # "crates/game-server",    (P3-M1)
+  # "crates/game-server",    (P3-M2)
 ]
 ```
 
@@ -66,7 +66,7 @@ graph TD
 
 | Crate | Depends on | Contents |
 |---|---|---|
-| `crates/chess-core` | approved rules library (ADR-0002: cozy-chess 0.3.4 behind a facade), (serde opt) | `ChessGame`, move application, legal-move/check/mate/stalemate/castling/en-passant/promotion, FEN, PGN, SAN/UCI, perft/tests. **Never** re-exports wire types. |
+| `crates/chess-core` | approved rules library (ADR-0002: cozy-chess 0.3.4 behind a facade), (serde opt) | `ChessGame`, move application, legal-move/check/mate/stalemate/castling/en-passant/promotion, FEN, PGN (P9 backlog — deferred per D4c), SAN/UCI, perft/tests. **Never** re-exports wire types. |
 | `crates/chess-models` | serde only — **no `chess-core` dependency** | DTOs & shared domain shapes: identifiers (`GameId`, `PlayerId`), lifecycle state, seats, draw-offer state, game records/summaries, snapshots, results. Pure data — no time-control descriptors (clocks excluded, multiplayer.md §13). |
 | `crates/chess-protocol` | prost only — **no internal dependencies** | Generated Protobuf types from `proto/*.proto` (`ClientMessage`, `ServerMessage`, `CommandAck`, `GameEvent`, `Snapshot`, `Error` envelope), built by `prost-build` in `build.rs`. Importable by any client crate. |
 | `crates/game-server` | chess-core, chess-models, chess-protocol, axum, tokio, sqlx (feat) | `GameRegistry`, per-game session tasks, command pipeline, `security` module (`SessionVerifier`/`AuthProvider` abstraction, ADR-0009), repository traits + file/PG adapters, WS handler, **all conversions** between core types and protocol/models types. No matchmaker (excluded, multiplayer.md §13). |

@@ -1,5 +1,17 @@
 # Prompt 03 — Code review, verification and release readiness
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../docs/architecture/multiplayer.md) rev. 3
+> (authoritative server contract), the [ADRs](../docs/architecture/decisions/),
+> or the [implementation roadmap](../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** clock behavior checks (§1) —
+> clocks are excluded from the initial release (multiplayer.md §13). Redis
+> usage and failure-behavior checks (§5) — Redis is excluded (§13). All
+> other review guidance (correctness, security, Rust quality, platform
+> validation, performance, release readiness, output classification)
+> remains valid; nothing below was deleted.
+
 Review the current implementation as a strict senior Rust engineer, security reviewer and release engineer.
 
 Do not make broad changes before reporting findings. Inspect the repository and run checks where possible.

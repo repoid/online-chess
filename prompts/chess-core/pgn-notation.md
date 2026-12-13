@@ -1,5 +1,15 @@
 # Prompt: Implement PGN Import and Export
 
+> **Historical requirement input — unscheduled (2026-12-13).**
+> PGN import/export is **not scheduled**: it is roadmap P9 backlog
+> ([implementation-roadmap.md](../../docs/architecture/implementation-roadmap.md)
+> rev. 3) and excluded from the initial release
+> ([multiplayer.md](../../docs/architecture/multiplayer.md) §13). The
+> former "deferred to Phase 5 (decision D4c)" pointer is obsolete — P5 is
+> now the authentication-provider phase. This prompt remains valid as
+> future guidance when PGN is promoted; it does not authorize
+> implementation now. Nothing below was deleted.
+
 ## Objective
 Add Portable Game Notation (PGN) support as a well-isolated notation feature in `chess-core` or a dedicated notation crate.
 

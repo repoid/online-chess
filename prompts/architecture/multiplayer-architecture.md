@@ -1,5 +1,22 @@
 # Prompt: Design the Multiplayer Chess Architecture
 
+> **Historical requirement input — partially superseded (2026-12-13).**
+> This prompt predates the Phase 2 architecture consolidation. Where it
+> conflicts with [multiplayer.md](../../docs/architecture/multiplayer.md)
+> rev. 3 (authoritative server contract), the
+> [ADRs](../../docs/architecture/decisions/), or the
+> [implementation roadmap](../../docs/architecture/implementation-roadmap.md),
+> those documents win. **Superseded here:** spectator policy (functional
+> requirements) — spectators are excluded from the initial release
+> (multiplayer.md §13). "Replay from a known sequence number" (reconnect
+> recovery) — superseded by snapshot resync from the client watermark under
+> a single per-game `version: u64` (multiplayer.md §6.1–§6.2). "Choose
+> serialization based on actual requirements; do not introduce binary
+> serialization merely because it is fashionable" (protocol design) — the
+> Phase 2 protocol is binary Protobuf, a documented decision (ADR-0006
+> rev. 3, multiplayer.md §4). Core principles (server authority, validated
+> moves, separated transport) remain valid; nothing below was deleted.
+
 ## Objective
 Design and implement a reliable multiplayer architecture for online chess, integrated with the repository's existing Dioxus 0.7 and Rust workspace.
 
