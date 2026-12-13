@@ -953,3 +953,117 @@ approved cases (explicitly not complete FIDE detection); PGN deferred
 to Phase 5 (D4c); identity/seats/clocks deferred to Phase 3 (D5a).
 **Round 11 complete. Phase 1 (M1–M5) finished; Phase 2 not started;
 awaiting explicit project-owner review and approval.**
+
+---
+
+## 16. Phase 2 architecture consolidation — rev. 3 authoritative contract and cross-reference audit (round 12)
+
+**Scope:** documentation only — the Phase 2 architecture consolidation:
+`multiplayer.md` rev. 3 (authoritative contract), companion ADR revisions
+(0003 rev. 2, 0005 rev. 2, 0006 rev. 3, new 0009), `overview.md` rev. 3,
+`implementation-roadmap.md` rev. 3, `platform-support.md`, plus a
+cross-reference consistency audit and the reference fixes it produced. No
+Rust, Cargo, manifest, protobuf, migration, or frontend changes; no
+milestone started; nothing marked approved.
+
+**Delivered (rev. 3, carried in this uncommitted working tree):**
+
+- `multiplayer.md` rev. 3: §1 authority map + §1.2 superseded-statements
+  table; binary Protobuf over a single `GET /ws/game` (subprotocol
+  `chess.v1.protobuf`, §4.1/§4.7); one monotonic per-game `version: u64`
+  replaces the rev. 2 three-version scheme (§6.1); DB-enforced idempotency
+  (`UNIQUE (game_id, player_id, command_id)`, §8.4); §5.5 draw-offer policy
+  and §5.6 claim/automatic-draw evaluation retained; clocks, the FIDE §9.5.3
+  +120 s penalty ledger, spectators, Redis, PGN, and the event-log
+  persistence model dropped to §13; §9 auth behind `SessionVerifier` /
+  `AuthProvider` with the real provider as an open owner decision; §14
+  lists the five open owner decisions.
+- ADR-0003 rev. 2 (four crates incl. `chess-protocol`; explicit workspace
+  membership; the old "no manifest" claim declared obsolete), ADR-0005
+  rev. 2 (PostgreSQL authoritative; `games` / `game_players` / `game_moves`
+  / `game_commands`; file adapter dev/test only; Redis excluded), ADR-0006
+  rev. 3 (Protobuf mandated for Phase 2; `server_seq` / `pos_version` /
+  `game_version` superseded), and **ADR-0009 (new)** (auth abstraction;
+  upgrade-time enforcement; seated-player authorization checked per command
+  inside the §8.2 transaction; client-supplied identity fields forbidden).
+- `overview.md` rev. 3 (§1 update note, §10 decision index incl. ADR-0009,
+  draw-rule and exclusion summaries aligned to rev. 3),
+  `implementation-roadmap.md` rev. 3 (P3 split into M1–M4 with per-
+  milestone scope/dependencies/acceptance/exclusions; P4 rewritten as the
+  browser-E2E MVP gate; P5 reduced to the real auth provider with
+  PostgreSQL moved to P3-M3; P9 Redis marked excluded; rev. 2→rev. 3
+  milestone mapping table), `platform-support.md` (rev. 3 references).
+
+**Consistency audit (this round):**
+
+- Every `multiplayer.md §x.y` pointer in `overview.md`,
+  `implementation-roadmap.md`, `platform-support.md`, and all ADRs was
+  checked against the rev. 3 section map. All ADR-0003/0005/0006/0009
+  pointers resolve correctly; stale or mis-pointed references were found
+  and fixed (below).
+- Stale rev. 2 vocabulary (`server_seq`, `pos_version`, `game_version`,
+  `hello`/`welcome`, `events.jsonl`, three-version scheme, Redis roles,
+  event-sink) was grepped across `docs/`: all remaining occurrences sit in
+  explicitly historical or "superseded" contexts (review rounds 1–11,
+  `multiplayer.md` §1.2, the ADR-0005/0006 superseded sections, the
+  roadmap mapping table). No live contract text uses them.
+- Discovery references are consistent: §3 (server-function lobby/listing),
+  §4.3 (private creation + invite/join flow), §13 (initial-release scope),
+  and owner decision #5 (invite secret) agree.
+- Git provenance check: `crates/chess-core/Cargo.toml` and its workspace
+  membership landed in the Phase 0 commit `3b1d545`; the facade
+  implementation followed in P1 (M2–M4). ADR-0003 rev. 2's "manifest
+  present since Phase 0" is therefore correct; the roadmap P0 "currently
+  has no manifest" sentence was a P0-era statement left stale by the rev. 3
+  edit — fixed (below).
+
+**Fixes applied (reference-only; no decision text changed):**
+
+1. `multiplayer.md` §1.2 spectator row: superseded-by `§5.5, §6.4` →
+   `§5.2, §6.4` (§5.2 carries no-spectators + multi-device seats; §5.5 is
+   the draw-offer policy).
+2. `multiplayer.md` §1.2 draw-claim row: superseded-by `§5.7` →
+   `§5.6, §13` (claim evaluation lives in §5.6; the penalty ledger is
+   excluded with clocks per §5.7/§13).
+3. `multiplayer.md` §4.3 operation table: `ClaimDraw` evaluated-by
+   reference `§5.7` → `§5.6`; `OfferDraw` pending-offer reference `§5.6` →
+   `§5.5`; `RespondDrawOffer` accept reference `§5.6` → `§5.5`.
+4. `implementation-roadmap.md` P0: the "currently has **no manifest**"
+   claim rewritten as a historical note (manifest + membership landed in
+   Phase 0 commit `3b1d545`; implementation in P1) and the forward crate
+   list completed: `chess-models` + `chess-protocol` at P3-M1,
+   `game-server` at P3-M2 (the old text omitted `chess-protocol`).
+5. `decisions/0002-chess-rules-library.md` (Approved 2026-12-12): the
+   repetition-identity pointer `multiplayer.md §5.7` → `§5.6`. Pointer fix
+   only; the approved decision text is unchanged.
+6. `decisions/0001-single-axum-server.md`: "Scaling seam preserved:
+   `GameRegistry` + event-sink abstraction (multiplayer.md §9)" →
+   "`GameRegistry` and the documented distribution seams (multiplayer.md
+   §11.2 — documented, not built)". The rev. 2 event-sink abstraction was
+   dropped in rev. 3 (§13), and §9 is now the auth section. Consequence
+   text only; the single-axum-server decision is unchanged.
+
+**Current ADR statuses (2026-12-13):** Approved — 0002 (cozy-chess),
+0007 (Dioxus version). Proposed / pending owner approval — 0001, 0003
+(rev. 2), 0004, 0005 (rev. 2), 0006 (rev. 3), 0008 (Arasan), 0009 (new).
+The rev. 2-era approval table in §3 above is a historical record and is
+left as written; this round supersedes it for status purposes.
+
+**Open owner decisions (`multiplayer.md` §14):** (1) real auth provider;
+(2) exact `protoc` version / toolchain pin; (3) archival timing;
+(4) color assignment at game creation; (5) invite-secret mechanism.
+
+**Files changed (round 12):** `docs/architecture/multiplayer.md` (§1.2 ×2,
+§4.3 ×3), `docs/architecture/implementation-roadmap.md` (P0),
+`docs/architecture/decisions/0001-single-axum-server.md`,
+`docs/architecture/decisions/0002-chess-rules-library.md`,
+`docs/architecture/review-notes.md` (this section). The rev. 3 working
+tree additionally carries: `overview.md`, `platform-support.md`,
+`decisions/0003`, `decisions/0005`, `decisions/0006`, and new
+`decisions/0009-auth-abstraction.md`.
+
+**Remaining unresolved:** the five §14 owner decisions above; the §3
+approval table's stale rows are historical and intentionally left as
+recorded. **Round 12 complete. The Phase 2 architecture remains Proposed /
+pending explicit project-owner approval; no implementation, crate creation,
+protobuf generation, or milestone start is authorized by this round.**

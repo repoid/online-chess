@@ -15,8 +15,10 @@
 
 Notes on "template-verified": the repo's platform crates are the stock
 `dx new` output (Home/Blog demo views) with `{web,desktop,mobile}` features
-wired per manifest. They have not been *built* in this repo yet (no
-`Cargo.lock`, no CI) — Phase 0 does the first full build of every target.
+wired per manifest. Phase 0 ran the first workspace-wide
+`cargo check`/`test`/`clippy` and committed `Cargo.lock`
+(`PHASE_0_REPORT.md`); platform-specific bundling and WebView behavior
+remain planned (P0 env setup, P7 matrix).
 
 ## Platform details
 
@@ -35,7 +37,8 @@ wired per manifest. They have not been *built* in this repo yet (no
 
 - `dx serve desktop` / `dx bundle` (Dioxus 0.7 tooling). WebView-based
   desktop targets ship the same web client; networking is plain HTTPS/WSS
-  from the WebView, so the WS ticket path (ADR-0006 D-2) applies if the
+  from the WebView, so the WS ticket path (ADR-0006 rev. 3 D-3;
+  multiplayer.md §9.2.2) applies if the
   WebView lacks shared cookie state — P7 spike decides cookie vs ticket
   per platform.
 - Bevy 3D on desktop uses native winit windows — lowest-risk 3D path.
@@ -54,11 +57,11 @@ wired per manifest. They have not been *built* in this repo yet (no
 
 | Concern | Where handled |
 |---|---|
-| Cookie vs ticket auth per platform | ADR-0006 D-2; decided by P7 spike |
-| WebSocket re-across WebView sleep/background | Client `GameConnection` state machine (multiplayer.md §4) |
+| Cookie vs ticket auth per platform | ADR-0006 rev. 3 D-3 / ADR-0009; decided by P7 spike |
+| WebSocket re-across WebView sleep/background | Client `GameConnection` state machine (multiplayer.md §6.6) |
 | 3D embed in Dioxus component (web wasm) | ADR-0004 / roadmap P8 gate spike |
 | Mobile asset loading (GLB/SVG) | overview.md §9; on-demand download with local cache |
-| Offline/relaunch resume | `game_id` + `last_seq` persisted client-side (multiplayer.md §4) |
+| Offline/relaunch resume | `game_id` + `last_applied_version` persisted client-side (multiplayer.md §6.2, §6.6) |
 
 ## Verified vs planned — explicit list
 

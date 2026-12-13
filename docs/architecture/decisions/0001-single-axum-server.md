@@ -59,7 +59,7 @@ custom axum router.
 - `packages/web` gains a `#[cfg(feature = "server")]` `main` that builds the
   axum router (this is the documented pattern; template currently relies on
   the CLI default main — verified during Phase 0 spike).
-- Scaling seam preserved: `GameRegistry` + event-sink abstraction
-  (multiplayer.md §9); a future node split mirrors option B without code
-  churn in session logic.
+- Scaling seam preserved: `GameRegistry` and the documented distribution
+  seams (multiplayer.md §11.2 — documented, not built); a future node split
+  mirrors option B without code churn in session logic.
 - Risk: coupling deploy lifecycle of UI and game server. Accepted for MVP.

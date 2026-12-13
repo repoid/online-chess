@@ -1,138 +1,192 @@
-# ADR-0005 — Persistence: Repository Traits; File MVP → PostgreSQL; Redis Ephemeral-Only
+# ADR-0005 — Persistence: PostgreSQL Authoritative; File Adapter Dev/Test Only; No Redis
 
 - **Status:** Proposed
-- **Date:** 2026-12-08
+- **Date:** 2026-12-08 (rev. 2: 2026-12-13)
+- **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
+  append log, `record.json`, `UserRepository`/`SessionRepository`/
+  `MatchmakerRepository`, and a Redis ephemeral role.
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 3 §7
+  (persistence), §8 (transactions/idempotency), §13 (exclusions). Where this
+  ADR and `multiplayer.md` disagree, `multiplayer.md` wins.
 
 ## Context
 
-Durable data: users, sessions, games (history + active state for recovery).
-Ephemeral: presence, matchmaking, future event relay. Verified: sqlx 0.9.1
-(2026-11-18), redis 1.8.4 stable / 2.0.0-rc (redis-rs, BSD-3-Clause),
-tokio-tungstenite 0.30.0. The project brief requires provider switching to
-never silently destroy or overwrite data.
+Durable data in the initial release: **games only** — game record, seats,
+ordered move history, and command records (idempotency). Verified: sqlx 0.9
+workspace dependency. The project brief requires provider switching to never
+silently destroy or overwrite data.
+
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 3)
+supersedes the rev. 1 model:
+
+- The **append-only operation-envelope log** (`events.jsonl`, `game_events`
+  table, CRC framing, class-A/B/C recovery) is replaced by **relational
+  rows + transactions**: `games`, `game_players`, `game_moves`,
+  `game_commands` (`multiplayer.md` §6.5, §7.3).
+- **PostgreSQL is authoritative**; the file adapter is demoted to
+  **dev/test only** and single-process.
+- **Redis is excluded entirely** (§13) — no ephemeral role, no scaling role
+  in the initial release.
+- **Users/sessions/matchmaking persistence is deferred**: the initial release
+  authenticates behind the `SessionVerifier` abstraction with an in-memory
+  dev implementation (ADR-0009); matchmaking and ratings are excluded
+  (§13). `UserRepository`, `SessionRepository`, and `MatchmakerRepository`
+  are therefore **not** part of the initial schema.
 
 ## Decision
 
-### 1. Repository traits in `game-server`
+### 1. Repository abstraction in `game-server`
 
 ```text
-UserRepository      — users, credentials, guest flag
-SessionRepository   — session tokens, ws-ticket issuance bookkeeping
-GameRepository      — operation-envelope append (one or more events
-                      atomically, multiplayer.md §7.3), snapshot load,
-                      GameRecord upsert, query (finished games,
-                      unfinished-for-recovery)
-MatchmakerRepository— queue ops (MVP: in-memory impl)
+trait GameRepository: Send + Sync {
+  async fn create_game(...) -> Result<GameRecord, RepoError>
+  async fn load_game(game_id) -> Result<Option<GameRecord>, RepoError>
+  async fn list_open_games(...) -> Result<Vec<GameSummary>, RepoError>
+  async fn commit_transition(transition: Transition) -> Result<CommitResult, RepoError>
+      // the multiplayer.md §8.2 transaction, as one atomic unit
+  async fn record_command_result(...) -> Result<(), RepoError>
+}
 ```
 
-Async traits (`async-trait`); domain/session code depends only on traits.
-Adapters selected at startup by validated config + Cargo features
-(`storage-file` default, `storage-postgres`, later `matchmaker-redis`).
+`Transition` bundles the lifecycle change, move row(s), version bump,
+command outcome, and notification intent so the whole thing commits (or
+rolls back) together. Async trait (`async-trait`); domain/session code
+depends only on the trait. Domain models (`chess-models`) are kept separate
+from any DB row types inside the adapters. Both adapters implement the same
+trait; session logic never learns which adapter is active.
 
-### 2. MVP provider: files
+### 2. Schema v1 (PostgreSQL; mirrored by the file adapter document)
 
-- Layout: `<data>/users/`, `<data>/sessions/`, `<data>/games/<id>/events.jsonl`
-  + `record.json` on terminal state; a `_meta/format` file records layout
-  version.
-- Durability rules — **two write classes, per ADR-consistent model with
-   multiplayer.md §7.3**:
-   1. **`events.jsonl` appends** — guarded by a **per-game writer mutex**
-      (a registry keyed by game id): independent games persist concurrently;
-      per-`server_seq` ordering is guaranteed by the single `GameSession`
-      task, not by the lock. One framed record per **operation envelope**
-      (multiplayer.md §7.3: ≥1 events with consecutive seqs, e.g. outcome
-      D's `move` + `draw_claim_failed`): `<len>:<crc32>\t<json>\n` — length
-      **and** CRC-32 checksum both verified, alongside terminator, parse,
-      and the seq/version chain, before any record is folded. Recovery
-      (round 10, multiplayer.md §7.3 decision table): the log is validated
-      **read-only** first. **Any incomplete trailing envelope is preserved
-      byte-for-byte and the game is quarantined** — no automatic truncation
-      occurs under the initial file-backend policy. A complete record with
-      bad length/CRC/JSON/structure (class B), or any chain/semantic
-      inconsistency (class C), also fails the load with the file preserved
-      byte-for-byte and the game quarantined. Acknowledged history is never
-      silently truncated or discarded. (Round 8's "incomplete trailing
-      envelope ⇒ always truncate" rule and round 9's A-verifiable/A-ambiguous
-      split are superseded.) CRC-32 detects corruption; it is not an
-      anti-tampering guarantee.
-      `append_operation` is idempotent on `op_id` (identical retry ⇒
-      no-op returning persisted seqs; conflicting payload ⇒ loud
-      `error(persistence)`) — identical semantics in the PG provider.
-  2. **Record/snapshot/metadata replacement** (`record.json`, snapshot
-     cache, user/session files, `_meta/format`) — **atomic replacement**,
-     POSIX procedure:
-     1. write the temp file;
-     2. `fsync` the temp file — **content durability**;
-     3. `rename` temp → target — **atomic visibility**: readers see the old
-        or the new file, never a partial;
-     4. `fsync` the **parent directory** — **directory-entry durability**:
-        the rename is itself a directory mutation and only survives power
-        loss once the directory has been fsync'd. Without step 4, a power
-        cut can revert or lose the rename even though the file contents
-        were durable.
-     The three guarantees are deliberately distinct: *visibility* is
-     atomic on POSIX **and** Windows (`MoveFileExW(..., REPLACE_EXISTING)`);
-     *content durability* is `fsync`/`FlushFileBuffers` on both; *rename
-     durability* is the explicit step-4 directory fsync on POSIX, while on
-     Windows the directory entry is flushed by NTFS's own metadata/journal
-     handling — there is no separate directory-fsync call, so Windows
-     rename durability is **delegated to the filesystem's journaling and
-     is not claimed to equal the POSIX procedure**. No cross-platform
-     guarantee is overstated here.
-     Rename-based writes need no game-log lock and never block an
-     unrelated game's append.
-  Durability guarantee is unchanged from either model: the operation
-  envelope is fsync'd/committed before ack/broadcast (multiplayer.md
-  §7.2–7.3 — ack ⇒ whole operation durable; multi-event atomicity comes
-  from envelope framing / the PG transaction, not fsync alone). (An earlier revision said "single
-  global tokio mutex around all file IO"; that over-serialized independent
-  games and is superseded by this two-class model.)
-- Why files first: zero infrastructure for development and single-node
-  deployment; the JSONL event log is *exactly* the authoritative structure
-  the protocol already appends to; recovery-by-replay is trivial.
+Four tables — `games`, `game_players`, `game_moves`, `game_commands` — with
+the exact DDL, constraints, and invariant-enforcement table in
+`multiplayer.md` §7.3–§7.4. Summary of the enforcement model:
 
-### 3. Production provider: PostgreSQL (sqlx)
+| Invariant | Enforcement |
+|---|---|
+| `Finished ⇔ result IS NOT NULL` | `CHECK` constraint + transaction logic (§8.2 step 8) |
+| Move indices unique & ordered | `UNIQUE (game_id, ply)`; `ply` allocated under the game-row lock |
+| Monotonic version | compare-and-swap `UPDATE ... WHERE current_version = expected` |
+| Unique seats / one player per seat | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
+| Idempotency keys | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, mandatory because an app-level lookup alone is vulnerable to concurrent duplicates (§8.4) |
+| History ↔ version consistency | move row + `game_commands` row share `resulting_version`, inserted atomically in one transaction |
 
 - sqlx 0.9 with **SQLx migrations** (`sqlx::migrate!`, migrations checked in
   under `crates/game-server/migrations/`). No separate migration tool in MVP.
-- Schema v1: `users`, `sessions`, `games` (metadata + status + clocks),
-  `game_events` (append-only, `(game_id, seq)` unique, `op_id` per
-  operation envelope), `game_records`.
-- Transactions for atomic operations (finish + record + stats; and every
-  multi-event operation envelope — all its `game_events` rows insert in
-  one transaction, multiplayer.md §7.3).
-- `GameRepository::append_operation(envelope)` semantics identical across
-  providers — session logic never learns which adapter is active:
-  all-or-nothing per envelope (file: framed length+CRC record + fsync;
-  PG: one transaction), idempotent on `op_id`, loud on conflicting
-  duplicate (multiplayer.md §7.3).
+- Transactions for every mutating command follow the normative sequence in
+  `multiplayer.md` §8.2 (idempotency lookup → membership → lifecycle →
+  legality → expected-version check → locked candidate transition → atomic
+  persist → commit → publish).
+- **No distributed locks** (`multiplayer.md` §8.6): concurrency is controlled
+  by transactions + version CAS + unique constraints only.
 
-### 4. Redis: ephemeral roles only (later phase)
+### 3. File adapter (dev/test only)
 
-- Presence, matchmaking queue, cross-node event relay (multiplayer.md §9).
-- Redis *persistence* (RDB/AOF) is explicitly **not** a durability strategy
-  for game data; if Redis persistence mode is ever enabled it is a cache,
-  and the durable path remains PG/file. Documented caveat per the brief's
-  storage-provider rule.
+- **Layout:** one JSON document per game at `<data>/games/<game_id>.json`
+  containing the game record, players, ordered moves, and command records;
+  plus `<data>/_meta/format` (layout version + provider id). The rev. 1
+  `events.jsonl` / `record.json` split is superseded by whole-document
+  replacement.
+- **Atomic replacement** — POSIX procedure:
+  1. write the temp file;
+  2. `fsync` the temp file — **content durability**;
+  3. `rename` temp → target — **atomic visibility**: readers see the old or
+     the new file, never a partial;
+  4. `fsync` the **parent directory** — **directory-entry durability**: the
+     rename is itself a directory mutation and only survives power loss once
+     the directory has been fsync'd.
+
+  The three guarantees are deliberately distinct. *Visibility* is atomic on
+  POSIX **and** Windows (`MoveFileExW(..., REPLACE_EXISTING)`); *content
+  durability* is `fsync`/`FlushFileBuffers` on both; *rename durability* is
+  the explicit step-4 directory fsync on POSIX, while on Windows the
+  directory entry is flushed by NTFS's own metadata/journal handling — there
+  is no separate directory-fsync call, so Windows rename durability is
+  **delegated to the filesystem's journaling and is not claimed to equal the
+  POSIX procedure**. No cross-platform guarantee is overstated here.
+- **Corruption handling:** on load, validate the format-version header,
+  strict-parse the JSON, and check structural invariants (seat uniqueness,
+  ply uniqueness/contiguity, version consistency, `Finished ⇔ result`).
+  **Load fails; the file is preserved byte-for-byte; the game is
+  quarantined** (no session created); a structured report (game id, path,
+  failing check, expected-vs-actual) is logged. Recovery code **never**
+  truncates, rewrites, renames-away, or silently repairs; resuming requires
+  explicit operator action. (Carries forward the rev. 2 preservation policy
+  in simplified form; the CRC-framing/class-A-B-C log machinery is superseded
+  by whole-document atomic replacement.)
+- **Single-process limitation:** no cross-process locking; two server
+  processes sharing a data directory have undefined behavior. Documented,
+  not mitigated. **Config validation rejects the file adapter when the
+  production flag is set.**
+- **Restart recovery:** on boot, load games with non-terminal state and
+  reconstruct each deterministically — `ChessGame::reconstruct_from_fen(
+  initial_fen)` then apply each UCI in `ply` order (chess-core); the rebuilt
+  aggregate must equal the state the snapshot reports at `current_version`
+  (`multiplayer.md` §7.5).
+
+### 4. Retention
+
+- `game_commands` records are **retained alongside the game**. Finished games
+  are **retained indefinitely**; there is **no silent auto-deletion**.
+- **Pruning is deferred.** If introduced, it must not remove records within
+  the supported retry window: a client may retry an unacknowledged command
+  indefinitely, so a command record may only be pruned after it is
+  acknowledged **and** the game is archived — and archival is deferred, so in
+  the initial release **all command records are retained**
+  (`multiplayer.md` §7.6).
+- Archival (`Finished → Archived`) exists in the lifecycle but is **not
+  automated** in the initial release (owner decision, `multiplayer.md` §14).
 
 ### 5. Provider switching safety (the no-data-loss rule)
 
-- Selection is config (`STORAGE_PROVIDER`) + feature flag; both adapters
-  implement the same traits.
-- Providers **refuse to initialize** over an unrecognized/incompatible
-  layout (fail-fast with a clear error; never `create_dir_all` + overwrite).
+- Selection is config (`STORAGE_PROVIDER`); both adapters implement the same
+  trait; config validation rejects the file adapter under the production flag.
+- Providers **refuse to initialize** over an unrecognized/incompatible layout
+  (fail-fast with a clear error; never `create_dir_all` + overwrite).
 - Switching is an **explicit operator migration**: documented
-  `export file → postgres` / `import postgres → file` commands, versioned
-  formats, dry-run + checksum report. No implicit migration, ever.
+  `export file → postgres` commands, versioned formats, dry-run + checksum
+  report. No implicit migration, ever.
+
+## Why not other layouts
+
+- **File-first / JSONL event log (rev. 1)**: the append log's recovery
+  machinery (CRC framing, envelope classes, seq chains) duplicated what
+  relational constraints + transactions give for free, and the file backend
+  could not deliver the concurrency guarantees (§8.4) the protocol requires.
+  PostgreSQL is authoritative from the start; the file adapter survives only
+  as a zero-infrastructure dev/test convenience.
+- **Redis (any role)**: excluded in the initial release (`multiplayer.md`
+  §13). If ever reintroduced it is a cache/relay only; the durable path
+  remains PG. The rev. 1 "RDB/AOF is not a durability strategy" caveat is
+  retained as a standing rule but is currently moot.
+- **User/session/matchmaking tables now**: deferred with the real auth
+  provider (owner decision, ADR-0009) and excluded features (§13). Adding
+  them later is additive; no rework of the game tables.
 
 ## Consequences
 
-- MVP needs no running database for dev; `dx serve` + file provider works
-  out of the box.
+- Dev/test needs no running database: file adapter + in-memory verifier work
+  out of the box; PG tests follow the policy in `multiplayer.md` §12.1
+  (real PG preferred; documented fallback never claims to prove PG
+  concurrency).
 - sqlx compile-time-checked queries require a database at compile time or
   `SQLX_OFFLINE` mode — migrations + `.sqlx/` offline data committed.
 - No direct `tokio-tungstenite` dependency for serving: the WS upgrade runs
-  through `axum::extract::ws` (ADR-0006 D-1); tokio-tungstenite appears only
-  as a dev-dependency for E2E test clients (multiplayer.md §10).
-- Risk: file provider write amplification under load. Accepted (MVP scale;
-  PG is the escape hatch).
+  through `axum::extract::ws` (ADR-0006); tokio-tungstenite appears only as a
+  dev-dependency for E2E test clients (`multiplayer.md` §12).
+- Risk: file-adapter single-process limitation is a real constraint, accepted
+  because it is dev/test only and config-gated away from production.
+
+## Revision history
+
+- **rev. 1 (2026-12-08):** file-first MVP — `events.jsonl` append log with
+  CRC-framed operation envelopes, `record.json`, `UserRepository`/
+  `SessionRepository`/`MatchmakerRepository`, Redis ephemeral role, schema
+  `users`/`sessions`/`games`/`game_events`/`game_records`.
+- **rev. 2 (2026-12-13):** Phase 2 consolidation. PostgreSQL authoritative;
+  file adapter dev/test only (whole-document atomic replacement,
+  quarantine-on-corruption, single-process, config-gated); event log,
+  `record.json`, Redis, and user/session/matchmaking persistence removed;
+  schema reduced to `games`/`game_players`/`game_moves`/`game_commands`;
+  `GameRepository` trait with `commit_transition`; retention rules. Aligned
+  with `multiplayer.md` rev. 3 §7–§8, §12.1, §13. Status remains Proposed /
+  Pending Owner Approval.

@@ -1,18 +1,23 @@
 # Implementation Roadmap
 
-> Status: **Proposed — rev. 2** (post architecture review)
-> Rules: one phase at a time (`prompts/02-phase-execution.md`); phases below
-> deliberately separate **chess rules correctness**, **local play**,
-> **server-authoritative multiplayer**, **authentication**, **AI opponent**,
-> **platform hardening**, and **3D rendering**. The AI opponent is *not* a
+> Status: **Proposed — rev. 3** (Phase 2 consolidation, 2026-12-13) —
+> **pending owner approval; no milestone started.** The authoritative
+> server contract is [multiplayer.md](multiplayer.md) rev. 3; this roadmap
+> sequences it. Rules: one phase (or one bounded milestone) at a time
+> (`prompts/02-phase-execution.md`); phases below deliberately separate
+> **chess rules correctness**, **local play**, **server-authoritative
+> multiplayer**, **authentication**, **AI opponent**, **platform
+> hardening**, and **3D rendering**. The AI opponent is *not* a
 > prerequisite for the first playable multiplayer MVP.
 
 ## Phase map
 
 ```text
 P0 Foundation ─▶ P1 Chess core ─▶ P2 Local play (2D) ─▶ P3 Game-server base
-                                                            │
-P6 AI opponent (optional, post-MVP) ◀─ P5 Auth+PostgreSQL ◀─ P4 Multiplayer MVP ◀┘
+                                         M1 models/protocol ▶ M2 app
+                                         foundation ▶ M3 persistence ▶
+                                         M4 transport
+P6 AI opponent (optional, post-MVP) ◀─ P5 Auth provider ◀─ P4 Multiplayer MVP ◀┘
         │                                                      (browser E2E = MVP gate)
 P7 Platform hardening (desktop/mobile bundles, tickets)
 P8 3D renderer + assets (Bevy gate)   [P9 backlog: Redis scale, extras]
@@ -29,13 +34,16 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   targets; the two gating spikes run.
 - **Scope:** workspace membership — **explicit list, not globs:**
   `members = ["packages/api", "packages/desktop", "packages/mobile",
-  "packages/ui", "packages/web"]`. *Documented choice:* `crates/chess-core`
-  currently has **no manifest**, and a `crates/*` glob would match a
-  manifest-less directory (Cargo's glob behaviour there is an implementation
-  detail we choose not to rely on) — so P0 lists the five existing packages
-  explicitly, and each new crate (P1 `chess-core`, then `chess-models`,
-  `game-server`) is appended as a one-line explicit entry **together with
-  its manifest**. Then: `cargo fetch/build/check/test/fmt/clippy --workspace
+  "packages/ui", "packages/web"]`. *Documented choice:* a `crates/*` glob
+  was not relied on (Cargo's glob behaviour around manifest-less directories
+  is an implementation detail we choose not to rely on) — so P0 lists the
+  five existing packages explicitly, and each new crate is appended as a
+  one-line explicit entry **together with its manifest**. *(Historical
+  note: the manifest-less `crates/chess-core` state described here ended
+  during Phase 0 itself — the manifest and workspace membership landed in
+  commit `3b1d545`; the facade implementation followed in P1. Forward
+  crates follow the same rule: `chess-models` + `chess-protocol` at P3-M1,
+  `game-server` at P3-M2.)* Then: `cargo fetch/build/check/test/fmt/clippy --workspace
   --all-targets`; first `Cargo.lock` committed; CI workflow (fmt, clippy,
   test, per-target check); GitHub Actions matrix linux/macos/windows +
   wasm32 target add; record `dx` version. **Spikes:** S-S1 shared-state
@@ -69,14 +77,18 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > (K–K, K+B–K, K+N–K, K+B–K+B same bishop color), explicitly **not**
 > complete FIDE dead-position detection. The M5 aggregate is `ChessGame`
 > (the pre-M5 `GameState` was removed without an alias); identity/seats/
-> clocks remain deferred per D5a.
+> clocks remain deferred per D5a. Draw-claim **protocol** semantics were
+> re-specified in multiplayer.md rev. 3 §5.6 (the FIDE §9.5.3 penalty ledger
+> is dropped with clocks); the engine-level claim *detection* below is
+> unchanged, and server-side claim handling is tested at **P3-M2** per the
+> rev. 3 contract.
 
 - **Objective:** `crates/chess-core` complete and provably correct behind the
   facade over the approved rules library (ADR-0002).
 - **Scope:** facade types (`Position`, `Square`, `Piece`, `Color`, `Move`,
   `San`, `Uci`, FEN parse/print, `GameResult`, `GameStatus`, errors);
   **`GameHistory`** (Zobrist hashes per ply over the normalized
-  `RepetitionKey` — multiplayer.md §5.7; halfmove/fullmove counters,
+  `RepetitionKey` — multiplayer.md §5.6; halfmove/fullmove counters,
   repetition index); draw-rule policy (threefold/fifty-move are
   **claimable only** — current-position or intended-move claims; automatic
   fivefold/75-move/recognized FIDE 5.2.2 dead positions, **mate precedence
@@ -100,7 +112,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     **test: 75th move delivers mate ⇒ mate wins**.
   - **Repetition identity** (`RepetitionKey` = placement + side to move +
     castling availability + en-passant availability only where a legal
-    en-passant capture exists; multiplayer.md §5.7):
+    en-passant capture exists; multiplayer.md §5.6):
     - **castling**: identical placement/side/ep-availability but different
       castling availability ⇒ different keys (incl. rook shuttle
       out-and-back losing rights, then placement restored ⇒ **not** a
@@ -117,7 +129,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     - **sanity**: side-to-move difference ⇒ different keys; halfmove/
       fullmove-counter-only difference ⇒ equal keys (fifty-move reads the
       halfmove clock separately).
-  - **Draw-claim detection** (engine-level per multiplayer.md §5.7 —
+  - **Draw-claim detection** (engine-level per multiplayer.md §5.6 —
     current-position and intended-move modes; simulated on a copy of
     `GameHistory`; FIDE §9.5):
     - threefold claim in the **current position** ⇒ detected/granted;
@@ -135,10 +147,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
       claim;
     - **checkmate takes precedence over the 75-move rule** (75th move
       delivers mate ⇒ mate wins).
-    (Protocol-level outcome flows A–D — event emission, persistent
-    +2 min penalty ledger, `server_seq`/`pos_version`/`game_version`
-    rules, operation-envelope atomicity, reconnect replay — are
-    server-side and tested at **P3**.)
+    (Protocol-level claim handling — granted/inadmissible evaluation
+    (`CommandAck::DrawClaimResult`, §5.6), version bump, transaction
+    atomicity, reconnect resync — is server-side and tested at **P3-M2**
+    per multiplayer.md rev. 3. The rev. 2 outcome-A–D flows, +2 min penalty
+    ledger, and three-version rules are superseded — multiplayer.md §1.2.)
   - Facade boundary test: no third-party type appears in any public signature
     (`cargo public-api` or manual review gate).
 - **Tests:** all of the above; perft run in CI (d5 startpos ≈ seconds).
@@ -168,126 +181,193 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   into online features (explicitly out).
 ---
 
-## P3 — Game-server foundation (headless)
+## P3 — Game-server foundation (headless) — milestones M1–M4
+
+> Contract: [multiplayer.md](multiplayer.md) **rev. 3** (authoritative).
+> Milestone IDs `P3-M1…P3-M4` are the canonical server-milestone labels
+> already referenced by multiplayer.md rev. 3 (§4.6, §9.5, §12.1) and by
+> ADR-0005 rev. 2 / ADR-0009; see
+> [Milestone mapping](#milestone-mapping-rev-2--rev-3) for how the rev. 2
+> monolith phase and the provisional Phase-2 task labels (P2-1…P2-3) map
+> onto them. **No competing roadmap is introduced.**
+> Status: **not started** — each milestone begins only with the approvals
+> listed under Cross-phase rules.
 
 - **Objective:** authoritative game server works end-to-end with **no UI**:
-  two scripted clients play a complete game over WebSockets.
-- **Scope:** `crates/chess-models` (protocol envelopes, events, DTOs);
-  `crates/game-server` (`GameRegistry`, `GameSession`, command pipeline
-  §5.4, idempotency, clocks incl. recovery clamp + §9.5.3 penalty ledger,
-  `EventSink`, file storage provider with operation-envelope appends,
-  crash recovery/replay, ticket store); `packages/web` server
+  two scripted clients play a complete game over WebSockets, persisted
+  transactionally in PostgreSQL, with reconnect and snapshot resync.
+  Out of scope entirely (§13): clocks, spectators, chat, matchmaking
+  service, Redis.
+
+### P3-M1 — Models & protocol crates
+
+- **Scope:** `crates/chess-models` — pure-data DTOs only (`GameId`,
+  `PlayerId`, lifecycle state, seat/color, draw-offer state, game summary,
+  snapshot); **no `chess-core` dependency** (multiplayer.md §2 rule 1;
+  conversion lives in `game-server`, ADR-0003 wiring rules).
+  `crates/chess-protocol` — `.proto` definitions (`ClientMessage`/
+  `ServerMessage` oneofs, §4.2), `prost-build` in `build.rs`, committed
+  generated types, versioning rules §4.5; build documentation pinning the
+  required `protoc` version (§4.6 — owner decision #2).
+- **Dependencies:** P0, P1; ADR-0003 rev. 2 + ADR-0006 rev. 3 approvals.
+- **Acceptance:** workspace builds with `protoc` present (dev + CI);
+  Protobuf round-trip + compatibility-rule tests green (§12 row 1);
+  dependency-direction check green (`chess-models` has no internal deps;
+  `chess-protocol` has no internal deps); CI **protobuf-check** job green
+  (generated code matches `.proto`; wrong/missing `protoc` fails the job).
+- **Exclusions:** no server logic, no persistence, no transport, no
+  `chess-core` re-export or rule re-implementation.
+
+### P3-M2 — Application foundation (game-server, in-memory)
+
+- **Scope:** `crates/game-server` skeleton: `GameRegistry`, per-game
+  session task, command pipeline application logic (§8.2 steps 4–7:
+  membership, lifecycle, turn, expected-version, idempotency), lifecycle
+  state machine §5.1 (`WaitingForPlayers → Ready → Active → Finished →
+  Archived`), seats/participation §5.2 (exactly two seats; disconnect
+  never forfeits), draw-offer application state §5.5 (offers/cancel/accept/
+  decline by seated players only, no expiry, accepted move cancels pending
+  offer), draw-claim evaluation §5.6 (granted/inadmissible; automatic
+  draws), single monotonic game version §6.1, typed error taxonomy §10
+  (stable set: `UNAUTHENTICATED`, `NOT_AUTHORIZED`, `GAME_NOT_FOUND`,
+  `GAME_FULL`, `SEAT_TAKEN`, `GAME_NOT_ACTIVE`, `NOT_YOUR_TURN`,
+  `STALE_VERSION`, `ILLEGAL_MOVE`, `DUPLICATE_COMMAND`,
+  `DRAW_OFFER_NOT_PENDING`, `INVALID_COMMAND`,
+  `PROTOCOL_VERSION_UNSUPPORTED`, `INTERNAL_ERROR`), chess-core
+  integration + **all** model↔core↔protocol conversions (§2 rule 3),
+  `security` module with the `SessionVerifier`/`AuthProvider` abstraction
+  (§9.1) plus the in-memory dev/test implementation behind a dev/test
+  feature (§9.3), seeded test players (dev/test only), in-memory repository
+  implementation for tests.
+- **Dependencies:** P3-M1; ADR-0003/0006/0009 approvals. The real auth
+  provider is **not** required at this milestone (§9.5, owner decision #1).
+- **Acceptance:** unit matrix green (§12 rows 2, 4, 5): command-pipeline
+  rejection matrix (membership/lifecycle/turn/version/idempotency), every
+  invalid draw-offer transition, claim granted/inadmissible + automatic
+  draws, version CAS + monotonicity (§6.1), error mapping (§10), lifecycle
+  transitions incl. both resignation and checkmate paths.
+- **Exclusions:** no persistence (in-memory only), no transport, no clocks
+  or penalty ledger (dropped with clocks, §13).
+
+### P3-M3 — Persistence (PostgreSQL + file adapter)
+
+- **Scope:** `GameRepository` trait (§7.2); PostgreSQL adapter + SQLx
+  migrations for the §7.3 schema (`games`, `game_players`, `game_moves`,
+  `game_commands`) with the §7.4 constraints (unique seats, unique
+  `(game_id, player_id, command_id)`, ply constraint); `commit_transition`
+  implementing the full §8.2 transaction sequence (idempotency lookup,
+  membership/lifecycle/legality/expected-version checks, row lock, CAS,
+  atomic multi-table insert, commit, then publish); file adapter per §7.7
+  (whole-document atomic replacement, corruption detection, quarantine —
+  dev/test only); deterministic reconstruction (§7.5) + restart recovery;
+  retention rules §7.6/§7.8 (finished games retained indefinitely — no
+  archival automation, owner decision #3); PG test policy §12.1.
+- **Dependencies:** P3-M2; ADR-0005 rev. 2 approval.
+- **Acceptance:** §12 rows 3, 6 green: transaction atomicity (any
+  mid-transaction failure ⇒ no rows visible, no broadcast, no accepted
+  ack — §8.5); seat uniqueness; idempotency-key replay returns the stored
+  ack, different payload ⇒ `DUPLICATE_COMMAND`; concurrent CAS loser ⇒
+  `STALE_VERSION`; concurrent duplicate insert ⇒ DB unique-constraint
+  backstop (§8.4); same-payload replay after ack loss is a no-op; file-
+  adapter corruption ⇒ quarantine with the file byte-for-byte unchanged
+  and no session created; restart reconstructs every non-terminal game
+  from durable state (§7.5). Test report states which guarantees were
+  validated against **real PostgreSQL** vs the documented fallback (§12.1).
+- **Exclusions:** no `game_events` table (§6.5 — 4-point rationale;
+  audit/event replay deferred); no `events.jsonl`, operation envelopes, or
+  CRC framing (superseded, §1.2); no Redis (§11.2).
+
+### P3-M4 — WebSocket transport & production-readiness gate
+
+- **Scope:** axum `GET /ws/game` route (subprotocol `chess.v1.protobuf`,
+  upgrade-time authentication via `SessionVerifier` §9.2, single-use
+  ticket path `?ticket=` for WebViews §9.2.2 with log-redaction hygiene);
+  snapshot/subscribe race mechanism (§6.3); logical-subscription fan-out
+  per `(game_id, player_id)` with multi-device support (§6.4 — no
+  `replaced` event; disconnect never forfeits); `ConnectionReady`;
+  commit-then-publish ordering (§8.2 step 10 → 11); `packages/web` server
   composition root (custom axum router + `DioxusRouterExt` mount +
-  `/ws/game` + `/healthz`); guest identity only (no accounts — anonymous
-  session cookies); integration test harness.
-- **Dependencies:** P1, P0; ADR-0001/0005/0006.
-- **Files/crates:** `crates/chess-models`, `crates/game-server`,
-  `packages/web` (server feature), `packages/api` (game server functions).
-- **Acceptance:** integration + E2E suites green: auth matrix (cookie ok,
-  ticket ok/replay/expired), full game to mate via two WS clients,
-  reconnect with delta sync, server-restart recovery (snapshot resync +
-  clock clamp), envelope-framing/recovery tests (multiplayer.md §7.3
-  round-10 table: **class A** incomplete final envelope quarantined with
-  file byte-for-byte unchanged; complete final envelope with bad CRC or bad
-  JSON (class B), earlier-envelope corruption followed by valid records
-  (class B/C), and valid-CRC chain inconsistency (class C) all fail the
-  load with the file byte-for-byte unchanged and no writer/session created;
-  valid log + partial tail recovers all prior ops but preserves the tail
-  (class A); every acknowledged operation present after recovery;
-  duplicate `op_id` idempotent/conflict cases), duplicate-cmd and evicted-dup
-  tests, fsync-before-ack ordering test.
-  **Draw-claim outcome flows (multiplayer.md §5.7, FIDE §9.5)** — version
-  semantics per §5.2 (`server_seq` +1 per persisted event; `pos_version`
-  = applied moves only; `game_version` = +1 per committed operation that
-  changed non-position state, at most +1 per envelope):
-  - **A** successful claim, **both modes** (current-position and
-    intended-move; threefold and fifty-move): game ends as a draw;
-    **board, castling rights, ep square, halfmove counter, history, and
-    `pos_version` unchanged**; **no `move` event appended** — single
-    terminal `draw_claimed` event (`server_seq` +1, `game_version` +1)
-    with the intended move, if any, as metadata;
-  - **B** inadmissible (illegal intended move / wrong player): `error`
-    ack carrying the **current triple** (`current_server_seq`/
-    `current_pos_version`/`current_game_version`, no `applied_*`, never
-    incremented values), **no event appended** — `server_seq`,
-    `pos_version`, `game_version`, and board all unchanged; client
-    distinguishes rejected (B) from stale by error code and resyncs by
-    delta only if the triple is ahead of its watermark (§5.5);
-  - **C** failed current-position claim: only the `draw_claim_failed`
-    record event; **no board change, `pos_version` unchanged**
-    (`server_seq` +1, `game_version` +1); opponent +2 min via the penalty
-    ledger;
-  - **D** failed intended-move claim with a legal move: the move **is
-    applied exactly once** (`move` event, `pos_version` +1 exactly once)
-    + `draw_claim_failed` record event, persisted as **one operation
-    envelope** with consecutive `server_seq` values (+2 total,
-    `game_version` +1); opponent +2 min via the penalty ledger;
-  - `server_seq` advances by exactly 1 for **every** persisted event
-    across a mixed-operation game (moves, claims A/C/D, record events,
-    `clock_penalty_applied`), gapless and monotonic;
-  - **clock-penalty deferral**: claim/outcome C-D penalties recorded with
-    clocks disabled stay `pending` in the ledger across restart, replay,
-    and reconnect (snapshot carries the ledger); enabling clocks catches
-    up via persisted `clock_penalty_applied` events **exactly once**
-    (second restart does not re-apply; crash mid-catch-up resumes the
-    still-pending suffix only; resubmitted claim `cmd_id`s — in-session
-    cache or rebuilt-on-recovery index — never mint a second penalty);
-    no-clock games record `waived_no_clock` (documented MVP deviation,
-    multiplayer.md §5.7);
-  - **outcome-D crash recovery at every boundary** (multiplayer.md §7.3):
-    crash before persist / mid-envelope (**class A**: incomplete
-    trailing framed record preserved whole, game quarantined, or uncommitted tx) ⇒
-    neither event visible, claim re-submittable; crash after persist before ack / after
-    ack ⇒ both events recovered, ack loss loses nothing, duplicate
-    resubmission cannot re-apply the move;
-  - reconnect (delta and snapshot paths) reproduces each outcome's exact
-    event flow and result, with identical `pos_version`/`game_version`/
-    penalty-ledger state after recovery as in live folding (snapshot
-    `as_of_server_seq` on an envelope boundary).
-- **Tests:** multiplayer.md §10 integration + E2E rows.
-- **Risks:** axum WS under `dx serve` proxying (P0 spike mitigates);
-  file-provider fsync latency (accepted, per ADR-0005).
+  `/healthz`); E2E harness with two real WS clients (`tokio-tungstenite`
+  as dev-dependency only, §3).
+- **Dependencies:** P3-M2 + P3-M3; ADR-0001 approval.
+- **Acceptance:** §12 rows 7–8 green: upgrade auth matrix (cookie ok,
+  ticket ok, ticket replay ⇒ rejected, expired ticket ⇒ rejected);
+  full game to checkmate over two WS clients; drop/reconnect with snapshot
+  resync from the client watermark (§6.2); multi-device fan-out delivers
+  committed state changes to all subscriptions; server restart ⇒
+  reconnect + snapshot consistent with durable state; duplicate
+  `command_id` after ack loss handled idempotently.
+- **Owner gate:** P3-M4 may be built and tested against the in-memory
+  verifier, but **production readiness additionally requires the resolved
+  real auth provider** (owner decision #1, §9.5, ADR-0009).
+
+- **Files/crates (all of P3):** `crates/chess-models`,
+  `crates/chess-protocol`, `crates/game-server`, `packages/web` (server
+  feature), `packages/api`.
+- **Risks:** axum WS under `dx serve` proxying (P0 spike S-S1 mitigates);
+  PostgreSQL availability in CI (§12.1 documented fallback); protoc/prost
+  version drift (protobuf-check job + pinned version docs); ticket-issuance
+  coupling with the future real provider (abstraction per ADR-0009).
 
 ## P4 — Multiplayer MVP (playable, 2D, browser E2E)
 
 - **Objective:** **MVP milestone** — two humans play a complete standard
   game online from two browsers, with reconnect and resync.
-- **Scope:** online lobby (create/join by link/code, spectator join),
-  `GameConnection` client state machine in `packages/ui`, online board mode
-  wired to the WS pipeline (optimistic apply + rollback), clocks displayed,
-  resign/draw-agreement, **browser E2E suite** (two contexts, full game,
-  refresh-reconnect); minimal guest profile display.
-- **Dependencies:** P2 (board stack), P3 (server).
+- **Scope:** online lobby (private create + join by shared `game_id` —
+  the UUID invite is the join secret, owner decision #5; a lobby list is
+  an optional convenience), `GameConnection` client state machine
+  (`Connecting → Ready → Syncing → Live`, §6.6) in `packages/ui`, online
+  board mode wired to the WS pipeline (optimistic apply + rollback,
+  version-gap resync via `RequestSync` from the client watermark, §6.2),
+  draw offer / response / cancel UI (§5.5), chess-rule draw claims
+  (§5.6), resignation, reconnection after refresh (persisted
+  `(game_id, last_applied_version)`), minimal guest profile display,
+  **browser E2E suite** (two contexts, full game, refresh-reconnect).
+- **Dependencies:** P2 (board stack), P3 (server, incl. P3-M4).
 - **Files/crates:** `packages/ui`, `packages/web`, `packages/api`.
 - **Acceptance:** two browsers play to checkmate; refresh mid-game resumes
-  via `hello.last_seq` (delta path); clock expiry ends the game correctly on
-  both sides; opponent disconnect shows grace/pause and resumes; **browser
-  E2E green in CI** (headless Chromium, two contexts).
-- **Tests:** multiplayer.md §10 (browser E2E row) + controller rollback
+  via `RequestSync` from the watermark (§6.2/§6.6); draw offer round-trip
+  (offer → accept ⇒ `Finished(draw)`; decline; cancel; an accepted move
+  cancels a pending offer); resignation ends the game for the opponent;
+  opponent disconnect does **not** forfeit (no clocks, §5.2) and the game
+  resumes on reconnect; multi-device: the same player from two devices
+  stays in sync via one subscription (§6.4); **browser E2E green in CI**
+  (headless Chromium, two contexts).
+- **Exclusions:** spectators, clocks, chat (§13).
+- **Tests:** multiplayer.md §12 browser-E2E row + controller rollback
   tests.
 - **Risks:** optimistic-move divergence handling; WS cookie behavior in the
   dev proxy (P0 spike); E2E flakiness (deterministic seeds, health gates).
 
-## P5 — Authentication and accounts (PostgreSQL)
+## P5 — Real authentication provider and accounts
 
-- **Objective:** registered accounts, secure sessions, durable production
-  storage — without changing the protocol.
-- **Scope:** Argon2id credentials, registration/login/logout, guest→user
-  upgrade path, session repository; PostgreSQL provider + SQLx migrations +
-  `.sqlx` offline data; export/import tooling (file↔PG, checksummed,
-  dry-run); provider-switch safety tests.
-- **Dependencies:** P3 (repos exist), P4 (product value).
+> PostgreSQL moved **earlier**: the PG adapter, migrations, and the §8.2
+> transaction sequence land in **P3-M3** (multiplayer.md rev. 3 §7.1/§11.1
+> make PostgreSQL authoritative from the first production deployment).
+> P5 is now the **auth-provider** phase only.
+
+- **Objective:** registered accounts and a real session provider behind
+  the existing `SessionVerifier`/`AuthProvider` abstraction (ADR-0009,
+  §9.1) — **without changing the protocol** and without re-plumbing
+  persistence.
+- **Dependencies:** P3-M4 (transport + ticket issuance exist), P4
+  (product value); **owner decision on the real provider** (§14 #1,
+  ADR-0009) is the phase's entry gate.
+- **Scope:** provider integration (registration/login/logout, session
+  lifecycle) implementing `AuthProvider`; session store; guest→user
+  upgrade path; credential storage per the chosen provider (e.g. Argon2id
+  if password-based — proposal, not a decision); WebView ticket issuance
+  (§9.2) needs no change beyond swapping the verifier implementation.
 - **Files/crates:** `packages/api` (auth server functions),
-  `crates/game-server` (PG adapter, migrations, tooling), `packages/ui`
-  (auth screens).
-- **Acceptance:** register→login→play→relog→game history persists; session
-  revocation works; WS upgrade works via cookie and via ticket; migration
-  tool dry-run + checksum report verified on a fixture dataset; provider
-  refuses foreign layout (negative test).
-- **Tests:** auth unit/integration, session lifecycle, PG adapter parity
-  tests (same suite runs against file and PG).
-- **Risks:** sqlx offline mode friction; migration drift (single source:
-  checked-in migrations only).
+  `crates/game-server` (`security` module), `packages/ui` (auth screens).
+- **Acceptance:** register→login→play→relog→game history persists (PG,
+  from P3-M3); session revocation works; WS upgrade works via cookie and
+  via ticket against the **real** provider; the in-memory verifier is
+  rejected under the production flag (§9.3).
+- **Tests:** auth unit/integration, session lifecycle, provider-swap
+  safety (abstraction and protocol unchanged).
+- **Risks:** provider choice unresolved (owner gate); session-store
+  migration path from the dev verifier.
 ---
 
 ## P6 — AI opponent integration (post-MVP, optional capability)
@@ -359,24 +439,63 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 ## P9 — Backlog (not scheduled)
 
-Redis presence/matchmaking scale-out (multiplayer.md §9 seams), cross-node
-relay, player ratings, correspondence controls, chat, spectator features,
-analysis board (engine-backed), i18n. Each is promoted to a phase only with
-its own acceptance criteria.
+Redis presence/matchmaking scale-out (multiplayer.md §11.2 seams — Redis
+is **excluded from the initial release**, §13; revisit only with owner
+approval), cross-node relay, player ratings, correspondence controls, chat,
+spectator features, clocks + any future claim-penalty policy, analysis
+board (engine-backed), i18n. Each is promoted to a phase only with its own
+acceptance criteria.
 
 ---
 
 ## Cross-phase rules
 
-- Every phase ends with: `cargo fmt --all --check`,
+- Every phase (and every P3 milestone) ends with: `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets --all-features`,
   `cargo test --workspace`, `dx check` (where applicable) — all green.
 - One phase (or one bounded milestone) per execution
   (`prompts/02-phase-execution.md`).
-- Approval gates: **P0** requires ADR approvals (0001–0008, review-notes
-  table); **P1** requires the ADR-0002 library decision specifically;
-  **P6** requires the ADR-0008 engine decision specifically. Neither
-  licensing decision may be assumed from earlier documents.
+- Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
+  time); **P1** required the ADR-0002 library decision specifically;
+  **P3** requires, per milestone: M1 — ADR-0003 rev. 2 + ADR-0006 rev. 3;
+  M2 — ADR-0009 (+ ADR-0003/0006 rev. 3 carried); M3 — ADR-0005 rev. 2;
+  M4 — ADR-0001; **P3-M4 production readiness** additionally requires the
+  resolved real auth provider (owner decision #1, multiplayer.md §9.5,
+  ADR-0009); **P5** requires the provider owner decision (§14 #1);
+  **P6** requires the ADR-0008 engine decision specifically. Current ADR
+  statuses (2026-12-13): 0002 and 0007 **Approved**; 0001, 0003 (rev. 2),
+  0004, 0005 (rev. 2), 0006 (rev. 3), 0008, 0009 **Proposed** — recorded
+  in review-notes round 12. No licensing or engine decision may be assumed
+  from earlier documents.
 - The browser E2E multiplayer test is a **P4 (MVP) gate**, not deferred to a
   later phase; P7 re-runs it against bundled WebView targets where feasible.
   **P6** requires ADR-0008.
+
+---
+
+## Milestone mapping (rev. 2 → rev. 3)
+
+The Phase 2 consolidation task used provisional labels (P2-1…P2-3) for the
+server work; multiplayer.md rev. 3 references `P3-M1…P3-M4`. This
+roadmap's **P0–P9 numbering is canonical**; rev. 2's phase structure is
+preserved and P3 is subdivided into the milestones multiplayer.md rev. 3
+already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
+**No competing roadmap is introduced.**
+
+| Rev. 2 / provisional label | Roadmap rev. 3 | What changed |
+|---|---|---|
+| P2-1 — models & protocol envelopes | **P3-M1** | `chess-models` becomes pure data (no `chess-core` dep); envelopes move out of models into new `crates/chess-protocol` (Protobuf over `prost-build`, committed generated code, protobuf-check CI job, pinned `protoc` docs) |
+| P2-2 — app foundation | **P3-M2** | clocks, penalty ledger, `EventSink`, JSON envelopes dropped (§13); draw-offer policy §5.5 + claim granted/inadmissible §5.6 replace the rev. 2 outcome-A–D flows; auth behind the `SessionVerifier`/`AuthProvider` abstraction (ADR-0009) |
+| P2-3 — persistence | **P3-M3** | `events.jsonl` / operation envelopes / CRC framing / round-10 classes A–C replaced by the relational schema (§7.3) + §8.2 transaction sequence; PostgreSQL authoritative (moved forward from rev. 2 P5); no `game_events` table (§6.5) |
+| — (new) | **P3-M4** | WebSocket transport (`/ws/game`, subprotocol `chess.v1.protobuf`, upgrade-time auth, ticket path) + production-readiness gate; the real auth provider is the owner decision that closes it |
+| rev. 2 P4 — MVP (spectators, clocks, `hello.last_seq`) | **P4** | spectators/clocks removed; draw-offer/claim/resignation UX, §6.6 client state machine, `RequestSync` watermark resync added; MVP definition (two browsers, reconnect, browser E2E gate) unchanged |
+| rev. 2 P5 — accounts + PostgreSQL | **P3-M3 + P5** | PostgreSQL moved to P3-M3; P5 becomes the real auth provider + account lifecycle only |
+| rev. 2 P9 — Redis scale-out | **P9** | Redis excluded from the initial release (§13); remains an unscheduled backlog seam (§11.2) |
+
+## Revision history
+
+| Rev | Date | Change |
+|---|---|---|
+| 1 | 2026-12 | Initial phase plan P0–P9. |
+| 2 | 2026-12 | Post architecture review (rounds 1–11): P3 monolith with envelopes/penalty ledger; P5 accounts + PostgreSQL. |
+| 3 | 2026-12-13 | Phase 2 consolidation per multiplayer.md rev. 3: P3 split into P3-M1…M4 with per-milestone scope/dependencies/acceptance/exclusions; P4 rewritten (spectators/clocks dropped, §5.5/§5.6/§6.2/§6.6 flows); P5 becomes real auth provider only (PostgreSQL moved to P3-M3); P9 Redis marked excluded; approval gates extended to ADR-0009 + §9.5 owner gate; P1 draw-claim references updated §5.7→§5.6 with status note; milestone mapping table added. Status remains Proposed / pending owner approval. |

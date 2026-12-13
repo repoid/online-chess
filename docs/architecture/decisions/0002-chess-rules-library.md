@@ -77,7 +77,7 @@ it.
   `r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1`,
   plus castling/ep/promotion/repetition (incl. repetition-identity:
   normalized `RepetitionKey`, castling-availability and
-  legal-en-passant-availability cases — multiplayer.md §5.7)/
+  legal-en-passant-availability cases — multiplayer.md §5.6)/
   75-move-mate-precedence suites.
   Any gap ⇒ facade implements it; any perft failure ⇒ decision reopens
   (fallback: shakmaty with owner's explicit GPL acceptance, or `chess`).
