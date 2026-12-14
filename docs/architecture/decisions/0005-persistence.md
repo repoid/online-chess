@@ -65,7 +65,7 @@ the exact DDL, constraints, and invariant-enforcement table in
 |---|---|
 | `Finished ⇔ result IS NOT NULL` | `CHECK` constraint + transaction logic (§8.2 step 10) |
 | Move indices unique & ordered | `UNIQUE (game_id, ply)`; `ply` allocated under the game-row lock |
-| Monotonic version | compare-and-swap `UPDATE ... WHERE current_version = expected` |
+| Monotonic version | compare-and-swap `UPDATE ... WHERE current_version = expected` — defensive persistence safeguard against unexpected concurrent modification; the normal stale-command rejection is the step-9 expected-version check against the locked row (`multiplayer.md` §8.3) |
 | Unique seats / one player per seat | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
 | Idempotency keys | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, mandatory because an app-level lookup alone is vulnerable to concurrent duplicates; the post-lock re-lookup (§8.2 step 5) closes the retry race, the constraint is the defensive backstop; a `23505` violation aborts the transaction, which is rolled back and re-run in a fresh transaction with the idempotency lookup (§8.4) |
 | History ↔ version consistency | move row + `game_commands` row share `resulting_version`, inserted atomically in one transaction |
@@ -115,6 +115,14 @@ the exact DDL, constraints, and invariant-enforcement table in
   is no separate directory-fsync call, so Windows rename durability is
   **delegated to the filesystem's journaling and is not claimed to equal the
   POSIX procedure**. No cross-platform guarantee is overstated here.
+- **Read-modify-write serialization:** every mutating command serializes
+  its full cycle — document load, idempotency lookup, validation,
+  candidate-transition computation, and the atomic replacement above —
+  under the process-local per-game keyed mutex of
+  `multiplayer.md` §8.6/§8.7 (the file adapter's counterpart of the
+  PostgreSQL row lock). Single-process only: **no PostgreSQL transaction
+  semantics and no cross-process guarantee** (single-process limitation
+  below).
 - **Corruption handling:** on load, validate the format-version header,
   strict-parse the JSON, and check structural invariants (seat uniqueness,
   ply uniqueness/contiguity, version consistency, `Finished ⇔ result`).

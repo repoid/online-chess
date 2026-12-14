@@ -265,7 +265,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 - **Acceptance:** unit matrix green (§12 rows 2, 4, 5): command-pipeline
   rejection matrix (membership/lifecycle/turn/version/idempotency), every
   invalid draw-offer transition, claim granted/inadmissible + automatic
-  draws, version CAS + monotonicity (§6.1), error mapping (§10), lifecycle
+  draws, expected-version validation + monotonic version progression
+  (§6.1) under the per-game keyed mutex — **no SQL CAS testing at this
+  milestone; the SQL compare-and-swap is required and tested in P3-M3**
+  (§8.7) — error mapping (§10), lifecycle
   transitions incl. both resignation and checkmate paths; **concurrent
   identical-retry scenario** (§12 Concurrency row) exercised against the
   in-memory serialization: two identical commands for one game — the first
@@ -288,16 +291,21 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   transaction; original `command_id`/payload preserved) and
   unique-constraint recovery (rollback + fresh transaction with
   idempotency lookup); file adapter per §7.7
-  (whole-document atomic replacement, corruption detection, quarantine —
-  dev/test only); deterministic reconstruction (§7.5) + restart recovery;
+  (whole-document atomic replacement, per-game read-modify-write
+  serialization under the keyed mutex — load, idempotency lookup,
+  validation, transition computation, atomic replacement — single-process,
+  dev/test only; corruption detection, quarantine); deterministic
+  reconstruction (§7.5) + restart recovery;
   retention rules §7.6/§7.8 (finished games retained indefinitely — no
   archival automation, owner decision #3); PG test policy §12.1.
 - **Dependencies:** P3-M2; ADR-0005 rev. 2 approval.
 - **Acceptance:** §12 rows 3, 6 green: transaction atomicity (any
   mid-transaction failure ⇒ no rows visible, no broadcast, no accepted
   ack — §8.5); seat uniqueness; idempotency-key replay returns the stored
-  ack, different payload ⇒ `DUPLICATE_COMMAND`; concurrent CAS loser ⇒
-  `STALE_VERSION`; **concurrent identical retries** (same
+  ack, different payload ⇒ `DUPLICATE_COMMAND`; concurrent stale command ⇒
+  `STALE_VERSION` (step-9 expected-version check), and the step-11 SQL
+  compare-and-swap is tested as the defensive persistence safeguard
+  (§8.3); **concurrent identical retries** (same
   `(game_id, player_id, command_id)` + payload): the first commits, the
   second **replays the original stored result — not `STALE_VERSION`**
   (post-lock re-lookup, §8.2 step 5), with exactly one move and one

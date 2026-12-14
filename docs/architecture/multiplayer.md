@@ -13,7 +13,7 @@
 This document is the **single authoritative contract** for server-authoritative
 multiplayer (Phase 2 / roadmap P3–P4). It consolidates and supersedes the
 rev. 2 protocol, persistence, clock, and synchronization designs; the round
-history lives in [review-notes.md](review-notes.md) (rounds 3–16) and is not
+history lives in [review-notes.md](review-notes.md) (rounds 3–17) and is not
 reproduced here. Where rev. 2 and this document disagree, **this document
 wins**; rev. 2 text that survived the consolidation is noted in §15.
 
@@ -685,6 +685,14 @@ game_commands(
   over the target → `fsync`(parent dir) (POSIX; the Windows equivalent and
   its caveats are documented in ADR-0005 rev. 2). Rename is atomic on both
   platforms; explicit directory-entry durability is POSIX-only.
+- **Read-modify-write serialization:** every mutating command serializes
+  its full read-modify-write cycle — document load, idempotency lookup
+  (§8.2 steps 2 and 5), validation, candidate-transition computation, and
+  the atomic replacement above — under the **process-local per-game keyed
+  mutex (or equivalent)** of §8.6/§8.7, the file adapter's counterpart of
+  the PostgreSQL row lock. The mutex provides **no PostgreSQL transaction
+  semantics and no cross-process guarantee** (single-process limitation
+  below); it serializes within one server process only.
 - **Corruption detection:** on load, validate the format-version header,
   strict-parse the JSON, and check structural invariants (seat uniqueness,
   ply uniqueness/contiguity, version consistency, `Finished ⇔ result`).
@@ -696,7 +704,8 @@ game_commands(
   carries forward the rev. 2 preservation policy in simplified form — the
   CRC-framing/class-A-B-C log machinery is superseded by whole-document
   atomic replacement.)
-- **Single-process limitation:** no cross-process locking; two server
+- **Single-process limitation:** no cross-process locking — the per-game
+  keyed mutex above serializes within one server process only; two server
   processes sharing a data directory have undefined behavior. Documented,
   not mitigated.
 - **Restart recovery:** on boot, load games with non-terminal state and
@@ -772,7 +781,8 @@ expected-version check and return `STALE_VERSION` instead of replaying the
 stored result (§8.4). Step 10 computes the candidate transition from the
 locked current state. Step 11 makes the transition, move history, version
 bump, command result, and notification intent **atomic**; its compare-and-
-swap is a retained concurrency safeguard — zero rows affected ⇒
+swap is a defensive persistence safeguard against unexpected concurrent
+modification of the game row (§8.3) — zero rows affected ⇒
 `STALE_VERSION`, rollback — even though the step-4 lock already serializes
 per-game commands, and the `UNIQUE (game_id, player_id, command_id)`
 constraint remains the final backstop against concurrent duplicate insertion
@@ -783,8 +793,8 @@ publication happen only after the commit (§8.5).
 
 | Invariant | Mechanism |
 |---|---|
-| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`, step 4) **before** the membership/lifecycle/legality/expected-version checks (steps 6–9), so the checks read the locked, current row and can never authorize against a stale snapshot. The step-11 version compare-and-swap is the concurrency backstop: a concurrent transition either waits (then the loser's `expected_version` fails the CAS) or commits first (then the CAS fails ⇒ rollback). |
-| Monotonic version | CAS `WHERE current_version = expected` (step 11) — zero rows affected ⇒ `STALE_VERSION`, rollback. |
+| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`, step 4) **before** the membership/lifecycle/legality/expected-version checks (steps 6–9), so the checks read the locked, current row and can never authorize against a stale snapshot. Once the serialization point is held, the **step-9 expected-version check against the locked row is the normal stale-command rejection mechanism** (`STALE_VERSION`). The step-11 version compare-and-swap is a **defensive persistence safeguard** against unexpected concurrent modification of the game row — it should never fire while the serialization mechanism is in place. |
+| Monotonic version | Accepted transitions are serialized (row lock in P3-M3; per-game keyed mutex in P3-M2 and the file adapter) and each bumps the version by exactly 1 from the locked row's current value; the step-11 CAS `WHERE current_version = expected` defends monotonic progression against unexpected concurrent modification — zero rows affected ⇒ `STALE_VERSION`, rollback. |
 | Unique seats / one player per seat | DB unique constraints (§7.4). |
 | Idempotency | DB unique constraint + step-2 early lookup + **step-5 post-lock re-lookup** — the re-lookup makes concurrent identical retries replay-safe instead of `STALE_VERSION` (§8.4); the constraint is the final backstop against concurrent duplicate insertion. |
 | History ↔ version | single transaction inserts the move row and the version bump together (step 11). |
@@ -927,7 +937,9 @@ beyond process lifetime.
 
 **P3-M3 (PostgreSQL persistence)** implements the full SQL form above; the
 file adapter (dev/test) follows the same contract via whole-document atomic
-replacement (§7.7).
+replacement, with its read-modify-write cycle serialized by the same
+per-game keyed mutex (§7.7) — no PostgreSQL transaction or cross-process
+semantics.
 
 Both implementations must satisfy the same observable command, version,
 idempotency, and durable-before-publish semantics appropriate to their
@@ -1115,10 +1127,10 @@ publish path, and repository traits.
 | Level | Tests |
 |---|---|
 | Unit (chess-protocol) | Protobuf ser/de round-trips; envelope version negotiation; compatibility rules (§4.5): reserved numbers, additive-only minor, major-mismatch rejection |
-| Unit (game-server) | Command pipeline matrix (membership/lifecycle/turn/version/idempotency); version CAS + monotonicity; lifecycle validation; draw-offer policy (§5.5, every invalid transition); draw-claim granted/inadmissible; automatic draws; deterministic reconstruction (§7.5); error taxonomy mapping (§10) |
+| Unit (game-server) | Command pipeline matrix (membership/lifecycle/turn/version/idempotency); expected-version validation + monotonic version progression (in-memory; SQL CAS tested at P3-M3, §8.7); lifecycle validation; draw-offer policy (§5.5, every invalid transition); draw-claim granted/inadmissible; automatic draws; deterministic reconstruction (§7.5); error taxonomy mapping (§10) |
 | Unit (persistence) | PG transaction atomicity; unique constraints (seats, idempotency key, ply); file-adapter atomic replacement, corruption detection, quarantine-on-corruption, restart recovery |
 | Sync | Snapshot version/gap detection; **snapshot/subscription race** (§6.3): no committed transition lost between snapshot and subscribe; multi-device fan-out (§6.4); duplicate/stale event idempotency (§6.2) |
-| Concurrency | Concurrent commands on one game (CAS loser gets `STALE_VERSION`); duplicate `command_id` same-payload (replay) and different-payload (`DUPLICATE_COMMAND`); **concurrent identical retries** — two requests with the same `(game_id, player_id, command_id)` and the same payload arrive concurrently: the first request commits; the second **replays the original stored result via the post-lock re-lookup (§8.2 step 5) — not `STALE_VERSION`** — and exactly one move and one version increment are committed (§12.1, against real PostgreSQL); concurrent duplicate inserts (DB constraint backstop, §8.4) |
+| Concurrency | Concurrent commands on one game (stale `expected_version` ⇒ `STALE_VERSION` at the step-9 check; the step-11 CAS is the defensive backstop, §8.3); duplicate `command_id` same-payload (replay) and different-payload (`DUPLICATE_COMMAND`); **concurrent identical retries** — two requests with the same `(game_id, player_id, command_id)` and the same payload arrive concurrently: the first request commits; the second **replays the original stored result via the post-lock re-lookup (§8.2 step 5) — not `STALE_VERSION`** — and exactly one move and one version increment are committed (§12.1, against real PostgreSQL); concurrent duplicate inserts (DB constraint backstop, §8.4) |
 | Integration (in-proc axum) | Upgrade auth (cookie ok, ticket ok, ticket replay ⇒ 401, expired ⇒ 401); `ConnectionReady`; `RequestSync` → snapshot → events; `RequestSync` while not seated ⇒ `NOT_AUTHORIZED`; persistence failure ⇒ `INTERNAL_ERROR`, no broadcast, no accepted ack |
 | E2E (two real WS clients, tokio-tungstenite dev-dep) | Full game to checkmate; drop/reconnect mid-game with snapshot resync; multi-device (two connections, one player) both receive events; server restart ⇒ reconnect + snapshot consistent with durable state (the client re-authenticates with its seeded dev credential, §9.3 — not automatic session recovery); duplicate `command_id` after ack loss |
 | Browser E2E (MVP gate, P4) | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh |
@@ -1127,7 +1139,8 @@ publish path, and repository traits.
 
 - **Preferred:** exercise the PG adapter against a **real PostgreSQL** —
   Docker, Testcontainers, or the existing CI service — to validate
-  transactions, unique constraints, and concurrency (CAS losers, duplicate
+  transactions, unique constraints, and concurrency (stale-version
+  rejections, duplicate
   inserts, concurrent identical-retry replay, §8.2 step 5).
 - **Not an unconditional developer-machine requirement:** developers without
   Docker/PG may run the fallback.
@@ -1180,9 +1193,14 @@ split the concurrency contract into behavioral invariants vs
 PostgreSQL-specific mechanisms (§8.7; P3-M2 vs P3-M3). Round 16 (Stage 1.3,
 2026-12-14) reconciled §8.6/§8.7 (keyed mutex vs PostgreSQL row lock, no
 distributed locks) and specified the P3-M3 isolation level, retry, and
-unique-constraint recovery semantics (§8.4) — precision corrections only; no
-contract substance beyond the corrected §8.2 sequence changed and no
-decision approved. The recommendations
+unique-constraint recovery semantics (§8.4). Round 17 (Stage 1.4, same day)
+aligned the adapter concurrency wording: P3-M2 acceptance now states
+expected-version validation + monotonic progression under the keyed mutex
+(SQL CAS reserved for P3-M3), the file adapter's read-modify-write
+serialization is explicit (§7.7), and §8.3 distinguishes the step-9
+expected-version check (normal stale rejection) from the step-11 CAS
+(defensive safeguard) — wording alignment only; no decision approved. The
+recommendations
 below are proposals for the owner, not approved decisions.
 
 ### 1. Real auth provider (session store, registration/login)
@@ -1328,4 +1346,4 @@ documentation contradictions.
   `chess-core`; new `chess-protocol` crate; all conversions in `game-server`.
   Supersedes ADR-0003 (→ rev. 2), ADR-0005 (→ rev. 2), ADR-0006 (→ rev. 3);
   adds ADR-0009. **Proposed — pending owner approval; no implementation
-  authorized.** Round history: review-notes.md rounds 3–16.
+  authorized.** Round history: review-notes.md rounds 3–17.
