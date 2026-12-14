@@ -293,8 +293,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   idempotency lookup); file adapter per §7.7
   (whole-document atomic replacement, per-game read-modify-write
   serialization under the keyed mutex — load, idempotency lookup,
-  validation, transition computation, atomic replacement — single-process,
-  dev/test only; corruption detection, quarantine); deterministic
+  membership/lifecycle validation, expected-version validation, transition
+  computation, atomic replacement, then in-memory update and publish only
+  after replacement succeeds — single-process, dev/test only; corruption
+  detection, quarantine); deterministic
   reconstruction (§7.5) + restart recovery;
   retention rules §7.6/§7.8 (finished games retained indefinitely — no
   archival automation, owner decision #3); PG test policy §12.1.

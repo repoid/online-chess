@@ -115,14 +115,18 @@ the exact DDL, constraints, and invariant-enforcement table in
   is no separate directory-fsync call, so Windows rename durability is
   **delegated to the filesystem's journaling and is not claimed to equal the
   POSIX procedure**. No cross-platform guarantee is overstated here.
-- **Read-modify-write serialization:** every mutating command serializes
-  its full cycle — document load, idempotency lookup, validation,
-  candidate-transition computation, and the atomic replacement above —
-  under the process-local per-game keyed mutex of
-  `multiplayer.md` §8.6/§8.7 (the file adapter's counterpart of the
-  PostgreSQL row lock). Single-process only: **no PostgreSQL transaction
-  semantics and no cross-process guarantee** (single-process limitation
-  below).
+- **Read-modify-write serialization:** every mutating command's **entire**
+  read-modify-write operation is serialized under the process-local
+  per-game keyed mutex of `multiplayer.md` §8.6/§8.7 (the file adapter's
+  counterpart of the PostgreSQL row lock). The critical section covers, in
+  order: loading the current game document; idempotency lookup; membership
+  and lifecycle validation; expected-version validation; candidate-
+  transition computation; the atomic replacement above; and updating
+  visible in-memory state and publishing only after the replacement
+  succeeds. The atomic rename guarantees **file visibility**, not command
+  serialization — serialization comes solely from the mutex. Single-process
+  only: **no PostgreSQL transaction semantics and no cross-process
+  guarantee** (single-process limitation below).
 - **Corruption handling:** on load, validate the format-version header,
   strict-parse the JSON, and check structural invariants (seat uniqueness,
   ply uniqueness/contiguity, version consistency, `Finished ⇔ result`).

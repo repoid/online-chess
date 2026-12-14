@@ -13,7 +13,7 @@
 This document is the **single authoritative contract** for server-authoritative
 multiplayer (Phase 2 / roadmap P3–P4). It consolidates and supersedes the
 rev. 2 protocol, persistence, clock, and synchronization designs; the round
-history lives in [review-notes.md](review-notes.md) (rounds 3–17) and is not
+history lives in [review-notes.md](review-notes.md) (rounds 3–18) and is not
 reproduced here. Where rev. 2 and this document disagree, **this document
 wins**; rev. 2 text that survived the consolidation is noted in §15.
 
@@ -685,14 +685,22 @@ game_commands(
   over the target → `fsync`(parent dir) (POSIX; the Windows equivalent and
   its caveats are documented in ADR-0005 rev. 2). Rename is atomic on both
   platforms; explicit directory-entry durability is POSIX-only.
-- **Read-modify-write serialization:** every mutating command serializes
-  its full read-modify-write cycle — document load, idempotency lookup
-  (§8.2 steps 2 and 5), validation, candidate-transition computation, and
-  the atomic replacement above — under the **process-local per-game keyed
-  mutex (or equivalent)** of §8.6/§8.7, the file adapter's counterpart of
-  the PostgreSQL row lock. The mutex provides **no PostgreSQL transaction
-  semantics and no cross-process guarantee** (single-process limitation
-  below); it serializes within one server process only.
+- **Read-modify-write serialization:** every mutating command's **entire**
+  read-modify-write operation is serialized under the **process-local
+  per-game keyed mutex (or equivalent)** of §8.6/§8.7 — the file adapter's
+  counterpart of the PostgreSQL row lock. The critical section covers, in
+  order: (1) loading the current game document; (2) idempotency lookup
+  (§8.2 steps 2 and 5); (3) membership and lifecycle validation; (4)
+  expected-version validation (§8.2 step 9); (5) candidate-transition
+  computation; (6) the atomic replacement above; (7) updating visible
+  in-memory state and publishing events **only after the replacement
+  succeeds** (the file-adapter form of "durable before visible", §8.5).
+  The atomic rename guarantees **file visibility** — readers see the old or
+  the new document, never a partial — **not command serialization**:
+  serialization comes solely from the mutex. The mutex provides **no
+  PostgreSQL transaction semantics and no cross-process guarantee**
+  (single-process limitation below); it serializes within one server
+  process only.
 - **Corruption detection:** on load, validate the format-version header,
   strict-parse the JSON, and check structural invariants (seat uniqueness,
   ply uniqueness/contiguity, version consistency, `Finished ⇔ result`).
@@ -793,8 +801,8 @@ publication happen only after the commit (§8.5).
 
 | Invariant | Mechanism |
 |---|---|
-| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`, step 4) **before** the membership/lifecycle/legality/expected-version checks (steps 6–9), so the checks read the locked, current row and can never authorize against a stale snapshot. Once the serialization point is held, the **step-9 expected-version check against the locked row is the normal stale-command rejection mechanism** (`STALE_VERSION`). The step-11 version compare-and-swap is a **defensive persistence safeguard** against unexpected concurrent modification of the game row — it should never fire while the serialization mechanism is in place. |
-| Monotonic version | Accepted transitions are serialized (row lock in P3-M3; per-game keyed mutex in P3-M2 and the file adapter) and each bumps the version by exactly 1 from the locked row's current value; the step-11 CAS `WHERE current_version = expected` defends monotonic progression against unexpected concurrent modification — zero rows affected ⇒ `STALE_VERSION`, rollback. |
+| Lifecycle/seat/application-state checks can't authorize stale transitions | Game row locked (`SELECT ... FOR UPDATE`, step 4) **before** the membership/lifecycle/legality/expected-version checks (steps 6–9), so the checks read the locked, current row and can never authorize against a stale snapshot. Once the serialization point is held, the **step-9 expected-version check against the locked row is the normal stale-command rejection mechanism** (`STALE_VERSION`). The step-11 version compare-and-swap is a **defensive persistence safeguard** against unexpected concurrent modification of the game row — it should never fire while the serialization mechanism is in place, and a **zero-row CAS result is not the normal concurrency-loser path** under the prescribed locking sequence. |
+| Monotonic version | Accepted transitions are serialized (row lock in P3-M3; per-game keyed mutex in P3-M2 and the file adapter) and each bumps the version by exactly 1 from the locked row's current value; the step-11 CAS `WHERE current_version = expected` defends monotonic progression against unexpected concurrent modification — zero rows affected ⇒ `STALE_VERSION`, rollback (defensive path; the normal stale rejection is step 9). |
 | Unique seats / one player per seat | DB unique constraints (§7.4). |
 | Idempotency | DB unique constraint + step-2 early lookup + **step-5 post-lock re-lookup** — the re-lookup makes concurrent identical retries replay-safe instead of `STALE_VERSION` (§8.4); the constraint is the final backstop against concurrent duplicate insertion. |
 | History ↔ version | single transaction inserts the move row and the version bump together (step 11). |
@@ -1199,9 +1207,16 @@ expected-version validation + monotonic progression under the keyed mutex
 (SQL CAS reserved for P3-M3), the file adapter's read-modify-write
 serialization is explicit (§7.7), and §8.3 distinguishes the step-9
 expected-version check (normal stale rejection) from the step-11 CAS
-(defensive safeguard) — wording alignment only; no decision approved. The
-recommendations
-below are proposals for the owner, not approved decisions.
+(defensive safeguard) — wording alignment only; no decision approved.
+Round 18 (Stage 1.5, same day) finalized the adapter concurrency contract:
+§7.7 spells out the full file-adapter critical section (load, idempotency
+lookup, membership/lifecycle and expected-version validation, transition
+computation, atomic replacement, then in-memory update and publish only
+after replacement succeeds) and the rename-gives-visibility-not-
+serialization clarification, with ADR-0005 and roadmap P3-M3 aligned; §8.3
+adds that a zero-row CAS result is not the normal concurrency-loser path.
+The recommendations below are proposals for the owner, not approved
+decisions.
 
 ### 1. Real auth provider (session store, registration/login)
 
@@ -1346,4 +1361,4 @@ documentation contradictions.
   `chess-core`; new `chess-protocol` crate; all conversions in `game-server`.
   Supersedes ADR-0003 (→ rev. 2), ADR-0005 (→ rev. 2), ADR-0006 (→ rev. 3);
   adds ADR-0009. **Proposed — pending owner approval; no implementation
-  authorized.** Round history: review-notes.md rounds 3–17.
+  authorized.** Round history: review-notes.md rounds 3–18.

@@ -1536,3 +1536,62 @@ ADR-0008 approval gate.
 **Round 17 complete. The Phase 2 architecture remains Proposed / pending
 explicit project-owner approval; no implementation milestone was started
 or is authorized by this round.**
+
+## 22. Phase 2 architecture — Stage 1.5: final adapter and CAS consistency (round 18)
+
+**Date:** 2026-12-14. **Scope:** documentation-only consistency corrections
+identified reviewing `a6ed042` (Stage 1.4). No code, no ADR status changes,
+no milestone work.
+
+**Corrections applied:**
+
+1. **§7.7 file-adapter critical section spelled out in full.** The
+   read-modify-write serialization bullet now enumerates the complete
+   critical section under the process-local per-game keyed mutex (or
+   equivalent), in order: (1) loading the current game document;
+   (2) idempotency lookup (§8.2 steps 2 and 5); (3) membership and
+   lifecycle validation; (4) expected-version validation (§8.2 step 9);
+   (5) candidate-transition computation; (6) the atomic replacement; and
+   (7) updating visible in-memory state and publishing **only after the
+   replacement succeeds** (the file-adapter form of "durable before
+   visible", §8.5). It now states explicitly that the atomic rename
+   guarantees **file visibility, not command serialization** —
+   serialization comes solely from the mutex. Dev/test-only status,
+   single-process limitation, no cross-process locking, and no PostgreSQL
+   transaction semantics are preserved.
+2. **ADR-0005 §3 and roadmap P3-M3 aligned with §7.7.** The ADR-0005
+   read-modify-write serialization bullet now mirrors the full critical
+   section and the visibility-vs-serialization clarification; the roadmap
+   P3-M3 file-adapter scope entry lists the same steps. All three refer to
+   the same mechanism (process-local per-game keyed mutex).
+3. **§8.3 stale-version explanation sharpened.** Added that a **zero-row
+   CAS result is not the normal concurrency-loser path** under the
+   prescribed locking sequence — the normal rejection is the step-9
+   expected-version check taken after the serialization mechanism is held
+   and the current version read; the step-11 CAS is the defensive
+   PostgreSQL persistence safeguard. §8.2, §8.3, §8.6, §8.7, ADR-0005, and
+   the roadmap P3-M2/P3-M3 entries agree.
+4. **P3-M2 acceptance re-verified** (Stage 1.4 correction confirmed in
+   place): expected-version validation + monotonic version progression
+   under the keyed mutex; concurrent command serialization and idempotent
+   retry behavior covered; **no SQL CAS requirement** — SQL CAS and its
+   database-specific tests are required and tested in P3-M3 only. The §12
+   Unit (game-server) description matches.
+
+**Cross-document consistency:** §7.7 ↔ ADR-0005 §3 ↔ roadmap P3-M3 scope
+describe the same critical section; §8.2 ↔ §8.3 ↔ §8.6/§8.7 ↔ ADR-0005 ↔
+roadmap P3-M2/P3-M3 agree on the step-9/step-11 split; historical rounds
+3–17 untouched; affected relative Markdown links resolve; the architecture
+remains Proposed / pending owner approval; no ADR status changed.
+
+**Files changed (round 18):** `docs/architecture/multiplayer.md`;
+`docs/architecture/implementation-roadmap.md`;
+`docs/architecture/decisions/0005-persistence.md`;
+`docs/architecture/review-notes.md` (this section).
+
+**Remaining unresolved:** the seven §14 owner decisions (1–7); the
+ADR-0008 approval gate.
+
+**Round 18 complete. The Phase 2 architecture remains Proposed / pending
+explicit project-owner approval; no implementation milestone was started
+or is authorized by this round.**
