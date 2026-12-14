@@ -498,7 +498,8 @@ validated config. PostgreSQL: SQLx migrations are the single source of
 truth; §7.4 constraints (unique seats per game, unique
 `(game_id, player_id, command_id)`, ply constraint, `Finished ⇔ result IS
 NOT NULL`); `commit_transition` implements the §8.2 transaction sequence
-(idempotency lookup → row lock → **post-lock idempotency re-lookup** →
+**at READ COMMITTED isolation** (idempotency lookup → row lock →
+**post-lock idempotency re-lookup** →
 membership/lifecycle/legality/expected-version checks → candidate transition
 → CAS + atomic multi-table insert → commit → publish).
 File adapter (dev/test only): **whole-document atomic replacement**;

@@ -1413,3 +1413,69 @@ ADR-0008 approval gate.
 **Round 15 complete. The Phase 2 architecture remains Proposed / pending
 explicit project-owner approval; no implementation milestone was started
 or is authorized by this round.**
+
+## 20. Phase 2 architecture — Stage 1.3: PostgreSQL concurrency precision (round 16)
+
+**Date:** 2026-12-14. **Scope:** documentation-only precision corrections
+found reviewing `dd1444c` (Stage 1.2). No code, no ADR status changes, no
+milestone work.
+
+**Issues addressed:**
+
+1. **§8.6 / §8.7 / roadmap P3-M2 reconciliation.** The old §8.6 claimed
+   concurrency was controlled by "database transactions + version CAS +
+   unique constraints **only**", contradicting §8.7's in-memory P3-M2
+   keyed mutex. §8.6 is retitled "Concurrency mechanisms; no distributed
+   locks" and now names one mechanism per implementation at the §8.2
+   step-4 serialization point: P3-M2 = process-local per-game keyed mutex
+   (explicitly **not** a PostgreSQL row lock); P3-M3 = PostgreSQL
+   transaction + `SELECT ... FOR UPDATE` row lock + version CAS +
+   `UNIQUE` constraints. Both preserve the 13-step ordering; only the
+   step-4 mechanism differs. §8.7's P3-M2 paragraph and the roadmap
+   P3-M2 scope entry were updated to match — the ambiguous "row lock"
+   wording in P3-M2 is replaced by the logical per-game serialization
+   mechanism.
+2. **Isolation level (P3-M3).** §8.4 (plus a §8.2 note, the roadmap
+   P3-M3 scope/acceptance, the overview sequence summary, and ADR-0005)
+   now specifies **READ COMMITTED** transactions, with the rationale:
+   per-statement snapshots plus `FOR UPDATE`'s latest-version re-read make
+   a command committed while this transaction waited for the row lock
+   visible to the step-5 post-lock re-lookup. The document explicitly
+   declines to claim identical re-lookup behavior under REPEATABLE READ
+   (fixed snapshot) or SERIALIZABLE (conflict abort). Deadlocks (`40P01`)
+   and serialization failures (`40001`) are retried as the **entire §8.2
+   sequence in a fresh transaction preserving the original `command_id`
+   and payload**; retries are bounded and exhaustion maps to
+   `INTERNAL_ERROR` (retryable). No ack or publish before commit (§8.5
+   unchanged).
+3. **Unique-constraint recovery (§8.4).** The old text implied a
+   `23505` violation could simply be "mapped to the idempotent replay
+   path". Corrected: PostgreSQL **aborts the whole transaction** on an
+   unhandled violation — no further statement, including an ordinary
+   `SELECT`, may run until the transaction ends. Normative recovery:
+   **roll back and re-run the §8.2 sequence in a fresh transaction**,
+   whose step-2 lookup finds the committed row (replay or
+   `DUPLICATE_COMMAND`); an explicit-savepoint alternative is noted as
+   valid but not chosen. The per-game row lock makes the step-5 re-lookup
+   the expected duplicate-retry path; the constraint is a defensive
+   backstop. ADR-0005's idempotency row and recovery bullet match.
+
+**Cross-document consistency:** §8.2 note ↔ §8.4 isolation/recovery ↔
+§8.6/§8.7 mechanism split ↔ roadmap P3-M2/P3-M3 scope and acceptance ↔
+overview sequence summary ↔ ADR-0005 all agree; no other document
+references the old §8.6 wording; historical rounds 3–15 untouched; the
+architecture remains Proposed / pending owner approval; no ADR status
+changed (cross-references only).
+
+**Files changed (round 16):** `docs/architecture/multiplayer.md`;
+`docs/architecture/overview.md`;
+`docs/architecture/implementation-roadmap.md`;
+`docs/architecture/decisions/0005-persistence.md`;
+`docs/architecture/review-notes.md` (this section).
+
+**Remaining unresolved:** the seven §14 owner decisions (1–7); the
+ADR-0008 approval gate.
+
+**Round 16 complete. The Phase 2 architecture remains Proposed / pending
+explicit project-owner approval; no implementation milestone was started
+or is authorized by this round.**

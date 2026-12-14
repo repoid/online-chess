@@ -234,12 +234,13 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 - **Scope:** `crates/game-server` skeleton: `GameRegistry`, per-game
   session task, command pipeline application logic (§8.2 steps 2–9:
-  idempotency lookup, row lock, post-lock idempotency re-lookup,
-  membership, lifecycle, turn/legality, expected-version), **per-game
-  in-memory serialization (keyed mutex or equivalent, §8.7)** providing
-  the logical command ordering the §8.2 contract requires — no PostgreSQL
-  locking and no durable persistence at this milestone (those land in
-  P3-M3); lifecycle
+  idempotency lookup, serialization point, post-lock idempotency
+  re-lookup, membership, lifecycle, turn/legality, expected-version),
+  where the §8.2 step-4 serialization point is the **per-game keyed
+  mutex (or equivalent) of §8.6/§8.7 — a process-local mechanism, not a
+  PostgreSQL row lock**; the 13-step ordering is preserved and only the
+  step-4 mechanism differs from P3-M3. No PostgreSQL locking and no
+  durable persistence at this milestone (those land in P3-M3); lifecycle
   state machine §5.1 (`WaitingForPlayers → Ready → Active → Finished →
   Archived`), seats/participation §5.2 (exactly two seats; disconnect
   never forfeits), draw-offer application state §5.5 (offers/cancel/accept/
@@ -282,7 +283,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   implementing the full §8.2 transaction sequence (idempotency lookup,
   row lock, post-lock idempotency re-lookup, membership/lifecycle/
   legality/expected-version checks, candidate transition, CAS + atomic
-  multi-table insert, commit, then publish); file adapter per §7.7
+  multi-table insert, commit, then publish) at **READ COMMITTED**
+  isolation, with the §8.4 deadlock/serialization retry (fresh
+  transaction; original `command_id`/payload preserved) and
+  unique-constraint recovery (rollback + fresh transaction with
+  idempotency lookup); file adapter per §7.7
   (whole-document atomic replacement, corruption detection, quarantine —
   dev/test only); deterministic reconstruction (§7.5) + restart recovery;
   retention rules §7.6/§7.8 (finished games retained indefinitely — no
@@ -297,8 +302,12 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   second **replays the original stored result — not `STALE_VERSION`**
   (post-lock re-lookup, §8.2 step 5), with exactly one move and one
   version increment committed (§12 Concurrency row); concurrent duplicate
-  insert ⇒ DB unique-constraint backstop (§8.4); same-payload replay after
-  ack loss is a no-op; file-
+  insert ⇒ DB unique-constraint backstop (§8.4); an unhandled `23505`
+  ⇒ transaction aborted, rolled back, fresh transaction replays the
+  stored result or returns `DUPLICATE_COMMAND` (§8.4); deadlock/
+  serialization failure ⇒ bounded retry with the original
+  `command_id`/payload, no ack/publish before commit (§8.4); same-payload
+  replay after ack loss is a no-op; file-
   adapter corruption ⇒ quarantine with the file byte-for-byte unchanged
   and no session created; restart reconstructs every non-terminal game
   from durable state (§7.5). Test report states which guarantees were

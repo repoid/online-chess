@@ -13,7 +13,7 @@
 This document is the **single authoritative contract** for server-authoritative
 multiplayer (Phase 2 / roadmap P3–P4). It consolidates and supersedes the
 rev. 2 protocol, persistence, clock, and synchronization designs; the round
-history lives in [review-notes.md](review-notes.md) (rounds 3–12) and is not
+history lives in [review-notes.md](review-notes.md) (rounds 3–16) and is not
 reproduced here. Where rev. 2 and this document disagree, **this document
 wins**; rev. 2 text that survived the consolidation is noted in §15.
 
@@ -755,6 +755,11 @@ Every mutating command carries:
 13. ONLY after commit: update in-memory state and publish the event (§6.3/§6.4)
 ```
 
+(P3-M3: this sequence runs as a single **READ COMMITTED** transaction —
+§8.4 specifies the isolation level, deadlock/serialization retries, and
+unique-constraint recovery. P3-M2 maps step 4 to a process-local
+per-game keyed mutex instead of a PostgreSQL row lock — §8.6/§8.7.)
+
 Steps 2–3 make replays idempotent on the fast path — the lookup reads
 `game_commands`, not game state, so it stays ahead of the lock and keeps the
 replay path cheap. Step 4 locks the game row **before** any state-dependent
@@ -802,16 +807,54 @@ before either inserts. Two mechanisms are therefore normative:
    lookup; A commits (version advances); B then acquires the lock, its
    `expected_version` no longer matches, and B returns `STALE_VERSION`
    instead of replaying A's stored result.
-2. **DB unique constraint.** `UNIQUE (game_id, player_id, command_id)` is
-   mandatory — the final safeguard against concurrent duplicate insertion:
-   if both transactions nonetheless reach the insert, the second fails at
-   the DB level and is mapped to the idempotent replay path (steps 3, 6).
+2. **DB unique constraint (defensive backstop).**
+   `UNIQUE (game_id, player_id, command_id)` is mandatory — the final
+   safeguard against concurrent duplicate insertion. With the per-game row
+   lock in place, the step-5 re-lookup is the **expected** duplicate-retry
+   path and a constraint violation should not occur in normal operation;
+   the constraint remains a defensive database safeguard. PostgreSQL
+   **aborts the entire transaction** on an unhandled unique-constraint
+   violation (SQLSTATE `23505`): from that point no further statement —
+   including an ordinary `SELECT` — may execute until the transaction
+   ends. The normative recovery is therefore: **roll back the aborted
+   transaction and re-run the §8.2 sequence in a fresh transaction**,
+   whose step-2 idempotency lookup now finds the committed row and
+   returns the stored result (same payload) or `DUPLICATE_COMMAND`
+   (different payload). (An explicit savepoint strategy —
+   `ROLLBACK TO SAVEPOINT` taken before the insert block — is a valid
+   alternative; the fresh-transaction form is chosen because it is harder
+   to get wrong.) No acknowledgement or publication occurs for an
+   uncommitted transition (§8.5).
 
 Conflicting-payload handling is unchanged and terminal: the same idempotency
 key with a **different** payload is rejected `DUPLICATE_COMMAND` at either
 lookup (step 3 or step 6), never silently replayed. Likewise,
 lifecycle/seat checks must run against the **locked** row inside the
 transaction, not against a pre-read copy.
+
+**Isolation level (P3-M3, normative).** The PostgreSQL transaction runs
+at **READ COMMITTED** — the PostgreSQL default, and the level the
+re-lookup design depends on. Under READ COMMITTED every statement
+receives a fresh snapshot, and `SELECT ... FOR UPDATE` (step 4) re-reads
+the locked row at its latest committed version once the lock wait ends —
+so a command committed by a concurrent transaction **while this
+transaction was waiting for the row lock** is visible to the step-5
+lookup. The re-lookup is **not** claimed to behave identically under
+other isolation levels: under REPEATABLE READ the transaction snapshot is
+fixed at transaction start and the concurrent row would remain invisible
+to step 5; under SERIALIZABLE the conflict aborts the transaction instead.
+P3-M3 does not use them for `commit_transition`.
+
+**Deadlocks and serialization failures.** PostgreSQL resolves deadlocks
+(`40P01`) and serialization failures (`40001`) by aborting one of the
+conflicting transactions. The adapter retries the **entire §8.2 sequence
+in a fresh transaction**, preserving the original `command_id` and
+payload — the retry is idempotent by construction, so any duplicate that
+committed meanwhile is resolved by the step-2/step-5 lookups or,
+defensively, by the unique constraint and its rollback-and-retry recovery
+above. Retries are bounded; exhaustion maps to `INTERNAL_ERROR`
+(retryable, §8.5). An uncommitted transition is never acknowledged or
+published (§8.5).
 
 ### 8.5 Failure behavior (normative)
 
@@ -827,12 +870,24 @@ If the transaction fails (constraint violation, CAS miss, persistence error):
 - A persistence/internal failure is `INTERNAL_ERROR` (retryable), logged and
   alertable; it is never surfaced as a client fault.
 
-### 8.6 No distributed locks
+### 8.6 Concurrency mechanisms; no distributed locks
 
-Concurrency is controlled by **database transactions + version
-compare-and-swap + unique constraints** only. There are no distributed
-locks, no Redis-based locking, and no game-ownership leases in the initial
-release (§11 documents the future seams).
+The initial release uses **no distributed locks**: no Redis-based locking,
+no game-ownership leases, no cross-process lock services (§11 documents
+the future seams). Per-game serialization uses one mechanism per
+implementation, standing at the contract's serialization point (§8.2 step
+4 — "lock the game row"):
+
+- **P3-M2 (in-memory):** a process-local **per-game keyed mutex (or
+  equivalent)** inside the `GameRegistry` (§8.7). A keyed mutex is **not**
+  a PostgreSQL row lock: it serializes one game's commands within a
+  single process and provides no cross-process guarantee.
+- **P3-M3 (PostgreSQL):** a SQL transaction with a `SELECT ... FOR UPDATE`
+  game-row lock, plus version compare-and-swap and `UNIQUE` constraints
+  (§8.4, §8.7).
+
+Both implementations preserve the §8.2 step ordering; they differ only in
+the mechanism standing at step 4.
 
 ### 8.7 In-memory vs PostgreSQL concurrency (P3-M2 vs P3-M3)
 
@@ -861,12 +916,14 @@ persistence guarantees):**
 atomic multi-table commit.
 
 **P3-M2 (in-memory application foundation)** provides serialization with a
-**per-game keyed mutex (or equivalent)** inside the `GameRegistry`; the §8.2
-check ordering (steps 2–9) runs inside the critical section, and the
-step-5 re-lookup applies to the in-memory command store. P3-M2 does
-**not** implement PostgreSQL locking or durable persistence — "durable"
-there means recorded in the authoritative in-memory state before
-acknowledgment and publication, with no guarantee beyond process lifetime.
+**per-game keyed mutex (or equivalent)** inside the `GameRegistry`,
+standing at the §8.2 step-4 serialization point (§8.6); the mutex is **not
+a PostgreSQL row lock**. The §8.2 check ordering (steps 2–9) runs inside
+the critical section, and the step-5 re-lookup applies to the in-memory
+command store. P3-M2 does **not** implement PostgreSQL locking or durable
+persistence — "durable" there means recorded in the authoritative
+in-memory state before acknowledgment and publication, with no guarantee
+beyond process lifetime.
 
 **P3-M3 (PostgreSQL persistence)** implements the full SQL form above; the
 file adapter (dev/test) follows the same contract via whole-document atomic
@@ -1120,9 +1177,12 @@ sequence with its §8.3/§8.4 explanations, and clarified the identity model
 (§9.3) and the #5/#6 timing below. Round 15 (Stage 1.2, same day) corrected
 the concurrent idempotency retry race (§8.2 post-lock re-lookup, §8.4) and
 split the concurrency contract into behavioral invariants vs
-PostgreSQL-specific mechanisms (§8.7; P3-M2 vs P3-M3) — consistency
-corrections only; no contract substance beyond the corrected §8.2 sequence
-changed and no decision approved. The recommendations
+PostgreSQL-specific mechanisms (§8.7; P3-M2 vs P3-M3). Round 16 (Stage 1.3,
+2026-12-14) reconciled §8.6/§8.7 (keyed mutex vs PostgreSQL row lock, no
+distributed locks) and specified the P3-M3 isolation level, retry, and
+unique-constraint recovery semantics (§8.4) — precision corrections only; no
+contract substance beyond the corrected §8.2 sequence changed and no
+decision approved. The recommendations
 below are proposals for the owner, not approved decisions.
 
 ### 1. Real auth provider (session store, registration/login)
@@ -1268,4 +1328,4 @@ documentation contradictions.
   `chess-core`; new `chess-protocol` crate; all conversions in `game-server`.
   Supersedes ADR-0003 (→ rev. 2), ADR-0005 (→ rev. 2), ADR-0006 (→ rev. 3);
   adds ADR-0009. **Proposed — pending owner approval; no implementation
-  authorized.** Round history: review-notes.md rounds 3–15.
+  authorized.** Round history: review-notes.md rounds 3–16.

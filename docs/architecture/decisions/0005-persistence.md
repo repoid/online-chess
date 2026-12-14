@@ -67,7 +67,7 @@ the exact DDL, constraints, and invariant-enforcement table in
 | Move indices unique & ordered | `UNIQUE (game_id, ply)`; `ply` allocated under the game-row lock |
 | Monotonic version | compare-and-swap `UPDATE ... WHERE current_version = expected` |
 | Unique seats / one player per seat | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
-| Idempotency keys | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, mandatory because an app-level lookup alone is vulnerable to concurrent duplicates; the post-lock re-lookup (§8.2 step 5) closes the retry race, the constraint is the final backstop (§8.4) |
+| Idempotency keys | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, mandatory because an app-level lookup alone is vulnerable to concurrent duplicates; the post-lock re-lookup (§8.2 step 5) closes the retry race, the constraint is the defensive backstop; a `23505` violation aborts the transaction, which is rolled back and re-run in a fresh transaction with the idempotency lookup (§8.4) |
 | History ↔ version consistency | move row + `game_commands` row share `resulting_version`, inserted atomically in one transaction |
 
 - sqlx 0.9 with **SQLx migrations** (`sqlx::migrate!`, migrations checked in
@@ -77,8 +77,19 @@ the exact DDL, constraints, and invariant-enforcement table in
   idempotency re-lookup → membership → lifecycle → legality →
   expected-version check → candidate transition → atomic persist → commit →
   publish).
-- **No distributed locks** (`multiplayer.md` §8.6): concurrency is controlled
-  by transactions + version CAS + unique constraints only.
+- **Isolation and failure recovery** (`multiplayer.md` §8.4, normative):
+  transactions run at **READ COMMITTED** — the step-5 re-lookup relies on
+  per-statement snapshots to see a command committed while the transaction
+  waited for the row lock; other isolation levels are not claimed to
+  behave identically. Deadlocks (`40P01`) / serialization failures
+  (`40001`) are retried in a fresh transaction preserving the original
+  `command_id` and payload; an unhandled `23505` aborts the transaction,
+  which is rolled back and re-run with the idempotency lookup. No ack or
+  publish before commit (§8.5).
+- **No distributed locks** (`multiplayer.md` §8.6): the PostgreSQL
+  adapter's concurrency is controlled by transactions + version CAS +
+  unique constraints; the in-memory milestone (P3-M2) uses a process-local
+  per-game keyed mutex instead (§8.7) — neither uses distributed locks.
 
 ### 3. File adapter (dev/test only)
 
