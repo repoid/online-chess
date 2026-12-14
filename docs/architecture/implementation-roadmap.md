@@ -1,11 +1,13 @@
 # Implementation Roadmap
 
-> Status: **Proposed — rev. 4** (Phase 2 consolidation, 2026-12-13;
-> includes the same-day documentation-reconciliation addendum 3a; rev. 4
-> 2026-12-14 records the owner-approved Phase 2 decisions) —
-> **pending owner approval; no milestone started.** The authoritative
-> server contract is [multiplayer.md](multiplayer.md) rev. 4; this roadmap
-> sequences it. Rules: one phase (or one bounded milestone) at a time
+> Status: **Proposed — rev. 5** (Stage 2.5 documentation reconciliation,
+> 2026-12-14: P3-M2 scope/acceptance bounded per multiplayer.md §14A D-5,
+> version-negotiation and command-surface notes added, contract references
+> updated to rev. 5; builds on rev. 4, which records the owner-approved
+> Phase 2 decisions) — **P3-M1 complete (2026-12-14); P3-M2…M4 not
+> started.** The authoritative server contract is
+> [multiplayer.md](multiplayer.md) rev. 5; this roadmap sequences it. Rules:
+> one phase (or one bounded milestone) at a time
 > (`prompts/02-phase-execution.md`); phases below deliberately separate
 > **chess rules correctness**, **local play**, **server-authoritative
 > multiplayer**, **authentication**, **AI opponent**, **platform
@@ -82,7 +84,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > complete FIDE dead-position detection. The M5 aggregate is `ChessGame`
 > (the pre-M5 `GameState` was removed without an alias); identity/seats/
 > clocks remain deferred per D5a. Draw-claim **protocol** semantics were
-> re-specified in multiplayer.md rev. 4 §5.6 (the FIDE §9.5.3 penalty ledger
+> re-specified in multiplayer.md rev. 5 §5.6 (the FIDE §9.5.3 penalty ledger
 > is dropped with clocks); the engine-level claim *detection* below is
 > unchanged, and server-side claim handling is tested at **P3-M2** per the
 > current contract.
@@ -157,7 +159,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     (Protocol-level claim handling — granted/inadmissible evaluation
     (`CommandAck::DrawClaimResult`, §5.6), version bump, transaction
     atomicity, reconnect resync — is server-side and tested at **P3-M2**
-    per multiplayer.md rev. 4. The rev. 2 outcome-A–D flows, +2 min penalty
+    per multiplayer.md rev. 5. The rev. 2 outcome-A–D flows, +2 min penalty
     ledger, and three-version rules are superseded — multiplayer.md §1.2.)
   - Facade boundary test: no third-party type appears in any public signature
     (`cargo public-api` or manual review gate).
@@ -191,10 +193,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 ## P3 — Game-server foundation (headless) — milestones M1–M4
 
-> Contract: [multiplayer.md](multiplayer.md) **rev. 4** (authoritative).
-> Milestone IDs `P3-M1…P3-M4` are the canonical server-milestone labels
-> already referenced by multiplayer.md rev. 4 (§4.6, §9.5, §12.1) and by
-> ADR-0005 rev. 2 / ADR-0009; see
+> Contract: [multiplayer.md](multiplayer.md) **rev. 5** (authoritative;
+> Stage 2.5 documentation reconciliation — rev. 4's owner-approved decisions
+> are preserved in its §14/§15). Milestone IDs `P3-M1…P3-M4` are the
+> canonical server-milestone labels already referenced by multiplayer.md
+> (§4.6, §9.5, §12.1) and by ADR-0005 rev. 2 / ADR-0009; see
 > [Milestone mapping](#milestone-mapping-rev-2--rev-3) for how the rev. 2
 > monolith phase and the provisional Phase-2 task labels (P2-1…P2-3) map
 > onto them. **No competing roadmap is introduced.**
@@ -227,8 +230,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > compile-fail fixtures (`crates/chess-models/tests/ui/`);
 > protoc pinned in `docs/protobuf-build.md`; CI protobuf-check job in
 > `.github/workflows/ci.yml`. `GameSummary`, `GameRecord`, and
-> `ConnectionId` are deferred (no contract-fixed shape); the §5.1/§5.3
-> `CancelGame` documentation inconsistency is flagged for P3-M2.
+> `ConnectionId` are deferred (no contract-fixed shape — the Stage 2.5
+> reconciliation assigns ownership: `GameSummary`/`GameRecord` →
+> `chess-models` at P4/P3-M3, `ConnectionId` → `game-server`, §14A D-3);
+> the §5.1/§5.3 `CancelGame` documentation inconsistency is flagged for
+> P3-M2 (resolved as proposed decision §14A D-1).
 > Issuance/verification/consumption of the invitation token, version
 > negotiation logic, and all conversions remain P3-M2.
 
@@ -293,17 +299,37 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   (§9.1) plus the in-memory dev/test implementation behind a dev/test
    feature (§9.3), seeded test players (dev/test only — in-memory, not
    persisted across restarts, owner-approved decision #6), in-memory
-   repository implementation for tests. **Invitation-token logic**
-   (owner-approved decision #5, multiplayer.md §9.6): issuance on
-   `CreateGame` (single-use, high-entropy ≥128-bit CSPRNG, hash-only
-   persistence, raw value never in logs/snapshots/events), verification
-   and single-use consumption on `JoinGame` (invalid/reused token ⇒
-   `NOT_AUTHORIZED` / `invalid_invitation`), and creator-selected color
-   with White default (§4.2/§5.2).
+    repository implementation for tests. **Invitation-token logic**
+    (owner-approved decision #5, multiplayer.md §9.6; P3-M2 scope bounded
+    by the Stage 2.5 reconciliation — multiplayer.md §14A D-5): issuance
+    on `CreateGame` (**256 bits recommended**, ≥128-bit CSPRNG floor,
+    **URL-safe representation** for shareable join links), verification
+    and single-use consumption on `JoinGame` (binding to `game_id` +
+    seat/join operation; consumption **atomic with successful seat
+    assignment**; failed validation or failed seat assignment must **not**
+    consume a valid token; invalid / consumed / lifecycle-expired /
+    wrong-game token ⇒ `NOT_AUTHORIZED` / `invalid_invitation` with no
+    oracle; raw value never in logs/errors/snapshots/events — runtime
+    redaction audit on top of the P3-M1 compile-time guarantee), and
+    creator-selected color with White default (§4.2/§5.2). The
+    persistence-facing layer stores and compares **token hashes only** —
+    the hash-only **storage-boundary shape** is defined and enforced now
+    (including the in-memory dev/test store); **durable** hash-only
+    persistence lands in P3-M3. **Protocol-version negotiation logic**
+    (multiplayer.md §4.5; Stage 2.5 §14A D-4 — pin major 1 / minor 0,
+    per-frame check after upgrade authentication,
+    `PROTOCOL_VERSION_UNSUPPORTED` + close on major mismatch).
+    **Command-surface and event-set completeness** (multiplayer.md §14A
+    D-1/D-2, *proposed owner decisions — pending approval*): the
+    `CancelGame` command and the `CommandAccepted` / lifecycle `GameEvent`
+    variants land here **only if the owner approves them**; otherwise the
+    round-22 interpretations (Resign-like cancellation, named-set-only
+    events) stand for P3-M2.
 - **Dependencies:** P3-M1; ADR-0009 rev. 2 approval still **Proposed**
   (this milestone's gate). ADR-0003 rev. 3 / ADR-0006 rev. 4 were
   **Approved 2026-12-14** (carried from P3-M1). The real auth provider is
   **not** required at this milestone (§9.5, owner-approved decision #1).
+  No Redis or other persistence mechanism is introduced at this milestone.
 - **Acceptance:** unit matrix green (§12 rows 2, 4, 5): command-pipeline
   rejection matrix (membership/lifecycle/turn/version/idempotency), every
   invalid draw-offer transition, claim granted/inadmissible + automatic
@@ -315,13 +341,24 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   identical-retry scenario** (§12 Concurrency row) exercised against the
    in-memory serialization: two identical commands for one game — the first
    commits, the second replays the stored result (§8.2 step 5, §8.7);
-   **concurrent single-use invitation-token replay** (§9.6): two joins
-   presenting the same token — exactly one succeeds, the other is rejected
-   (`NOT_AUTHORIZED` / `invalid_invitation`); the raw token never appears
-   in logs.
+   **invitation-token test matrix** (§9.6, Stage 2.5 §14A D-5): unknown/
+   invalid token, lifecycle-expired token (game left `WaitingForPlayers`;
+   no independent TTL), replayed token (second use), wrong-game token,
+   wrong-seat token (presenting player not the one being seated),
+   **failed-assignment non-consumption** (a join failing validation or seat
+   assignment leaves the token valid), and **concurrent-consumption**
+   (two joins presenting the same token — exactly one succeeds, the other
+   is rejected `NOT_AUTHORIZED` / `invalid_invitation`); the raw token
+   never appears in logs, errors, or snapshots; **protocol-version check**
+   (first-frame major mismatch ⇒ `PROTOCOL_VERSION_UNSUPPORTED` + close;
+   minor mismatch tolerated; §4.5); **no production-readiness promise** —
+   the in-memory dev/test infrastructure is the acceptance target
+   (durable hash persistence → P3-M3; real auth provider → P5).
 - **Exclusions:** no persistence (in-memory only — no PostgreSQL locking,
-  transactions, or durability guarantees, §8.7; those land in P3-M3), no
-  transport, no clocks or penalty ledger (dropped with clocks, §13).
+  transactions, or durability guarantees, §8.7; the hash-only storage
+  *boundary shape* is defined now, the durable hash-only store lands in
+  P3-M3), no transport, no clocks or penalty ledger (dropped with clocks,
+  §13), no Redis, no production auth provider (§9.5).
 
 ### P3-M3 — Persistence (PostgreSQL + file adapter)
 
@@ -345,10 +382,16 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   detection, quarantine); deterministic
    reconstruction (§7.5) + restart recovery;
    **invitation-token persistence** (owner-approved decision #5, §9.6):
-   token **hash only** — the raw token is never stored or logged;
-   retention rules §7.6/§7.8 (finished games retained indefinitely — no
-   automatic archival or deletion, owner-approved decision #3,
-   2026-12-14); PG test policy §12.1.
+   token **hash only** — the raw token is never stored or logged. P3-M2
+   defined and enforced the **hash-only storage-boundary shape** on the
+   in-memory store (Stage 2.5 — multiplayer.md §14A D-5, §9.6); P3-M3
+   carries that same shape into the **durable** store (SQLx migration +
+   repository: `games.invitation_token_hash`, no plaintext column, no
+   plaintext in logs or snapshots — the runtime redaction audit extends
+   from the in-memory server to the persistence path); retention rules
+   §7.6/§7.8 (finished games retained indefinitely — no automatic
+   archival or deletion, owner-approved decision #3, 2026-12-14); PG test
+   policy §12.1.
 - **Dependencies:** P3-M2; ADR-0005 rev. 2 approval (still **Proposed**).
 - **Acceptance:** §12 rows 3, 6 green: transaction atomicity (any
   mid-transaction failure ⇒ no rows visible, no broadcast, no accepted
@@ -460,7 +503,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 ## P5 — Real authentication provider and accounts
 
 > PostgreSQL moved **earlier**: the PG adapter, migrations, and the §8.2
-> transaction sequence land in **P3-M3** (multiplayer.md rev. 4 §7.1/§11.1
+> transaction sequence land in **P3-M3** (multiplayer.md rev. 5 §7.1/§11.1
 > make PostgreSQL authoritative from the first production deployment).
 > P5 is now the **auth-provider** phase only.
 
@@ -579,13 +622,16 @@ acceptance criteria.
   (`prompts/02-phase-execution.md`).
 - **Owner-approval gate (all phases):** no phase or milestone — including
   P2, P4, P7, and P8 — starts without explicit project-owner approval;
-  the rev. 4 architecture documents as a whole remain Proposed / pending
+  the rev. 5 architecture documents as a whole remain Proposed / pending
   owner approval. The seven Phase 2 owner decisions in multiplayer.md §14
   were **approved 2026-12-14** (recorded in this roadmap rev. 4 and the
   ADR revisions below); that approval covers the decisions, **not** the
   ADRs or the documents themselves. Separately, **ADR-0003 rev. 3 and
   ADR-0006 rev. 4 were explicitly approved 2026-12-14** (round 21),
-  satisfying the P3-M1 architecture-decision gate.
+  satisfying the P3-M1 architecture-decision gate. The Stage 2.5 proposals
+  in multiplayer.md §14A (D-1…D-5) are **not** owner-approved and do not
+  gate any milestone — they refine P3-M2 scope and become binding there
+  only with owner approval.
 - Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
   time); **P1** required the ADR-0002 library decision specifically;
   **P3** requires, per milestone: M1 — ADR-0003 rev. 3 + ADR-0006 rev. 4
@@ -595,14 +641,14 @@ acceptance criteria.
   additionally requires the resolved real auth provider (owner-approved
   decision #1, multiplayer.md §9.5/§14, ADR-0009) **and** the operational
   limits of owner-approved decision #7 (§11.1); **P5** requires the
-  provider-selection decision (§14 decision #1 — deferral approved,
-  selection open); **P6** requires the ADR-0008 engine decision
-  specifically. Current ADR statuses (2026-12-14): 0002, 0003 (rev. 3),
-  0006 (rev. 4), and 0007 **Approved**; 0001, 0004, 0005 (rev. 2), 0008,
-  0009 (rev. 2) **Proposed** — recorded in review-notes round 21 (round
-  19 for the decision-approval snapshot; round 12 for the 2026-12-13
-  snapshot). No licensing or engine decision may be assumed from earlier
-  documents.
+   provider-selection decision (§14 decision #1 — deferral approved,
+   selection open); **P6** requires the ADR-0008 engine decision
+   specifically. Current ADR statuses (2026-12-14): 0002, 0003 (rev. 3),
+   0006 (rev. 4), and 0007 **Approved**; 0001, 0004, 0005 (rev. 2), 0008,
+   0009 (rev. 2) **Proposed** — recorded in review-notes round 21 (round
+   19 for the decision-approval snapshot; round 12 for the 2026-12-13
+   snapshot; Stage 2.5 confirmed the same set, no status changed). No
+   licensing or engine decision may be assumed from earlier documents.
 - The browser E2E multiplayer test is a **P4 (MVP) gate**, not deferred to a
   later phase; P7 re-runs it against bundled WebView targets where feasible.
   **P6** requires ADR-0008.
@@ -637,3 +683,4 @@ already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
 | 3 | 2026-12-13 | Phase 2 consolidation per multiplayer.md rev. 3: P3 split into P3-M1…M4 with per-milestone scope/dependencies/acceptance/exclusions; P4 rewritten (spectators/clocks dropped, §5.5/§5.6/§6.2/§6.6 flows); P5 becomes real auth provider only (PostgreSQL moved to P3-M3); P9 Redis marked excluded; approval gates extended to ADR-0009 + §9.5 owner gate; P1 draw-claim references updated §5.7→§5.6 with status note; milestone mapping table added. Status remains Proposed / pending owner approval. |
 | 3a | 2026-12-13 | Documentation reconciliation (Stage 1): PGN located in the P9 backlog (the former "deferred to Phase 5" pointer obsolete — P5 is now the auth-provider phase); P4 owner decision #5 annotated with the invitation-token recommendation (pending owner decision); owner-approval gate extended to every phase. Status unchanged: Proposed / pending owner approval. |
 | 4 | 2026-12-14 | Stage 2.0 — record the owner-approved Phase 2 decisions (multiplayer.md §14, approved 2026-12-14): P3-M1 scope notes the resolved invitation-token shapes (§9.6) and the approved protoc-pinning policy (decision #2); P3-M2 scope/acceptance add invitation-token issuance/verification/single-use and creator-selected color (White default, decisions #4/#5); P3-M3 scope adds hash-only token persistence and the approved retention decision #3; P3-M4 scope/gate add the operational limits of decision #7; P4 lobby uses the invitation token; P5 entry gate reworded (deferral approved, provider selection open); cross-phase approval gates and ADR status list updated to ADR-0003 rev. 3 / ADR-0006 rev. 4 / ADR-0009 rev. 2 (all still Proposed); contract references updated to multiplayer.md rev. 4. Status unchanged: Proposed / pending owner approval. |
+| 5 | 2026-12-14 | Stage 2.5 — documentation reconciliation (multiplayer.md rev. 5): P3-M2 scope/acceptance bounded per multiplayer.md §14A D-5 (256-bit recommendation with ≥128-bit CSPRNG floor, URL-safe representation, hash-only storage boundary shape with durable persistence deferred to P3-M3, lifecycle-bound expiry with no independent TTL, failed-assignment non-consumption, full token test matrix, no production-readiness promise); version-negotiation pinning (major 1 / minor 0, §14A D-4) added to P3-M2 scope; command-surface/event-set completeness (§14A D-1/D-2 — `CancelGame`, `CommandAccepted`, lifecycle events) noted as proposed owner decisions that land in P3-M2 only if approved; P3-M3 scope notes that the hash-only boundary shape lands durably here (`games.invitation_token_hash`); the "hash-only persistence" vs "no persistence" contradiction in P3-M2 resolved (boundary shape now, durable store P3-M3); contract references updated to multiplayer.md rev. 5; P3 status line fixed (P3-M1 complete). Status unchanged: Proposed / pending owner approval. |

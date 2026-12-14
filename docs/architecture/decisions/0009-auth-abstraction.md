@@ -1,12 +1,15 @@
 # ADR-0009 — Authentication Abstraction: `SessionVerifier`/`AuthProvider`; Real Provider Deferred
 
-- **Status:** Proposed (rev. 2 — owner-approved 2026-12-14: the deferral
-  boundary and the dev/test guest-session scope are recorded as approved
-  decisions)
+- **Status:** **Proposed** (rev. 2 — the deferral boundary and the
+  dev/test guest-session scope are recorded as **owner-approved
+  decisions** (`multiplayer.md` §14 #1/#6, approved 2026-12-14), but the
+  ADR revision itself has not received separate approval; the P3-M2
+  architecture-decision gate is still open)
 - **Date:** 2026-12-13 (rev. 2: 2026-12-14)
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 4 §9 (normative),
-  §14 (owner decisions, approved 2026-12-14); [ADR-0006](0006-protocol-and-auth.md) rev. 4
-  D-2/D-3/D-5 (protocol-side consequences).
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 5 §9 (normative),
+  §14 (owner decisions, approved 2026-12-14), §14A (Stage 2.5 proposals —
+  *not* owner-approved); [ADR-0006](0006-protocol-and-auth.md) rev. 4
+  D-2/D-3/D-5 (protocol-side consequences, **Approved 2026-12-14**).
 
 ## Context
 
@@ -159,3 +162,10 @@ know which was used.
   `multiplayer.md` rev. 4 and ADR-0006 rev. 4. ADR status remains
   Proposed — the owner's approval of these decisions does not approve the
   ADR itself.
+- **Rev. 2 note (2026-12-14, Stage 2.5):** the header status previously
+  conflated the ADR's status with the owner-approved decisions; it is
+  now stated explicitly — **Proposed**, with the decisions' approval
+  recorded inside it. Companion ref updated to `multiplayer.md` rev. 5
+  (§9 normative; §14A proposals noted as not owner-approved). No
+  technical content changed; no revision bump. Recorded in review-notes
+  round 24.

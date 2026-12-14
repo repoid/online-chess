@@ -1,9 +1,11 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
-> Status: **Proposed — rev. 4** (awaiting owner approval of the architecture
-> as a whole; the seven §14 owner decisions were **approved 2026-12-14**;
-> **no implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14)
+> Status: **Proposed — rev. 5 (Stage 2.5 documentation reconciliation)**
+> (awaiting owner approval of the architecture as a whole; the seven §14
+> owner decisions were **approved 2026-12-14**; ADR-0003 rev. 3 and
+> ADR-0006 rev. 4 were **approved 2026-12-14**; **no implementation authorized
+> by this document**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -18,10 +20,21 @@ history lives in [review-notes.md](review-notes.md) (rounds 3–19) and is not
 reproduced here. Where rev. 2 and this document disagree, **this document
 wins**; rev. 2 text that survived the consolidation is noted in §15.
 
+Rev. 5 is a **documentation-only reconciliation** (Stage 2.5): it corrects
+authority and revision references, proposes resolutions for the outstanding
+protocol design gaps (cancellation command, command acknowledgements, game
+events, deferred domain types, protocol-version negotiation) in a new §14A
+of *proposed* owner decisions, and bounds the P3-M2 invitation-token scope
+in §9.6. It adds **no implementation**; the `.proto` definitions, generated
+code, and crate sources are untouched — the proposed additions (§4.2–§4.3)
+are contract text awaiting owner approval and the P3-M2 milestone that lands
+them.
+
 Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
 §8 transactions & idempotency · §9 auth · §10 errors · §11 deployment ·
 §12 testing · §13 exclusions · §14 owner decisions (approved 2026-12-14) ·
+§14A proposed owner decisions (Stage 2.5, awaiting owner review) ·
 §15 revision history.
 
 ---
@@ -40,7 +53,7 @@ protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence 
 | Persistence schema, invariants, retention | ADR-0005 rev. 2 + this doc §7 |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
-| Milestone sequencing & owner gates | implementation-roadmap.md rev. 4 |
+| Milestone sequencing & owner gates | implementation-roadmap.md rev. 5 |
 | Chess rules (legality, draws, reconstruction) | `chess-core` (ADR-0002) — never re-implemented here |
 
 ### 1.2 Statements superseded by this revision
@@ -64,7 +77,9 @@ It does not authorize implementation, does not mark the architecture
 approved, and does not start any milestone. Approval status is recorded in
 [review-notes.md](review-notes.md) round 12; the seven §14 owner decisions
 were approved 2026-12-14 (round 19) — recording them does not approve this
-document or any ADR as a whole.
+document or any ADR as a whole. Rev. 5 adds a §14A of **proposed** owner
+decisions (protocol-gap resolutions and the P3-M2 token scope); those remain
+proposals until the owner approves them.
 
 ---
 
@@ -328,6 +343,14 @@ stateDiagram-v2
 \* Cancellation is modelled as `Resign`-like application outcome mapping to
 `Finished` with `result = cancelled` (§5.3); there is no separate
 `Cancelled` lifecycle state — the five states above are exhaustive.
+
+\*\* **Rev. 5 note (P3-M2):** `CancelGame` appears in the allowed-commands
+columns but has **no protocol command yet** — the §4.3 command set carries
+eleven commands and cancellation is documented as a `Resign`-like outcome.
+The proposed resolution is a new `CancelGame { game_id, command_id,
+expected_version }` command with `GameCancelled` event (see §4.2/§4.3 and
+§14A proposal D-1). Until that proposal is approved and P3-M2 lands it,
+cancellation is expressed as the `Resign`-like outcome only.
 
 **Post-finish rejection:** any mutating command against a `Finished` or
 `Archived` game ⇒ `GAME_NOT_ACTIVE` (subcode `already_finished`). Nothing is
@@ -1107,8 +1130,32 @@ not by the `game_id`:
   `WaitingForPlayers` and the token is unconsumed. An independent TTL or a
   revocation mechanism is a future refinement; neither would change the
   protocol shape.
+- **Rev. 5 clarification (P3-M2 scope, §14A proposal D-5):** "expired" means
+  **lifecycle-bound invalidation** — the game left `WaitingForPlayers`
+  (joined, cancelled, or finished) — and there is **no independent TTL** at
+  P3-M2. A token is therefore invalid when: it is unknown, it is already
+  consumed, its game is not `WaitingForPlayers` (wrong-game or wrong-state),
+  or the presenting player is not the one being seated. An expiry test suite
+  exercises the lifecycle-bound invalidation path. An independent TTL/
+  revocation mechanism stays a future refinement and does not change the
+  protocol shape.
+- **Storage-boundary shape (rev. 5 clarification):** P3-M2 defines and
+  enforces the **storage boundary shape** — the persistence-facing layer
+  stores and compares **hashes only**, never plaintext (the in-memory
+  dev/test store keeps hashes only, same shape the durable store will use).
+  **Durable** hash-only persistence (migration + repository) is P3-M3
+  (§7.8; roadmap P3-M3). P3-M2 introduces no persistence mechanism of its
+  own and no Redis.
 - **Persistence (P3-M3):** tokens are stored **hashed only**, never in
   plaintext; the exact storage shape is an additive P3-M3 schema detail.
+- **Rev. 5 (P3-M2 scope, §14A proposal D-5):** randomness is **256 bits**
+  (recommendation; the contract floor stays ≥128 bits), encoded **URL-safe**
+  for shareable join links; issuance and verification use the approved
+  in-memory dev/test infrastructure; failed validation or failed seat
+  assignment must **not** consume a valid token (consumption is atomic with
+  successful assignment, §8.2); P3-M2 acceptance criteria and the test matrix
+  (invalid / expired / replayed / wrong-game / wrong-seat / failed-
+  assignment / concurrent-consumption) are fixed in the roadmap P3-M2.
 - **Distinct from the §9.2 WS ticket:** the ticket is a **transport
   credential** (upgrade-time identity, ~30 s TTL, one connection); the
   invitation token is a **game-join secret** (membership authorization,
@@ -1375,8 +1422,10 @@ approve this document or any ADR as a whole — that remains a separate gate
 - **Interfaces/models:** the `chess-protocol` `ClientMessage::JoinGame`
   definition (§4.2), the §4.3 create/join operation surface, and the
   `InvitationToken` newtype in `chess-models` (P3-M1 scope, ADR-0003 rev. 3).
-- **Blocks:** none — shapes recorded; P3-M1 remains gated on the ADR-0003
-  rev. 3 / ADR-0006 rev. 4 approvals (both still Proposed).
+- **Blocks:** none — shapes recorded; P3-M1 was gated on the ADR-0003 rev. 3 /
+  ADR-0006 rev. 4 approvals (**both approved 2026-12-14**, round 21, commit
+  `ccb20a3`), which satisfied the P3-M1 gate and authorized P3-M1
+  implementation only (rounds 22–23.5; P3-M1 delivered in commit `ae425ad`).
 - **Owner decision (2026-12-14):** approved — recommendation adopted; §9.6
   is normative.
 
@@ -1431,6 +1480,216 @@ documentation contradictions.
 
 ---
 
+## 14A. Proposed owner decisions (Stage 2.5 — awaiting owner review)
+
+Added by the Stage 2.5 documentation reconciliation. These resolve the
+outstanding protocol design gaps identified between the rev. 4 contract and
+the P3-M1 implementation. **None is owner-approved yet** — each carries a
+recommendation and an approval status. They complement §14 (the seven
+2026-12-14 owner-approved decisions); approving them does not approve this
+document or any ADR as a whole, and approving them does not by itself
+authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
+
+### D-1. Cancellation command (`CancelGame`)
+
+- **Current state:** §5.1 allows `CancelGame*` in `WaitingForPlayers` and
+  `Ready`; §5.3 defines a cancellation outcome (`result = cancelled`); §10
+  reserves `GAME_NOT_ACTIVE/cancelled`; the Protobuf `GameResult` enum already
+  carries `CANCELLED = 4`. But the §4.3 command set and `chess.proto`
+  `ClientMessage` define **eleven commands with no cancellation variant**,
+  and the P3-M1 implementation records cancellation as a "Resign-like
+  application outcome" (round 22) — the command surface and the lifecycle
+  documentation disagree.
+- **Proposed resolution:** add `CancelGame { game_id, command_id,
+  expected_version }` as a twelfth mutating command. Authorization: **either
+  seated player** (membership check, §9.4), lifecycle-valid only while the
+  game is `WaitingForPlayers` or `Ready`. Success: game transitions to
+  `Finished` with `result = cancelled`, version increments by one, and a
+  `GameCancelled` event (§14A D-2) is published. Post-cancellation commands
+  are rejected by `GAME_NOT_ACTIVE/already_finished` (the `cancelled` subcode
+  remains for commands rejected *because* the game was cancelled, per §10).
+- **Compatibility:** a new `ClientMessage` oneof variant is **additive** —
+  existing field numbers and variants are untouched ⇒ **minor** protocol
+  bump (1.0 → 1.1) when P3-M2 lands it. No `GameResult` enum change
+  (`CANCELLED = 4` already exists).
+- **Affected documents / criteria:** this doc §4.2/§4.3 (command table),
+  §5.1/§5.3 (lifecycle note), §10 (`cancelled` subcode usage), ADR-0006
+  D-1 (message set, at its next revision), roadmap P3-M2 (command surface +
+  tests).
+- **Approval status:** **proposed** — no prior owner decision covers it
+  (round 22 documented the Resign-like interpretation as an implementation
+  note, not an approved decision). **Recommendation: adopt.** The lifecycle
+  documentation, outcome table, error subcode, and `GameResult.CANCELLED`
+  already assume cancellation exists; a real command is the minimal
+  consistent resolution and avoids overloading `Resign` (whose ack/event
+  semantics differ).
+
+### D-2. Command acknowledgements and game-event completeness
+
+- **Current state:** `CommandAck` has three variants (`GameCreated`,
+  `MoveAccepted`, `DrawClaimResult`); `GameEvent` has one (`MoveApplied`).
+  Round 22 recorded the implementation interpretation: "other accepted
+  commands ack via an empty/absent result" and "`GameEvent` is a named set
+  only; further variants land additively in P3-M2 (§4.5 rule 3)." Neither
+  interpretation is an approved owner decision, and the event set cannot
+  express the §5.3 application outcomes or seat lifecycle to subscribers.
+- **Proposed resolution:**
+  - **Acks:** record the empty-ack interpretation **normatively** in §4.3 —
+    every mutating command that needs no additional payload acks via the
+    generic `CommandAccepted { command_id, version }` variant (added to
+    `CommandAck`); `CreateGame`, `MakeMove`, and `ClaimDraw` keep their
+    payload-carrying variants. No per-command ack variants are introduced
+    beyond the three existing ones plus the generic one.
+  - **Events:** add the lifecycle/state variants needed by P3-M2 (all
+    additive oneof variants, §4.5 rule 3):
+    - `GameCreated { game_id, creator_player_id, color, version }`
+      (seat lifecycle — the creator taking a seat)
+    - `GameJoined { game_id, player_id, color, version }` (second seat
+      filled; the game moves `WaitingForPlayers` → `Ready`)
+    - `GameStarted { version }` (`Ready` → `Active`)
+    - `GameCancelled { game_id, cancelled_by, version }` (from D-1)
+    - `GameResigned { game_id, resigned_by, result, version }`
+    - `DrawOffered { game_id, offerer_player_id, version }`
+    - `DrawOfferCancelled { game_id, offerer_player_id, version }`
+    - `DrawOfferResponded { game_id, accepted, version }`
+      (agreed draw ⇒ `Finished/draw`)
+    - `DrawClaimGranted { game_id, rule, version }` (granted claim ⇒
+      `Finished/draw`)
+    - `GameResultChanged { result, version }` — **not** needed separately:
+      every outcome above already carries its terminal result; the variant
+      is deliberately **not** proposed.
+  - `MoveApplied` keeps its current fields (`command_id`, `version`, `uci`,
+    `san`, `fen`).
+- **Compatibility:** all additions are **new oneof variants with fresh field
+  numbers** — additive ⇒ **minor** protocol bump (1.0 → 1.1) when P3-M2
+  lands them. `GameCreated` as an event does not duplicate the
+  `CommandAck::GameCreated` (the ack is the creator's private result; the
+  event is the broadcast seat transition) — the shapes differ accordingly
+  (event carries no invitation token).
+- **Affected documents / criteria:** this doc §4.3 (ack table), §4.4/§6.1
+  (event set), roadmap P3-M2 (event set + client-state tests), ADR-0006
+  D-1 at its next revision.
+- **Approval status:** **proposed** — the named-set-only interpretation was
+  a round-22 implementation note. **Recommendation: adopt both.** Acks
+  without a generic variant leave six accepted commands with no
+  distinguishable ack; events without the variants above leave subscribers
+  unable to react to any outcome except a move.
+
+### D-3. Deferred domain types (`GameSummary`, `GameRecord`, `ConnectionId`)
+
+- **Current state:** `chess-models/src/lib.rs` documents these three types as
+  "deliberately deferred" without milestone or ownership assignments.
+- **Proposed resolution:**
+  - `GameSummary` — **`chess-models`** (application DTO); needed by the P4
+    lobby (listing a game's public state without full move history). Not
+    needed at P3-M2/M3.
+  - `GameRecord` — **`chess-models`** (persistence read-model DTO); needed by
+    **P3-M3** (repository read path returning the durable game record).
+  - `ConnectionId` — **`game-server`** (transport/session concern, §6.3/§6.4
+    subscription bookkeeping); never a `chess-models` type because it is
+    connection-scoped, not domain state.
+- **Compatibility:** no wire-format change — none of the three is a
+  `chess-protocol` type. Crate-ownership additions are additive.
+- **Affected documents / criteria:** this doc §2 (crate table), roadmap P3-M3
+  (`GameRecord`) and P4 (`GameSummary`), ADR-0003 §deferred-types note at its
+  next revision.
+- **Approval status:** **proposed** (recorded to close the deferred-types
+  question). **Recommendation: adopt** as assigned — each type's first
+  consumer milestone decides its owning crate; `ConnectionId` is transport-
+  scoped by definition.
+
+### D-4. Protocol-version negotiation
+
+- **Current state:** `chess.proto` carries `Version { major, minor }` on
+  every `ClientMessage` (first frame) and every `ServerMessage`, with the
+  rule "major mismatch ⇒ hard error, minor mismatch ⇒ informational"; round
+  22 recorded that "version negotiation logic lives in `game-server`
+  (P3-M2)" as an implementation note. The negotiated values are not pinned
+  anywhere and the pre-`ConnectionReady` behavior is unspecified.
+- **Proposed resolution:** pin the current values **major = 1, minor = 0**;
+  negotiation is **per-frame, before any command processing** but **after
+  upgrade-time authentication** (the upgrade already resolved the principal;
+  a version check does not authenticate):
+  - Server: on the first client frame, major mismatch ⇒ `Error
+    (PROTOCOL_VERSION_UNSUPPORTED, major_mismatch)` + close; minor mismatch
+    ⇒ accepted with an informational log (the server processes the minor
+    features it knows). Subsequent frames are version-checked the same way.
+  - Client: sends its version on the first frame; may send after a
+    mid-session upgrade **before** `ConnectionReady` — the server accepts
+    the frame and queues it until the connection is ready.
+  - A client that only supports major 1 talks to the server with no
+    renegotiation handshake — the version fields are carried on every frame,
+    so no separate negotiation round-trip exists.
+- **Compatibility:** none — the mechanism already exists in the wire format;
+  this pins the values and the behavior. Any future additive change is a
+  minor bump (1.x); a breaking change is major 2.
+- **Affected documents / criteria:** this doc §4.5, roadmap P3-M2 (version
+  check + close behavior tests), ADR-0006 D-1 at its next revision.
+- **Approval status:** **proposed** (pins existing wire-format behavior).
+  **Recommendation: adopt** — pinning major 1 / minor 0 and the
+  post-authentication, per-frame check closes the last unspecified protocol
+  behavior without new wire format.
+
+### D-5. P3-M2 invitation-token scope
+
+- **Current state:** §9.6 fixes the token *shape* (P3-M1) and defers
+  issuance/verification/consumption to P3-M2, but the P3-M2 scope/acceptance
+  criteria did not yet bound it: token entropy floor vs recommendation,
+  wire representation, the "hash-only persistence" wording that conflicted
+  with the P3-M2 "no persistence" exclusion, expiry semantics, and the
+  failed-assignment/concurrency test matrix were all unspecified.
+- **Proposed resolution (bounded P3-M2 scope):**
+  - **Entropy:** ≥128 bits CSPRNG floor (contract, §9.6); **recommend 256
+    bits** for issuance (no documented constraint justifies the floor).
+  - **Representation:** URL-safe base64 (no padding) or base62 for shareable
+    join links; the `JoinGame` wire field stays a string (§4.2).
+  - **Storage boundary:** P3-M2 defines and enforces the **hash-only storage
+    boundary shape** — the persistence-facing layer stores and compares
+    hashes only (in-memory dev/test store keeps hashes only). **Durable**
+    hash-only persistence (migration + repository) is **P3-M3**; P3-M2 adds
+    no persistence mechanism and no Redis.
+  - **Binding:** the token is bound to its `game_id` and the seat/join
+    operation; presented for a different game ⇒ `invalid_invitation` (§9.6,
+    no oracle).
+  - **Single-use / atomicity:** consumption is atomic **with successful seat
+    assignment** (§8.2 critical section): a join that fails validation or
+    fails seat assignment must **not** consume a valid token; concurrent
+    joins presenting the same token ⇒ exactly one winner, losers get
+    `invalid_invitation`.
+  - **Expiry:** "expired" = **lifecycle-bound invalidation** (game left
+    `WaitingForPlayers`); no independent TTL at P3-M2 (§9.6 rev. 5
+    clarification).
+  - **No plaintext exposure:** compile-time guarantee (private inner value,
+    no Serde, redacted Debug/Display — P3-M1, verified by trybuild fixtures);
+    P3-M2 adds the **runtime audit** — `game-server` logs, errors, and
+    snapshots never carry the plaintext token (same redaction hygiene as §9.2
+    tickets).
+  - **Separation from WS tickets:** invitation token = game-join secret
+    (§9.6, membership authorization); WS ticket = transport credential
+    (§9.2, upgrade-time identity). Never interchangeable; P3-M2 tests cover
+    both paths without cross-consumption.
+  - **Test matrix (P3-M2 acceptance):** invalid (unknown) / expired
+    (lifecycle-bound) / replayed (second use) / wrong-game / wrong-seat
+    (presenting player not the one being seated) / failed-assignment (token
+    survives) / concurrent-consumption (exactly one winner).
+  - **Boundaries:** approved in-memory dev/test infrastructure only
+    (§9.3); durable hash persistence → P3-M3; real auth provider → P5;
+    **no** Redis; acceptance criteria must not promise production readiness
+    (real auth + production boundary protections remain deferred).
+- **Compatibility:** none — no wire-format change (the `JoinGame
+  invitation_token` string field exists since P3-M1); this bounds the
+  server-side application logic.
+- **Affected documents / criteria:** this doc §9.6 (rev. 5 clarifications),
+  roadmap P3-M2 (scope + acceptance criteria + test matrix), ADR-0005
+  §persistence-boundary note at P3-M3.
+- **Approval status:** **partially approved** — the token's *shape and
+  existence* are owner-approved (§14 decision #5, 2026-12-14); the
+  P3-M2 *scope* items above are **proposed**. **Recommendation: adopt all**
+  — they close every gap the directive listed without touching the wire
+  format or adding persistence.
+
+---
+
 ## 15. Revision history
 
 - **rev. 1** — original multiplayer proposal (per-game session actors,
@@ -1461,3 +1720,18 @@ documentation contradictions.
   → rev. 2; roadmap → rev. 4. **Proposed — pending owner approval of the
   architecture as a whole; no implementation authorized.** Round history:
   review-notes.md rounds 3–19.
+- **rev. 5** (this document, 2026-12-14) — **Stage 2.5 documentation
+  reconciliation (proposals; documentation only).** No production code,
+  `.proto`, or generated protocol code changed. Changes: header/status
+  reconciled (rev. 4's approval history preserved); §1.1 authority map updated
+  (roadmap → rev. 5); §1.3 notes §14A is proposals; §5.1 adds the
+  `CancelGame` rev. 5 note; §9.6 adds the P3-M2 scope clarifications
+  (256-bit recommendation, URL-safe encoding, lifecycle-bound "expiry",
+  storage-boundary shape vs P3-M3 durable persistence, failed-assignment
+  non-consumption); §14 #5 Blocks note corrected (ADR-0003 rev. 3 / ADR-0006
+  rev. 4 approved 2026-12-14, round 21); new **§14A — proposed owner
+  decisions D-1…D-5** (CancelGame command, ack/event completeness, deferred
+  domain types, protocol-version negotiation, P3-M2 token scope) — each with
+  its approval status and compatibility implications. Roadmap updated to
+  rev. 5 in lockstep (P3-M2/M3 scope + acceptance, revision history,
+  cross-phase rules). Round history: review-notes.md rounds 3–19 + Stage 2.5.

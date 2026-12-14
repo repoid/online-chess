@@ -5,9 +5,11 @@
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 4 §7
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 5 §7
   (persistence), §8 (transactions/idempotency), §13 (exclusions). Where this
-  ADR and `multiplayer.md` disagree, `multiplayer.md` wins.
+  ADR and `multiplayer.md` disagree, `multiplayer.md` wins. (Stage 2.5:
+  the header previously cited rev. 4 while the Context below cited rev. 3;
+  both now cite the current contract rev. 5. No technical content changed.)
 
 ## Context
 
@@ -16,8 +18,8 @@ ordered move history, and command records (idempotency). Verified: sqlx 0.9
 workspace dependency. The project brief requires provider switching to never
 silently destroy or overwrite data.
 
-Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 3)
-supersedes the rev. 1 model:
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 5;
+consolidation landed at rev. 3) supersedes the rev. 1 model:
 
 - The **append-only operation-envelope log** (`events.jsonl`, `game_events`
   table, CRC framing, class-A/B/C recovery) is replaced by **relational
@@ -217,3 +219,8 @@ the exact DDL, constraints, and invariant-enforcement table in
   `GameRepository` trait with `commit_transition`; retention rules. Aligned
   with `multiplayer.md` rev. 3 §7–§8, §12.1, §13. Status remains Proposed /
   Pending Owner Approval.
+- **Rev. 2 note (2026-12-14, Stage 2.5):** authoritative-contract reference
+  reconciled — header cited `multiplayer.md` rev. 4 while the Context cited
+  rev. 3; both now cite rev. 5 (Stage 2.5 documentation reconciliation).
+  No technical content changed; no revision bump. Recorded in review-notes
+  round 24.

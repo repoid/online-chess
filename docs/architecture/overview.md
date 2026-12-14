@@ -2,11 +2,13 @@
 
 > Status: **Proposed — rev. 4** (Phase 2 consolidation; awaiting owner
 > approval of the documents and the remaining ADRs — ADR-0003 rev. 3 and
-> ADR-0006 rev. 4 approved 2026-12-14)
+> ADR-0006 rev. 4 approved 2026-12-14; the contract documents have since
+> been reconciled to multiplayer.md rev. 5 / roadmap rev. 5 — Stage 2.5,
+> see §10 approval status)
 > Date: 2026-12-13 (rev. 4: 2026-12-14 — records the owner-approved
 > Phase 2 decisions of multiplayer.md §14) · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
-> Companions: [multiplayer.md](multiplayer.md),
-> [implementation-roadmap.md](implementation-roadmap.md),
+> Companions: [multiplayer.md](multiplayer.md) rev. 5,
+> [implementation-roadmap.md](implementation-roadmap.md) rev. 5,
 > [platform-support.md](platform-support.md), [decisions/](decisions/),
 > [review-notes.md](review-notes.md) (corrections, open items, approvals)
 
@@ -28,9 +30,10 @@ note in §1); nothing below claims otherwise.
 **Document status convention.** Documents in this repository fall into five
 classes; where they appear to conflict, the earlier class wins:
 
-1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 4 controls the
+1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 5 controls the
    Phase 2 server contract (protocol, sync, persistence, errors,
-   deployment).
+   deployment); rev. 4 was the authoritative revision through Stage 2.0 and
+   its owner-approved decisions are preserved in rev. 5.
 2. **Supporting** — this overview,
    [implementation-roadmap.md](implementation-roadmap.md), and
    [platform-support.md](platform-support.md) elaborate the authoritative
@@ -281,7 +284,7 @@ option analysis: ADR-0002.
 ## 4. Domain model
 
 Core concepts (wire shapes live in `chess-protocol`; DTOs in
-`chess-models`; authoritative contract: multiplayer.md rev. 4 §5–§7):
+`chess-models`; authoritative contract: multiplayer.md rev. 5 §5–§7):
 
 | Concept | Description |
 |---|---|
@@ -591,4 +594,9 @@ architecture-decision gate. **All other ADRs remain Proposed** (0001,
 approval before their milestones start. ADR-0008 (AI engine / license
 question) must not be assumed approved. Provider *selection* remains an
 open decision resolved in P5 (deferral approved, decision #1).
-See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21).
+Separately, **Stage 2.5** (round 24) reconciled the contract documents to
+`multiplayer.md` rev. 5 / `implementation-roadmap.md` rev. 5 and recorded
+five **proposed** protocol additions and the bounded P3-M2 scope in
+`multiplayer.md` §14A; none of §14A's entries is owner-approved, and
+§14A approval does not approve the documents, any ADR, or P3-M2.
+See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21, 24).

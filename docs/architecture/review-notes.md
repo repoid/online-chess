@@ -2019,3 +2019,153 @@ unused-workspace-dependency warnings.
 
 **Stage 2.4 complete. Test infrastructure for the §9.6 rule only —
 P3-M2 is not started and is not authorized by this round.**
+
+## 29. Stage 2.5 — Phase 3 architecture reconciliation: multiplayer.md rev. 5, roadmap rev. 5, §14A protocol proposals, bounded P3-M2 scope (round 24)
+
+**Stage 2.5 scope (documentation only):** reconcile revision/authority
+inconsistencies across the architecture documents ahead of P3-M2, resolve
+five protocol design gaps as *proposals*, and bound the P3-M2
+invitation-token scope. No application code, no `.proto` change, no
+generated-code change, no behavior change; P3-M2 is neither started nor
+authorized by this round.
+
+**Files inspected:** `multiplayer.md` (rev. 4 working state), ADR-0003
+(revs. 1–3), ADR-0005 (revs. 1–2), ADR-0006 (revs. 2–4), ADR-0009 (revs.
+1–2), `implementation-roadmap.md` (revs. 3–4 working state),
+`overview.md`, `platform-support.md`, this file (rounds 19–23.5), and the
+read-only protocol reference `crates/chess-protocol/proto/chess/v1/
+chess.proto` (11-command `ClientMessage`, 3-variant `CommandAck`,
+single-variant `GameEvent`, `GameResult.CANCELLED`, `Version`,
+`ConnectionReady`). Superseded ADR revisions were recovered from the
+revision histories and git history rather than assumed from references.
+
+**Conflicts found and resolved (C1–C11):** ADR-0006 header "Supersedes:
+rev. 2" → revs. 2–3 (C1); ADR-0009 status conflating decision approval
+with ADR approval → rewritten + Rev. 2 note (C2); ADR-0005 header rev. 4
+vs Context rev. 3 → both rev. 5 + Rev. 2 note (C3); §14 #5 stale "both
+still Proposed" blocks note → corrected to the round-21 approvals (C4);
+roadmap P3-M2 "hash-only persistence" vs "no persistence" contradiction →
+boundary *shape* now, durable store P3-M3 (C5); P3-M2 acceptance-criteria
+gaps (expiry, wrong-game, failed-assignment, URL-safe, 256-bit, runtime
+redaction audit, ticket separation, version check) → expanded (C6); P3-M1
+"no CancelGame" note vs lifecycle cancellation → D-1 proposal +
+conditional P3-M2 note (C7); protocol gaps (CancelGame, command acks,
+game events, deferred types, version negotiation) → new multiplayer.md
+**§14A** (C8); ADR-0006 rev. 3 history entry saying "Status remains
+Proposed" next to a later approval bullet → Rev. 4 note (C9); ADR-0003
+lines citing `multiplayer.md` rev. 4 → rev. 5 with Stage 2.5 notes, no
+content change (C10); `overview.md` header/§1/§4 contract references →
+rev. 5 with Stage 2.5 notes (C11). References inside revision-history and
+approval entries that describe what a given revision *said* are
+intentionally historical and were left unchanged; only current-state
+references moved to rev. 5.
+
+**Corrected authority map:** `multiplayer.md` **rev. 5** is the single
+authoritative Phase 3 contract. Supporting: `overview.md` rev. 4,
+`implementation-roadmap.md` **rev. 5**, `platform-support.md`,
+`docs/protobuf-build.md`. ADR statuses: 0001 Proposed (P3-M4 gate) · 0002
+Approved 2026-12-12 · 0003 rev. 3 **Approved 2026-12-14** (P3-M1 gate) ·
+0004 Proposed · 0005 rev. 2 Proposed (P3-M3 gate) · 0006 rev. 4
+**Approved 2026-12-14** (P3-M1 gate) · 0007 Approved 2026-12-12 · 0008
+Proposed (P6 gate) · 0009 rev. 2 Proposed (P3-M2 gate). The seven
+owner-approved §14 decisions (2026-12-14, round 19) remain recorded and
+distinguishable from approval of the whole architecture or of ADR-0009;
+nothing was marked approved that the owner had not approved.
+
+**Protocol proposals (multiplayer.md §14A — all *proposed*; approving them
+does not approve the document, any ADR, or P3-M2):**
+
+- **D-1 `CancelGame`** — 12th mutating command
+  (`{ game_id, command_id, expected_version }`); authorizer = either
+  seated player; valid in `WaitingForPlayers`/`Ready`; ⇒ `Finished` with
+  `result = cancelled`, version +1, `GameCancelled` event. Additive
+  oneof variant ⇒ protocol minor bump 1.0 → 1.1 at P3-M2 if approved.
+- **D-2 Command acks & events** — generic `CommandAccepted
+  { command_id, version }` (existing three ack variants kept); additive
+  `GameEvent` variants `GameCreated`, `GameJoined`, `GameStarted`,
+  `GameCancelled`, `GameResigned`, `DrawOffered`,
+  `DrawOfferCancelled`, `DrawOfferResponded`, `DrawClaimGranted`;
+  `GameResultChanged` deliberately not proposed; events carry no
+  invitation token.
+- **D-3 Deferred types** — `GameSummary` → `chess-models` (P4 lobby);
+  `GameRecord` → `chess-models` (P3-M3 read path); `ConnectionId` →
+  `game-server` (transport/session). No wire change. ADR-0003 gains a
+  rev. 4 only if the owner approves the ownership assignment.
+- **D-4 Protocol-version negotiation** — pin major 1 / minor 0;
+  per-frame check after upgrade-time authentication, before command
+  processing; first-frame major mismatch ⇒ `Error(
+  PROTOCOL_VERSION_UNSUPPORTED, major_mismatch)` + close; minor mismatch
+  accepted with an informational log; no separate negotiation
+  round-trip.
+- **D-5 P3-M2 invitation-token scope** — ≥128-bit CSPRNG floor, 256
+  recommended; URL-safe representation; `JoinGame` wire field stays
+  `string`; hash-only *storage-boundary shape* enforced now (including
+  the in-memory dev/test store), durable hash-only persistence P3-M3, no
+  Redis; binding to `game_id` + seat/join op; single-use with atomic
+  consumption together with successful seat assignment; concurrent joins
+  ⇒ exactly one winner; failed validation or failed seat assignment does
+  not consume a valid token; expiry = lifecycle-bound invalidation with
+  no independent TTL; no plaintext exposure (P3-M1 trybuild + P3-M2
+  runtime log/error/snapshot audit); never interchangeable with WS
+  tickets; full test matrix (invalid / lifecycle-expired / replayed /
+  wrong-game / wrong-seat / failed-assignment / concurrent-consumption);
+  dev/test infrastructure only — no production-readiness promise.
+  Status: *partially approved* — token existence and shape derive from
+  §14 decision #5; the P3-M2 scope above is newly proposed.
+
+**Documents changed:**
+
+- `docs/architecture/multiplayer.md` → **rev. 5**: header/status; §1.1
+  authority map; §1.3 note; §5.1 CancelGame footnote; §9.6 validity-window
+  and persistence clarifications; §14 #5 blocks note; new **§14A**; §15
+  rev. 5 history entry.
+- `docs/architecture/implementation-roadmap.md` → **rev. 5**: header;
+  contract references (§P1 draw-claim note, P1 protocol-level claim note,
+  P3 blockquote, P5 note); P3-M1 completion note (D-3 ownership,
+  CancelGame → D-1); P3-M2 scope/acceptance/exclusions rewritten per §14A
+  (token scope, hash-only boundary shape vs P3-M3 durable persistence,
+  version negotiation, conditional D-1/D-2, test matrix, no
+  production-readiness promise); P3-M3 scope adds the durable
+  `games.invitation_token_hash` boundary; cross-phase rules and
+  revision-history row 5.
+- `docs/architecture/decisions/0003-crate-layout.md` — header + three
+  body references → `multiplayer.md` rev. 5 (Stage 2.5 notes; crate
+  boundaries unchanged); Rev. 3 note (Stage 2.5) in revision history. No
+  status change: **Approved at rev. 3**.
+- `docs/architecture/decisions/0005-persistence.md` — header + Context
+  → `multiplayer.md` rev. 5 (C3); Rev. 2 note (Stage 2.5). No status
+  change: **Proposed** (P3-M3 gate).
+- `docs/architecture/decisions/0006-protocol-and-auth.md` — header (revs.
+  2–3 superseded; companion rev. 5); Context; Rev. 4 note (Stage 2.5). No
+  status change: **Approved at rev. 4**.
+- `docs/architecture/decisions/0009-auth-abstraction.md` — header (status
+  split: decisions #1/#6 approved 2026-12-14, ADR revision itself not
+  separately approved; companion rev. 5 + ADR-0006 rev. 4 approved); Rev.
+  2 note (Stage 2.5). Status stays **Proposed** (P3-M2 gate).
+- `docs/architecture/overview.md` — header status block; document-status
+  convention item 1; §4 domain-model contract reference; §10 approval-
+  status paragraph adds the Stage 2.5 reconciliation note.
+
+**Security/architectural invariants verified against the reconciled
+text:** tokens vs WS tickets are separate credentials (different purposes,
+storage, validation paths, and wire fields); `GameId`/`PlayerId` remain
+identifiers, not authorization secrets; authenticated `PlayerId` derives
+only from a verified principal; tokens are single-use and
+non-replayable (atomic consumption); seat assignment cannot race into
+multiple successful joins (concurrent-join criterion); the in-memory
+dev/test `SessionVerifier` cannot be silently selected in production
+(production flag rejection, §9.3); `chess-models` stays independent of
+`chess-core`/`chess-protocol`/transport/persistence/server;
+`chess-protocol` owns the wire format (D-1/D-2 are additive proto
+changes); the server-authoritative model is not weakened (D-4 checks the
+frame version before command processing; tokens never appear in events or
+snapshots).
+
+**Approval-status discipline:** no ADR was marked approved, and neither
+`multiplayer.md` nor the roadmap was promoted past Proposed, by this
+stage. §14A entries are proposals; the only new *approvals* they record
+are the historical round-21 ADR-0003 rev. 3 / ADR-0006 rev. 4 approvals
+referenced by §14 #5's blocks note.
+
+**Stage 2.5 complete. P3-M2 remains gated on ADR-0009 rev. 2 approval
+plus owner decisions on §14A D-1…D-5.**
