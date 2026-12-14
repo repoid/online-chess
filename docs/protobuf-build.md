@@ -41,8 +41,14 @@ compiler fails the build (and the CI protobuf-check job).
 PROTOC=/path/to/protoc-37.0/bin/protoc PROTOC_REGENERATE=1 cargo build -p chess-protocol
 ```
 
-- `PROTOC_REGENERATE=1` is the gate: without it the build script is a
-  no-op, so ordinary `cargo build`/`cargo test` never require `protoc`.
+- `PROTOC_REGENERATE=1` is the gate (exact match; unset or any other value
+  is a normal build): without it the build script is a no-op, so ordinary
+  `cargo build`/`cargo test` never require `protoc`.
+- Rerun directives: `cargo:rerun-if-env-changed` for `PROTOC_REGENERATE`
+  and `PROTOC`, plus `cargo:rerun-if-changed` on
+  `proto/chess/v1/chess.proto`. Flipping `PROTOC_REGENERATE`, changing
+  `PROTOC`, or editing the proto reruns the build script without
+  `cargo clean`; an untouched normal build does not rerun it.
 - Regenerated output lands in `crates/chess-protocol/src/gen/`
   (`chess.v1.rs`) and must be **committed** together with any `.proto`
   change.

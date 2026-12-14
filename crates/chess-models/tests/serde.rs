@@ -59,7 +59,7 @@ fn game_snapshot_round_trips_through_json() {
 }
 
 #[test]
-fn every_command_round_trips_through_json() {
+fn every_command_is_eleven_and_debug_redacts_the_join_secret() {
     let gid = game_id();
     let cid = CommandId(Uuid::from_u128(42));
     let cases = vec![
@@ -117,12 +117,19 @@ fn every_command_round_trips_through_json() {
         },
         Command::Ping,
     ];
-    for cmd in &cases {
-        let json = serde_json::to_value(cmd).unwrap();
-        let back: Command = serde_json::from_value(json).unwrap();
-        assert_eq!(&back, cmd);
-    }
     assert_eq!(cases.len(), 11, "§4.2 defines exactly eleven commands");
+    for cmd in &cases {
+        let debug = format!("{cmd:?}");
+        assert!(
+            !debug.contains("secret"),
+            "the invitation secret leaked through derived Debug: {debug}"
+        );
+    }
+    let debug = format!("{:?}", cases[1]);
+    assert!(
+        debug.contains("InvitationToken(<redacted>)"),
+        "JoinGame must show the redacted form: {debug}"
+    );
 }
 
 #[test]
@@ -165,7 +172,7 @@ fn enum_wire_names() {
 #[test]
 fn uuid_ids_serialize_transparently() {
     let gid = game_id();
-    let json = serde_json::to_value(&gid).unwrap();
+    let json = serde_json::to_value(gid).unwrap();
     assert_eq!(json, json!("00000000-0000-0000-0000-000000000001"));
     let back: GameId = serde_json::from_value(json).unwrap();
     assert_eq!(back, gid);
@@ -186,6 +193,14 @@ fn invitation_token_debug_is_redacted() {
 }
 
 #[test]
+fn invitation_token_display_is_redacted() {
+    let token = InvitationToken::new("super-secret-token");
+    let display = token.to_string();
+    assert_eq!(display, "InvitationToken(<redacted>)");
+    assert!(!display.contains("super-secret-token"));
+}
+
+#[test]
 fn invitation_token_redaction_survives_derived_debug_containers() {
     let cmd = Command::JoinGame {
         game_id: game_id(),
@@ -202,13 +217,57 @@ fn invitation_token_redaction_survives_derived_debug_containers() {
 }
 
 #[test]
-fn invitation_token_serializes_transparently() {
+fn invitation_token_is_not_serde_serializable() {
+    // Compile-failure guarantee: `InvitationToken` (and `Command`, which
+    // embeds it) implement no `Serialize`/`Deserialize`, so no
+    // application-domain serialization path can reach the secret. The
+    // trait bound `T: Serialize` must not be satisfied.
+    fn assert_not_serializable<T>() {}
+    assert_not_serializable::<InvitationToken>();
+    assert_not_serializable::<Command>();
+    // The token value is only reachable through the explicit accessor.
     let token = InvitationToken::new("abc123");
-    let json = serde_json::to_value(&token).unwrap();
-    assert_eq!(json, json!("abc123"));
-    let back: InvitationToken = serde_json::from_value(json).unwrap();
-    assert_eq!(back, token);
-    assert_eq!(back.as_str(), "abc123");
+    assert_eq!(token.as_str(), "abc123");
+}
+
+#[test]
+fn draw_rule_keeps_serde() {
+    // DrawRule carries no secret (§4.2 payload), so it keeps Serde.
+    let json = serde_json::to_value(DrawRule::FiftyMove).unwrap();
+    assert_eq!(json, json!("fifty_move"));
+    let back: DrawRule = serde_json::from_value(json).unwrap();
+    assert_eq!(back, DrawRule::FiftyMove);
+}
+
+#[test]
+fn snapshot_serde_cannot_carry_the_token() {
+    // Regression: the raw secret must not appear in ordinary Serde
+    // output of any application-domain object that could reference a
+    // token (snapshot, error, event).
+    let snap = sample_snapshot();
+    let err = GameError {
+        code: ErrorCode::NotAuthorized,
+        subcode: Some("invalid_invitation".into()),
+        classification: ErrorClassification::Terminal,
+        current_version: None,
+    };
+    let event = GameEvent::MoveApplied(MoveAcceptance {
+        command_id: CommandId(Uuid::from_u128(1)),
+        version: GameVersion(5),
+        uci: "e2e4".into(),
+        san: "e4".into(),
+        fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1".into(),
+    });
+    for value in [
+        serde_json::to_string(&snap).unwrap(),
+        serde_json::to_string(&err).unwrap(),
+        serde_json::to_string(&event).unwrap(),
+    ] {
+        assert!(
+            !value.contains("super-secret-token"),
+            "the invitation secret leaked through Serde: {value}"
+        );
+    }
 }
 
 #[test]

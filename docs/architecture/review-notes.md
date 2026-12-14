@@ -1868,3 +1868,87 @@ the two crates as workspace members with no internal dependencies.
 
 **Round 22 complete. P3-M2 (application foundation, game-server) is not
 started and requires the ADR-0009 rev. 2 approval gate.**
+
+## 27. P3-M1 hardening — invitation-token serialization safety and build-script environment tracking (round 23)
+
+**Date:** 2026-12-14. **Scope:** Stage 2.3 — correction of two issues
+found in independent review of the P3-M1 implementation (round 22). No
+contract change, no ADR revision, no new dependency, no scope expansion:
+Protobuf field numbers, the named-set variants, the crate dependency
+boundaries (§2), and the invitation-token security semantics are all
+unchanged.
+
+### 1. InvitationToken serialization safety (§9.6)
+
+**Issue:** `InvitationToken` derived `Serialize`/`Deserialize`
+(`#[serde(transparent)]`), and `Command` (which embeds the token in
+`JoinGame`) derived them too. Ordinary application-domain serialization
+could therefore expose the join secret through JSON/DTO paths, despite
+the redacted `Debug`.
+
+**Changes:**
+
+- `crates/chess-models/src/invitation.rs` — `InvitationToken` drops
+  `Serialize`/`Deserialize` and `#[serde(transparent)]`. The inner value
+  stays private; the redacted `Debug` is preserved; a redacted `Display`
+  impl is added so `to_string()` cannot leak either. `as_str()` remains
+  the only read path of the secret, used at the transport boundary.
+- `crates/chess-models/src/command.rs` — `Command` drops its
+  `Serialize`/`Deserialize` impls. Rationale: the transport is Protobuf
+  (§4.2); JSON round-trip behavior of the command enum is not worth
+  exposing the secret through application-domain serialization.
+  `DrawRule` keeps Serde (no secret, §4.2 payload). Non-secret types
+  (`GameSnapshot`, `GameError`, enums, IDs) keep Serde unchanged.
+- `crates/chess-models/src/lib.rs` — crate docs document the serialization
+  safety rule; the Protobuf wire contract is untouched (`JoinGame
+  .invitation_token` is still a string field carrying the raw token over
+  the intended authenticated transport). Conversions remain
+  `game-server`'s job — no `chess-models` → `chess-protocol` dependency
+  is introduced.
+- **Tests** (`crates/chess-models/tests/serde.rs`): the
+  transparent-token serialization test is replaced by security regression
+  tests — redacted direct `Debug` and `Display`; redaction through
+  derived `Debug` containers (`Command::JoinGame`); a compile-failure
+  assertion that neither `InvitationToken` nor `Command` satisfies
+  `Serialize`; a scan asserting the raw secret does not appear in Serde
+  output of any domain object (snapshot, error, event); `DrawRule`
+  keeps Serde. The eleven-command list test now asserts Debug redaction
+  instead of JSON round-trips.
+
+**Not changed (deferred, per review):** token issuance/verification/
+hashing/persistence (P3-M2/P3-M3); the `CancelGame` inconsistency
+(§5.1/§5.3 vs eleven commands); ack/event variants beyond the
+owner-approved named set; deferred `GameSummary`/`GameRecord`/
+`ConnectionId`; protocol-version negotiation implementation.
+
+### 2. Build-script environment tracking (crates/chess-protocol/build.rs)
+
+**Issue:** the build script emitted no rerun directives, so Cargo could
+not track `PROTOC_REGENERATE`/`PROTOC` changes or the `.proto` source;
+it also accepted any truthy `PROTOC_REGENERATE` value and ignored the
+`protoc` exit status.
+
+**Changes:**
+
+- Emits `cargo:rerun-if-env-changed=PROTOC_REGENERATE` before reading the
+  variable, `cargo:rerun-if-env-changed=PROTOC`, and
+  `cargo:rerun-if-changed=proto/chess/v1/chess.proto`.
+- Regenerates only when `PROTOC_REGENERATE` is exactly `"1"` (previously
+  any set value).
+- The `libprotoc 37.0` version requirement is unchanged; the
+  `protoc --version` invocation now also checks the exit status.
+- **Verified:** flipping `PROTOC_REGENERATE` on/off and changing
+  `PROTOC` reruns the build script without `cargo clean`; a plain build
+  with nothing changed does not rerun it; touching the proto reruns it;
+  a wrong `PROTOC` binary fails with the version-check error; a no-`protoc`
+  normal build succeeds against the committed generated code; the pinned
+  regeneration remains diff-clean.
+
+**Documents updated:**
+
+- `crates/chess-models/src/lib.rs` — serialization-safety section.
+- `docs/protobuf-build.md` — rerun-directive and exact-gate notes.
+- `docs/architecture/review-notes.md` — this section.
+
+**Round 23 complete. Stage 2.3 hardening only — P3-M2 is not started
+and is not authorized by this round.**

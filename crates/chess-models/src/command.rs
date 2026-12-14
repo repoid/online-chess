@@ -18,14 +18,19 @@ pub enum DrawRule {
 
 /// The eleven client commands of §4.2.
 ///
-/// serde here covers JSON/DTO use (the §2 allow-list); the **wire**
-/// representation is the Protobuf `ClientMessage` in `chess-protocol`.
+/// The **wire** representation is the Protobuf `ClientMessage` in
+/// `chess-protocol`; conversions live in `game-server`. Serde is
+/// deliberately **not** implemented on `Command`: it embeds the
+/// [InvitationToken](crate::InvitationToken) secret in `JoinGame`, and the
+/// transport is Protobuf — JSON round-trip behavior is not worth exposing
+/// the secret through ordinary application-domain serialization.
+/// [DrawRule](crate::DrawRule) keeps Serde (no secret; §4.2 payload).
 ///
 /// Every mutating command carries `command_id` + `expected_version`
 /// (§4.2 rule); `CreateGame` is the sole exception (no game exists yet).
 /// `RequestSync` and `Ping` are non-mutating: no `command_id`, no
 /// `expected_version`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Creates a game. `color` is the creator's choice; an omitted color
     /// means White (owner-approved decision #4, §4.2/§14). Its `CommandAck`

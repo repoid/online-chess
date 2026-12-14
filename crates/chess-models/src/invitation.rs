@@ -1,21 +1,22 @@
 //! Single-use game-join secret (§9.6).
 
-use serde::{Deserialize, Serialize};
-
 /// A high-entropy, single-use invitation token (§9.6; owner-approved
 /// decision #5).
 ///
 /// - Issued **exactly once**, in the `CreateGame` `CommandAck`, to the
 ///   creator only; never included in snapshots, `GameEvent`s, lobby
 ///   listings, or logs.
-/// - The inner value is **private** and `Debug` is **redacted**, so the
-///   secret cannot leak through logs or derived output (including derived
-///   `Debug` of containers such as [Command](crate::Command)).
+/// - The inner value is **private**, `Debug` is **redacted**, and Serde is
+///   **not implemented** — the secret cannot leak through logs, derived
+///   output, or ordinary application-domain serialization (including
+///   containers such as [Command](crate::Command), which also drops
+///   Serde). The only way to read the token is the explicit [as_str]
+///   accessor, used at the transport boundary to build the Protobuf
+///   `JoinGame` message over the intended authenticated transport.
 /// - Issuance (CSPRNG, ≥ 128 bits), verification, single-use consumption,
 ///   and hash-only persistence are P3-M2/P3-M3 server logic — this type
 ///   is pure data with no issuance behavior.
-#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct InvitationToken(String);
 
 impl std::fmt::Debug for InvitationToken {
@@ -30,8 +31,18 @@ impl InvitationToken {
         Self(token.into())
     }
 
-    /// The token string. Callers must never log it (§9.6).
+    /// The token string. The **only** accessor of the secret; call it at
+    /// the transport boundary (Protobuf conversion in `game-server`) and
+    /// never log the result (§9.6).
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl std::fmt::Display for InvitationToken {
+    /// Redacted, like `Debug` — Display is equally easy to leak through
+    /// error messages and `to_string()`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InvitationToken(<redacted>)")
     }
 }

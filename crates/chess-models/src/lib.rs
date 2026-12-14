@@ -56,6 +56,24 @@
 //!   eleven commands of §4.2 are implemented as-is; the documentation
 //!   inconsistency is flagged for P3-M2.
 
+//! # Invitation-token serialization safety (§9.6)
+//!
+//! The invitation token is a **secret**. [InvitationToken] is therefore
+//! deliberately **not Serde-serializable** and [Command] deliberately
+//! drops its Serde impls along with it (the transport is Protobuf):
+//!
+//! - `InvitationToken` implements `Debug`/`Display` in redacted form
+//!   (`InvitationToken(<redacted>)`) and has no `Serialize`/`Deserialize`.
+//! - [Command] keeps `Debug` (redacted through the token's `Debug`) but no
+//!   Serde impls, so no application-domain serialization of a command —
+//!   or of any container holding one — can expose the secret.
+//! - The only read path is the explicit [InvitationToken::as_str], used at
+//!   the transport boundary to build the Protobuf `JoinGame` message over
+//!   the intended authenticated transport. Conversions stay in
+//!   `game-server` (no `chess-models` → `chess-protocol` dependency).
+//!
+//! Non-secret types ([GameSnapshot], [GameError], enums, IDs) keep Serde.
+
 mod command;
 mod error;
 mod event;
