@@ -1692,3 +1692,32 @@ run — documentation-only change.
 **Round 19 complete. The Phase 2 architecture remains Proposed / pending
 explicit project-owner approval of the ADRs and documents; no
 implementation milestone was started or is authorized by this round.**
+
+## 24. Phase 2 architecture — Stage 2.1: InvitationToken contract consistency (round 20)
+
+**Date:** 2026-12-14. **Scope:** narrowly scoped documentation-only
+correction to `multiplayer.md` rev. 4 §2. No code, no manifests, no
+migrations, no generated files, no CI changes; no security semantics,
+milestone boundaries, or previously approved decisions changed.
+
+**Correction:** the §2 crate-boundary table's `chess-models`
+responsibility row did not list `InvitationToken`, although ADR-0003
+rev. 3 places the newtype in `chess-models`, ADR-0006 rev. 4 (D-3/D-5)
+references it, and roadmap rev. 4 assigns its shape to P3-M1. The row now
+includes `InvitationToken` (single-use game-join secret, §9.6) and states
+it is a **pure application-domain type — not a transport credential and
+not a chess-core type**. Existing dependency restrictions are unchanged:
+`chess-models` has no internal dependencies and remains forbidden from
+`chess-core`, chess rules, DB, and transport types.
+
+**Consistency check:** P3-M1 scope (roadmap: `InvitationToken` newtype in
+`chess-models`, `invitation_token` protocol field), ADR-0003 rev. 3,
+ADR-0006 rev. 4, and multiplayer.md §9.6 all agree; no other document
+required changes. Historical rounds 1–19 preserved untouched.
+
+**Files changed (Stage 2.1):** `docs/architecture/multiplayer.md`;
+`docs/architecture/review-notes.md` (this section).
+
+**Round 20 complete. The Phase 2 architecture remains Proposed / pending
+explicit project-owner approval of the ADRs and documents; no
+implementation milestone was started or is authorized by this round.**
