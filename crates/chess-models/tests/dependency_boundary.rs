@@ -3,7 +3,8 @@
 //! allowed external crates.
 //!
 //! - `[dependencies]` ⊆ { `serde`, `uuid` } (§2 crate table).
-//! - `[dev-dependencies]` ⊆ { `serde_json` } (test-only; never shipped).
+//! - `[dev-dependencies]` ⊆ { `serde_json`, `trybuild` } (test-only;
+//!   never shipped).
 //! - Forbidden: **chess-core** (`ChessGame`/`Position`/FEN types), DB or
 //!   transport types (§2 crate table).
 //!
@@ -54,7 +55,7 @@ fn runtime_dependencies_are_in_the_allow_list() {
 
 #[test]
 fn dev_dependencies_are_test_only() {
-    let allowed: &[&str] = &["serde_json"];
+    let allowed: &[&str] = &["serde_json", "trybuild"];
     for name in deps_in("dev-dependencies") {
         assert!(
             allowed.contains(&name.as_str()),

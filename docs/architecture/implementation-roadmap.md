@@ -222,7 +222,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > `PROTOC_REGENERATE=1` with the `libprotoc 37.0` version check).
 > Timestamps are RFC 3339 strings in both the models and the protocol
 > (the §2 allow-list excludes date/time crates). Round-trip,
-> compatibility-rule (§4.5), and dependency-direction tests green;
+> compatibility-rule (§4.5), and dependency-direction tests green; the
+> §9.6 invitation-token rule is enforced at compile time by trybuild
+> compile-fail fixtures (`crates/chess-models/tests/ui/`);
 > protoc pinned in `docs/protobuf-build.md`; CI protobuf-check job in
 > `.github/workflows/ci.yml`. `GameSummary`, `GameRecord`, and
 > `ConnectionId` are deferred (no contract-fixed shape); the §5.1/§5.3

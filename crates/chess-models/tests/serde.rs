@@ -217,17 +217,23 @@ fn invitation_token_redaction_survives_derived_debug_containers() {
 }
 
 #[test]
-fn invitation_token_is_not_serde_serializable() {
-    // Compile-failure guarantee: `InvitationToken` (and `Command`, which
-    // embeds it) implement no `Serialize`/`Deserialize`, so no
-    // application-domain serialization path can reach the secret. The
-    // trait bound `T: Serialize` must not be satisfied.
-    fn assert_not_serializable<T>() {}
-    assert_not_serializable::<InvitationToken>();
-    assert_not_serializable::<Command>();
-    // The token value is only reachable through the explicit accessor.
+fn invitation_token_secret_is_only_reachable_through_as_str() {
+    // Runtime half of the serialization-safety guarantee (§9.6): the
+    // raw secret is reachable only through the explicit accessor. The
+    // compile-time half (no `Serialize` impl on `InvitationToken` or
+    // `Command`) is enforced by the trybuild fixtures in `tests/ui/`.
     let token = InvitationToken::new("abc123");
     assert_eq!(token.as_str(), "abc123");
+}
+
+#[test]
+fn compile_fail_no_serialize_fixtures() {
+    // Compile-fail regression: `tests/ui/*.rs` must fail to compile
+    // specifically because `InvitationToken` / `Command` do not implement
+    // `serde::Serialize`. trybuild fails the harness if either fixture
+    // compiles (i.e. a Serialize impl regressed) or fails for any other
+    // reason than the missing trait bound.
+    trybuild::TestCases::new().compile_fail("tests/ui/*.rs");
 }
 
 #[test]

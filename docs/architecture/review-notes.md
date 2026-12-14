@@ -1952,3 +1952,70 @@ it also accepted any truthy `PROTOC_REGENERATE` value and ignored the
 
 **Round 23 complete. Stage 2.3 hardening only — P3-M2 is not started
 and is not authorized by this round.**
+
+## 28. P3-M1 hardening follow-up — effective compile-fail fixtures for the invitation-token rule (round 23.5)
+
+**Date:** 2026-12-14. **Scope:** Stage 2.4 — test infrastructure only.
+Round 23 replaced the vacuous `assert_not_serializable::<T>()` helper
+with a *nominally* compile-failing test, but the helper still compiled
+unconditionally, so the missing-`Serialize` guarantee was not actually
+enforced at build time. Stage 2.4 makes the guarantee real. No production
+source change (only crate docs in `lib.rs`), no Protobuf change, no ADR
+revision change, no P3-M2.
+
+### 1. trybuild compile-fail fixtures
+
+**Changes:**
+
+- Root `Cargo.toml` — `trybuild = "1.0.127"` added to
+  `[workspace.dependencies]`.
+- `crates/chess-models/Cargo.toml` — `trybuild` added to
+  `[dev-dependencies]`; the dependency-boundary test's allow-list
+  (`crates/chess-models/tests/dependency_boundary.rs`) becomes
+  `{ serde_json, trybuild }` and the boundary test's header docs are
+  updated to match.
+- `crates/chess-models/tests/ui/invitation_token_not_serializable.rs`
+  — calls `serde_json::to_string(&InvitationToken::new(...))`.
+- `crates/chess-models/tests/ui/command_not_serializable.rs` — calls
+  `serde_json::to_string(&Command::JoinGame { .. })`.
+- `crates/chess-models/tests/ui/*.stderr` — the expected diagnostics,
+  each `error[E0277]: the trait bound \`…: serde::Serialize\` is not
+  satisfied` (required by the `serde_json::to_string` bound).
+- `crates/chess-models/tests/serde.rs` — `assert_not_serializable` and
+  its vacuous test are removed; `invitation_token_secret_is_only_
+  reachable_through_as_str` asserts the runtime half (`as_str()`);
+  `compile_fail_no_serialize_fixtures` runs
+  `trybuild::TestCases::new().compile_fail("tests/ui/*.rs")`.
+
+**How the guarantee is enforced:** trybuild fails the harness when a
+fixture **compiles** (i.e. a `Serialize` impl regressed on either type)
+or when it fails for any reason other than the exact expected diagnostic.
+Both halves of §9.6 are therefore pinned: the redacted `Debug`/`Display`
+by runtime tests, the missing `Serialize` by compile-time fixtures.
+
+**Negative control (verification that the fixtures fail on the missing
+bound, not on harness plumbing):** each fixture body was compiled outside
+trybuild as a scratch crate against `chess-models` + `serde_json` 1.0.157.
+Both fail with exactly `error[E0277]: the trait bound
+\`InvitationToken: serde::Serialize\` is not satisfied` (resp.
+`chess_models::Command: serde::Serialize`) — matching the committed
+`.stderr` files. `cargo test -p chess-models --test serde` reports both
+fixtures `ok`.
+
+**Validation:** `cargo fmt --all --check` clean; `cargo test --workspace`
+green (chess-models: 3 boundary + 14 serde tests, all passing);
+`cargo clippy --workspace --all-targets` green apart from the two
+pre-existing warnings (`chess-core/src/san.rs` `manual_contains`,
+`packages/ui/src/echo.rs` redundant closure) and the seven reserved
+unused-workspace-dependency warnings.
+
+**Documents updated:**
+
+- `crates/chess-models/src/lib.rs` — §9.6 doc bullet now points at the
+  trybuild fixtures.
+- `crates/chess-models/tests/dependency_boundary.rs` — dev-dependency
+  allow-list and header docs.
+- `docs/architecture/review-notes.md` — this section.
+
+**Stage 2.4 complete. Test infrastructure for the §9.6 rule only —
+P3-M2 is not started and is not authorized by this round.**

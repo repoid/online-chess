@@ -22,6 +22,7 @@ futures = "0.3"
 tower = "0.5"
 prost = "0.14.6"
 prost-build = "0.14.6"
+trybuild = "1.0.127"
 
 # workspace
 ui = { path = "packages/ui" }

@@ -71,6 +71,12 @@
 //!   the transport boundary to build the Protobuf `JoinGame` message over
 //!   the intended authenticated transport. Conversions stay in
 //!   `game-server` (no `chess-models` → `chess-protocol` dependency).
+//! - The compile-time half of the guarantee is enforced by trybuild
+//!   compile-fail fixtures (`tests/ui/`): a fixture calls
+//!   `serde_json::to_string` on each type and must fail to compile with
+//!   E0277 ("the trait bound ... `serde::Serialize` is not satisfied"). If
+//!   either type ever regains a `Serialize` impl, the fixture compiles and
+//!   `cargo test -p chess-models` fails.
 //!
 //! Non-secret types ([GameSnapshot], [GameError], enums, IDs) keep Serde.
 
