@@ -1,7 +1,8 @@
 # Online Chess — Architecture Overview
 
 > Status: **Proposed — rev. 4** (Phase 2 consolidation; awaiting owner
-> approval of the documents/ADRs themselves)
+> approval of the documents and the remaining ADRs — ADR-0003 rev. 3 and
+> ADR-0006 rev. 4 approved 2026-12-14)
 > Date: 2026-12-13 (rev. 4: 2026-12-14 — records the owner-approved
 > Phase 2 decisions of multiplayer.md §14) · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
 > Companions: [multiplayer.md](multiplayer.md),
@@ -572,21 +573,22 @@ config (fail fast); `GET /healthz`.
 |---|---|---|
 | [0001](decisions/0001-single-axum-server.md) | Single axum server; Dioxus mounted via `DioxusRouterExt` | Proposed |
 | [0002](decisions/0002-chess-rules-library.md) | Chess rules library: `cozy-chess 0.3.4 (MIT)` behind facade | **Approved — 2026-12-12** |
-| [0003](decisions/0003-crate-layout.md) | Add `chess-core`, `chess-models`, `chess-protocol`, `game-server` (rev. 3) | Partially implemented — `chess-core` landed in Phase 1; rest pending (P3-M1) |
+| [0003](decisions/0003-crate-layout.md) | Add `chess-core`, `chess-models`, `chess-protocol`, `game-server` (rev. 3) | **Approved — 2026-12-14** (rev. 3; P3-M1 gate satisfied). Partially implemented — `chess-core` landed in Phase 1; rest pending (P3-M1) |
 | [0004](decisions/0004-rendering-strategy.md) | 2D DOM first; Bevy 3D gated behind renderer seam (P8) | Proposed |
 | [0005](decisions/0005-persistence.md) | PostgreSQL authoritative; file adapter dev/test only; no Redis (rev. 2) | Proposed |
-| [0006](decisions/0006-protocol-and-auth.md) | Protobuf WebSocket protocol (`chess.v1.protobuf`); upgrade-time auth (cookie/ticket); invitation-token join secret (rev. 4) | Proposed |
+| [0006](decisions/0006-protocol-and-auth.md) | Protobuf WebSocket protocol (`chess.v1.protobuf`); upgrade-time auth (cookie/ticket); invitation-token join secret (rev. 4) | **Approved — 2026-12-14** (rev. 4; P3-M1 gate satisfied) |
 | [0007](decisions/0007-dioxus-version.md) | Dioxus version strategy (0.7.1 vs 0.7.10) | **Approved — 2026-12-12** |
 | [0008](decisions/0008-ai-opponent-engine.md) | AI opponent engine: Arasan 26.1 as server-side UCI process | **Proposed — requires explicit owner approval (license + engine)** |
 | [0009](decisions/0009-auth-abstraction.md) | `SessionVerifier`/`AuthProvider` abstraction; in-memory dev/test impl; real provider deferred (rev. 2) | Proposed |
 
 **Approval status (2026-12-14):** the seven Phase 2 owner decisions
 (1–7) in [multiplayer.md](multiplayer.md) §14 were **approved
-2026-12-14** (round 19) and are recorded across the documents — but this
-approval covers the decisions only: **all ADRs except 0002 and 0007 remain
-Proposed** and still require explicit owner approval before their
-milestones start (P3-M1 requires ADR-0003 rev. 3 + ADR-0006 rev. 4
-approval). ADR-0008 (AI engine / license question) must not be assumed
-approved. Provider *selection* remains an open decision resolved in P5
-(deferral approved, decision #1).
-See [review-notes.md](review-notes.md) (rounds 12–13, 19).
+2026-12-14** (round 19) and are recorded across the documents.
+Separately, **ADR-0003 rev. 3 and ADR-0006 rev. 4 were explicitly
+approved 2026-12-14** (round 21), satisfying the P3-M1
+architecture-decision gate. **All other ADRs remain Proposed** (0001,
+0004, 0005 rev. 2, 0008, 0009 rev. 2) and still require explicit owner
+approval before their milestones start. ADR-0008 (AI engine / license
+question) must not be assumed approved. Provider *selection* remains an
+open decision resolved in P5 (deferral approved, decision #1).
+See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21).

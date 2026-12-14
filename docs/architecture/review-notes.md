@@ -1721,3 +1721,68 @@ required changes. Historical rounds 1–19 preserved untouched.
 **Round 20 complete. The Phase 2 architecture remains Proposed / pending
 explicit project-owner approval of the ADRs and documents; no
 implementation milestone was started or is authorized by this round.**
+
+## 25. Phase 2 architecture — Stage 2.2: ADR-0003 rev. 3 and ADR-0006 rev. 4 approved (round 21)
+
+**Date:** 2026-12-14. **Scope:** documentation-only recording of the
+project owner's explicit approval of two architecture decision
+revisions. No architecture decision or technical contract changed; no
+ADR revision numbers changed; no additional ADR approved; no
+implementation started.
+
+**Approvals recorded (explicit project-owner approval, 2026-12-14):**
+
+1. **ADR-0003 — Crate Layout, rev. 3** → **Approved**. Status line and
+   decision/status history updated in
+   `docs/architecture/decisions/0003-crate-layout.md`. Rev. 3 is the
+   approved revision (crate layout, dependency rules, `InvitationToken`
+   in `chess-models`, protoc-pinning note); no content change, no bump.
+2. **ADR-0006 — WebSocket Protocol (Protobuf) and Authentication
+   (Abstraction), rev. 4** → **Approved**. Status line and
+   decision/status history updated in
+   `docs/architecture/decisions/0006-protocol-and-auth.md`. Rev. 4 is the
+   approved revision (Protobuf wire protocol, upgrade-time auth
+   abstraction, D-5 invitation-token join secret, D-2 protoc pinning,
+   D-3 provider deferral); no content change, no bump.
+
+**Gate effect:** these approvals **satisfy the architecture-decision
+gates for P3-M1** (roadmap cross-phase rules: M1 requires ADR-0003
+rev. 3 + ADR-0006 rev. 4). They do not authorize P3-M1 implementation —
+that requires the explicit project-owner approval gate for the milestone
+itself.
+
+**Statuses explicitly preserved:** ADR-0001, ADR-0004, ADR-0005 (rev. 2),
+ADR-0008, and ADR-0009 (rev. 2) remain **Proposed**; ADR-0002 and
+ADR-0007 retain their existing **Approved — 2026-12-12** status. Later
+milestone gates are unchanged: P3-M2 requires ADR-0009 rev. 2 approval;
+P3-M3 requires ADR-0005 rev. 2; P3-M4 requires ADR-0001 (plus the
+resolved real auth provider and operational limits for production
+readiness); P6 requires ADR-0008.
+
+**Documents updated:**
+
+- `docs/architecture/decisions/0003-crate-layout.md` — status line,
+  date line, approval entry in decision/status history.
+- `docs/architecture/decisions/0006-protocol-and-auth.md` — status line,
+  date line, approval entry in decision/status history.
+- `docs/architecture/implementation-roadmap.md` — P3-M1 dependencies
+  (gate satisfied); P3-M2 dependencies (ADR-0009 remains the open gate);
+  cross-phase owner-approval gate bullet; per-milestone approval-gate
+  list; current ADR status list (0002/0003/0006/0007 Approved; 0001/
+  0004/0005/0008/0009 Proposed).
+- `docs/architecture/overview.md` — header status note; §10 decision
+  index rows 0003/0006; approval-status paragraph.
+- `docs/architecture/review-notes.md` — this section.
+
+**Validation:** ADR status declarations and approval histories agree
+(0003 rev. 3 / 0006 rev. 4 Approved 2026-12-14); overview and roadmap
+reflect both approvals; P3-M1 prerequisites identify ADR-0003 rev. 3 and
+ADR-0006 rev. 4 as approved; later-milestone gates intact; historical
+mentions of the prior Proposed status (ADR revision-history entries,
+multiplayer.md §15 rev. 4 entry, roadmap revision-history rows)
+preserved as historical records per repository convention. No tests
+were run — documentation-only change.
+
+**Round 21 complete. The architecture documents themselves remain
+Proposed / pending owner approval; P3-M1 implementation was not started
+and is not authorized by this round.**

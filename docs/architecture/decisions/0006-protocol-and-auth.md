@@ -1,9 +1,11 @@
 # ADR-0006 — WebSocket Protocol (Protobuf) and Authentication (Abstraction)
 
-- **Status:** Proposed (rev. 4 — owner decisions recorded 2026-12-14:
-  invitation-token join secret (D-5), protoc pinning policy approved,
-  provider deferral approved; details deferred to ADR-0009 rev. 2)
-- **Date:** 2026-12-08 (rev. 4: 2026-12-14)
+- **Status:** **Approved — 2026-12-14** (explicit project-owner approval
+  of **rev. 4** — owner decisions recorded 2026-12-14: invitation-token
+  join secret (D-5), protoc pinning policy approved, provider deferral
+  approved; details deferred to ADR-0009 rev. 2; satisfies the
+  architecture-decision gate for P3-M1)
+- **Date:** 2026-12-08 (rev. 4: 2026-12-14; approval recorded 2026-12-14)
 - **Supersedes:** rev. 2 (2026-12-12) — JSON envelopes, three-version scheme
   (`server_seq`/`pos_version`/`game_version`), per-session ack cache, and
   concrete auth mechanisms (Argon2id, session cookies, JWT discussion).
@@ -199,3 +201,11 @@ semantics on a JSON envelope model. Phase 2 consolidation
   owner-approved (decision #1). Aligned with `multiplayer.md` rev. 4 and
   ADR-0003 rev. 3 / ADR-0009 rev. 2. Status remains Proposed / Pending Owner
   Approval.
+- **Approval (2026-12-14):** the project owner explicitly approved
+  **rev. 4** (Protobuf WebSocket protocol, upgrade-time auth
+  abstraction, D-5 invitation-token join secret, D-2 protoc pinning
+  policy, D-3 provider deferral). No technical content changed and no
+  revision bump: rev. 4 is the approved revision. This approval
+  satisfies the P3-M1 architecture-decision gate (together with ADR-0003
+  rev. 3); recorded in review-notes round 21. ADR-0009 rev. 2 remains
+  **Proposed** (P3-M2 gate).

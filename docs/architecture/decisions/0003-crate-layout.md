@@ -1,7 +1,8 @@
 # ADR-0003 — Crate Layout: `chess-core`, `chess-models`, `chess-protocol`, `game-server`
 
-- **Status:** Proposed
-- **Date:** 2026-12-08 (rev. 3: 2026-12-14)
+- **Status:** **Approved — 2026-12-14** (explicit project-owner approval
+  of **rev. 3**; satisfies the architecture-decision gate for P3-M1)
+- **Date:** 2026-12-08 (rev. 3: 2026-12-14; approval recorded 2026-12-14)
 - **Supersedes:** rev. 1 (2026-12-08) — three-crate layout; `chess-models`
   depended on `chess-core` and owned wire types.
 - **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 4 §2
@@ -146,3 +147,9 @@ Wiring rules (from `multiplayer.md` rev. 4 §2):
   approved (decision #2: latest stable at P3-M1 start). Aligned with
   `multiplayer.md` rev. 4 and ADR-0006 rev. 4. Status remains Proposed /
   Pending Owner Approval.
+- **Approval (2026-12-14):** the project owner explicitly approved
+  **rev. 3** (crate layout, dependency rules, `InvitationToken` in
+  `chess-models`, protoc-pinning note). No technical content changed and
+  no revision bump: rev. 3 is the approved revision. This approval
+  satisfies the P3-M1 architecture-decision gate (together with ADR-0006
+  rev. 4); recorded in review-notes round 21.

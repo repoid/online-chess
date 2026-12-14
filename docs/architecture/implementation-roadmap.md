@@ -232,9 +232,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   fields in the protocol); issuance, verification, and single-use
   semantics are implemented in P3-M2 server logic; lobby integration
   remains P4.
-- **Dependencies:** P0, P1; ADR-0003 rev. 3 + ADR-0006 rev. 4 approvals
-  (both still **Proposed** — the 2026-12-14 decision approvals do not
-  approve the ADRs themselves).
+- **Dependencies:** P0, P1; ADR-0003 rev. 3 + ADR-0006 rev. 4 — both
+  **Approved 2026-12-14** (explicit project-owner approval); the
+  architecture-decision gate for P3-M1 is **satisfied**.
 - **Acceptance:** workspace builds with `protoc` present (dev + CI);
   Protobuf round-trip + compatibility-rule tests green (§12 row 1);
   dependency-direction check green (`chess-models` has no internal deps;
@@ -277,9 +277,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
    and single-use consumption on `JoinGame` (invalid/reused token ⇒
    `NOT_AUTHORIZED` / `invalid_invitation`), and creator-selected color
    with White default (§4.2/§5.2).
-- **Dependencies:** P3-M1; ADR-0003 rev. 3 / ADR-0006 rev. 4 / ADR-0009
-   rev. 2 approvals (still **Proposed**). The real auth provider is **not**
-   required at this milestone (§9.5, owner-approved decision #1).
+- **Dependencies:** P3-M1; ADR-0009 rev. 2 approval still **Proposed**
+  (this milestone's gate). ADR-0003 rev. 3 / ADR-0006 rev. 4 were
+  **Approved 2026-12-14** (carried from P3-M1). The real auth provider is
+  **not** required at this milestone (§9.5, owner-approved decision #1).
 - **Acceptance:** unit matrix green (§12 rows 2, 4, 5): command-pipeline
   rejection matrix (membership/lifecycle/turn/version/idempotency), every
   invalid draw-offer transition, claim granted/inadmissible + automatic
@@ -555,14 +556,17 @@ acceptance criteria.
   (`prompts/02-phase-execution.md`).
 - **Owner-approval gate (all phases):** no phase or milestone — including
   P2, P4, P7, and P8 — starts without explicit project-owner approval;
-  the rev. 4 architecture as a whole remains Proposed / pending owner
-  approval. The seven Phase 2 owner decisions in multiplayer.md §14 were
-  **approved 2026-12-14** (recorded in this roadmap rev. 4 and the ADR
-  revisions below); that approval covers the decisions, **not** the ADRs
-  or the documents themselves.
+  the rev. 4 architecture documents as a whole remain Proposed / pending
+  owner approval. The seven Phase 2 owner decisions in multiplayer.md §14
+  were **approved 2026-12-14** (recorded in this roadmap rev. 4 and the
+  ADR revisions below); that approval covers the decisions, **not** the
+  ADRs or the documents themselves. Separately, **ADR-0003 rev. 3 and
+  ADR-0006 rev. 4 were explicitly approved 2026-12-14** (round 21),
+  satisfying the P3-M1 architecture-decision gate.
 - Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
   time); **P1** required the ADR-0002 library decision specifically;
-  **P3** requires, per milestone: M1 — ADR-0003 rev. 3 + ADR-0006 rev. 4;
+  **P3** requires, per milestone: M1 — ADR-0003 rev. 3 + ADR-0006 rev. 4
+  (**both Approved 2026-12-14** — gate satisfied);
   M2 — ADR-0009 rev. 2 (+ ADR-0003 rev. 3 / ADR-0006 rev. 4 carried);
   M3 — ADR-0005 rev. 2; M4 — ADR-0001; **P3-M4 production readiness**
   additionally requires the resolved real auth provider (owner-approved
@@ -570,11 +574,12 @@ acceptance criteria.
   limits of owner-approved decision #7 (§11.1); **P5** requires the
   provider-selection decision (§14 decision #1 — deferral approved,
   selection open); **P6** requires the ADR-0008 engine decision
-  specifically. Current ADR statuses (2026-12-14): 0002 and 0007
-  **Approved**; 0001, 0003 (rev. 3), 0004, 0005 (rev. 2), 0006 (rev. 4),
-  0008, 0009 (rev. 2) **Proposed** — recorded in review-notes round 19
-  (round 12 for the 2026-12-13 snapshot). No licensing or engine decision
-  may be assumed from earlier documents.
+  specifically. Current ADR statuses (2026-12-14): 0002, 0003 (rev. 3),
+  0006 (rev. 4), and 0007 **Approved**; 0001, 0004, 0005 (rev. 2), 0008,
+  0009 (rev. 2) **Proposed** — recorded in review-notes round 21 (round
+  19 for the decision-approval snapshot; round 12 for the 2026-12-13
+  snapshot). No licensing or engine decision may be assumed from earlier
+  documents.
 - The browser E2E multiplayer test is a **P4 (MVP) gate**, not deferred to a
   later phase; P7 re-runs it against bundled WebView targets where feasible.
   **P6** requires ADR-0008.
