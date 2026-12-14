@@ -198,8 +198,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > [Milestone mapping](#milestone-mapping-rev-2--rev-3) for how the rev. 2
 > monolith phase and the provisional Phase-2 task labels (P2-1…P2-3) map
 > onto them. **No competing roadmap is introduced.**
-> Status: **not started** — each milestone begins only with the approvals
-> listed under Cross-phase rules.
+> Status: **P3-M1 complete (2026-12-14)** — `crates/chess-models` and
+> `crates/chess-protocol` landed (see the P3-M1 completion note); P3-M2…M4
+> not started. Each milestone begins only with the approvals listed under
+> Cross-phase rules.
 
 - **Objective:** authoritative game server works end-to-end with **no UI**:
   two scripted clients play a complete game over WebSockets, persisted
@@ -208,6 +210,25 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   service, Redis.
 
 ### P3-M1 — Models & protocol crates
+
+> **Completed 2026-12-14.** `crates/chess-models` (pure-data DTOs: ID
+> newtypes, lifecycle/seat/result enums, `PlayerSeat`, `PendingDrawOffer`,
+> `ClaimableDraws`, `GameSnapshot`, the eleven `Command`s, `MoveAcceptance`
+> / `GameEvent`, the §10 error taxonomy, and the redacting `InvitationToken`
+> newtype) and `crates/chess-protocol` (`chess.v1` `.proto` — envelopes, all
+> eleven client commands, `Snapshot`, `CommandAck`/`GameEvent` payloads,
+> §10 error enums; prost-generated types committed at
+> `crates/chess-protocol/src/gen/`; `build.rs` gated by
+> `PROTOC_REGENERATE=1` with the `libprotoc 37.0` version check).
+> Timestamps are RFC 3339 strings in both the models and the protocol
+> (the §2 allow-list excludes date/time crates). Round-trip,
+> compatibility-rule (§4.5), and dependency-direction tests green;
+> protoc pinned in `docs/protobuf-build.md`; CI protobuf-check job in
+> `.github/workflows/ci.yml`. `GameSummary`, `GameRecord`, and
+> `ConnectionId` are deferred (no contract-fixed shape); the §5.1/§5.3
+> `CancelGame` documentation inconsistency is flagged for P3-M2.
+> Issuance/verification/consumption of the invitation token, version
+> negotiation logic, and all conversions remain P3-M2.
 
 - **Scope:** `crates/chess-models` — pure-data DTOs only (`GameId`,
   `PlayerId`, lifecycle state, seat/color, draw-offer state, game summary,

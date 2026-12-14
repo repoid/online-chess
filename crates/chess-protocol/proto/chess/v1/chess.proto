@@ -1,0 +1,288 @@
+syntax = "proto3";
+
+package chess.v1;
+
+// ============================================================================
+// Protocol version (§4.6, §12). The first ClientMessage and every ServerMessage
+// carries protocol_version; a major mismatch is a hard error, a minor mismatch
+// is informational (older minor accepts newer minor features, newer minor
+// accepts older minor as a strict subset).
+// ============================================================================
+
+message Version {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+// ============================================================================
+// Enums (§5, §10, §4.2).
+// ============================================================================
+
+enum Color {
+  // 0 = White implements §4.2/§14 rule 4 (default).
+  WHITE = 0;
+  BLACK = 1;
+}
+
+enum LifecycleState {
+  WAITING_FOR_PLAYERS = 0;
+  READY = 1;
+  ACTIVE = 2;
+  FINISHED = 3;
+  ARCHIVED = 4;
+}
+
+enum GameResult {
+  GAME_RESULT_UNSPECIFIED = 0;
+  WHITE_WIN = 1;
+  BLACK_WIN = 2;
+  DRAW = 3;
+  CANCELLED = 4;
+}
+
+enum DrawRule {
+  DRAW_RULE_UNSPECIFIED = 0;
+  THREEFOLD_REPETITION = 1;
+  FIFTY_MOVE = 2;
+}
+
+// ============================================================================
+// Commands (§4.2). Each command is its own message so the oneof members are
+// single fields. Every mutating command carries command_id + expected_version;
+// CreateGame is the sole exception. RequestSync and Ping are non-mutating.
+// ============================================================================
+
+message CreateGame {
+  string command_id = 1;
+  Color color = 2;
+}
+
+message JoinGame {
+  string game_id = 1;
+  string invitation_token = 2;
+  string command_id = 3;
+  uint64 expected_version = 4;
+}
+
+message StartGame {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+}
+
+message MakeMove {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+  string uci = 4;
+}
+
+message ClaimDraw {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+  DrawRule rule = 4;
+}
+
+message RespondDrawOffer {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+  bool accept = 4;
+}
+
+message OfferDraw {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+}
+
+message CancelDrawOffer {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+}
+
+message Resign {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+}
+
+message RequestSync {
+  string game_id = 1;
+  uint64 since_version = 2;
+}
+
+message Ping {}
+
+// ============================================================================
+// ClientMessage envelope (§4.2).
+// ============================================================================
+
+message ClientMessage {
+  Version protocol_version = 1;
+  string request_id = 2;
+  oneof command {
+    CreateGame create_game = 3;
+    JoinGame join_game = 4;
+    StartGame start_game = 5;
+    MakeMove make_move = 6;
+    ClaimDraw claim_draw = 7;
+    RespondDrawOffer respond_draw_offer = 8;
+    OfferDraw offer_draw = 9;
+    CancelDrawOffer cancel_draw_offer = 10;
+    Resign resign = 11;
+    RequestSync request_sync = 12;
+    Ping ping = 13;
+  }
+}
+
+// ============================================================================
+// Snapshot (§6.2).
+// ============================================================================
+
+message PlayerSeat {
+  string player_id = 1;
+  Color color = 2;
+}
+
+message PendingDrawOffer {
+  string offerer_player_id = 1;
+  uint64 created_at_version = 2;
+}
+
+message ClaimableDraws {
+  bool threefold_repetition = 1;
+  bool fifty_move = 2;
+}
+
+message Snapshot {
+  string game_id = 1;
+  uint64 version = 2;
+  LifecycleState lifecycle_state = 3;
+  string initial_fen = 4;
+  string current_fen = 5;
+  repeated PlayerSeat seats = 6;
+  Color side_to_move = 7;
+  uint32 halfmove_clock = 8;
+  uint32 move_count = 9;
+  optional GameResult result = 10;
+  optional PendingDrawOffer pending_draw_offer = 11;
+  ClaimableDraws claimable_draws = 12;
+  // RFC 3339 strings — same representation as the domain model
+  // (chess-models::GameSnapshot::created_at / updated_at).
+  string created_at = 13;
+  string updated_at = 14;
+}
+
+// ============================================================================
+// Server→client payloads (§4.2, §4.4, §5.6, §10).
+// ============================================================================
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  UNAUTHENTICATED = 1;
+  NOT_AUTHORIZED = 2;
+  GAME_NOT_FOUND = 3;
+  GAME_FULL = 4;
+  SEAT_TAKEN = 5;
+  GAME_NOT_ACTIVE = 6;
+  NOT_YOUR_TURN = 7;
+  STALE_VERSION = 8;
+  ILLEGAL_MOVE = 9;
+  DUPLICATE_COMMAND = 10;
+  DRAW_OFFER_NOT_PENDING = 11;
+  INVALID_COMMAND = 12;
+  PROTOCOL_VERSION_UNSUPPORTED = 13;
+  INTERNAL_ERROR = 14;
+}
+
+enum ErrorClassification {
+  ERROR_CLASSIFICATION_UNSPECIFIED = 0;
+  TERMINAL = 1;
+  REQUIRES_SYNC = 2;
+  RETRYABLE = 3;
+}
+
+message Error {
+  ErrorCode code = 1;
+  // Stable subcode from the §10 table (e.g. "invalid_invitation"); empty
+  // string means none.
+  string subcode = 2;
+  string message = 3;
+  ErrorClassification classification = 4;
+  // Present where meaningful — required for STALE_VERSION resync (§10).
+  optional uint64 current_version = 5;
+}
+
+message ConnectionReady {
+  string connection_id = 1;
+  string player_id = 2;
+  // RFC 3339 string.
+  string server_time = 3;
+}
+
+message GameCreated {
+  string game_id = 1;
+  // Delivered exactly once to the creator (§9.6); never appears in
+  // snapshots, GameEvents, or lobby listings.
+  string invitation_token = 2;
+}
+
+message MoveAccepted {
+  string command_id = 1;
+  uint64 version = 2;
+  string uci = 3;
+  string san = 4;
+  string fen = 5;
+}
+
+message DrawClaimResult {
+  bool granted = 1;
+  // Stable reason string mapped from the server-side claim-admissibility
+  // evaluation (§5.6).
+  string reason = 2;
+}
+
+message CommandAck {
+  oneof ack {
+    GameCreated game_created = 1;
+    MoveAccepted move_accepted = 2;
+    DrawClaimResult draw_claim_result = 3;
+  }
+}
+
+message GameEvent {
+  uint64 version = 1;
+  oneof event {
+    MoveApplied move_applied = 2;
+  }
+}
+
+message MoveApplied {
+  string command_id = 1;
+  uint64 version = 2;
+  string uci = 3;
+  string san = 4;
+  string fen = 5;
+}
+
+message Pong {}
+
+// ============================================================================
+// ServerMessage envelope (§4.2).
+// ============================================================================
+
+message ServerMessage {
+  Version protocol_version = 1;
+  string request_id = 2;
+  oneof message {
+    ConnectionReady connection_ready = 3;
+    CommandAck command_ack = 4;
+    GameEvent game_event = 5;
+    Snapshot snapshot = 6;
+    Error error = 7;
+    Pong pong = 8;
+  }
+}

@@ -1786,3 +1786,85 @@ were run — documentation-only change.
 **Round 21 complete. The architecture documents themselves remain
 Proposed / pending owner approval; P3-M1 implementation was not started
 and is not authorized by this round.**
+
+## 26. P3-M1 implementation — models & protocol crates (round 22)
+
+**Date:** 2026-12-14. **Scope:** first P3 milestone implementation,
+authorized by the owner after the round-21 approvals: `crates/chess-models`
+(pure application-domain DTOs) and `crates/chess-protocol` (Protobuf wire
+types for `chess.v1`). Documentation and CI accompany the code; no server
+logic, no persistence, no transport (roadmap P3-M1 exclusions).
+`crates/chess-core` is untouched (no internal dependencies in either new
+crate; ADR-0003 rev. 3 wiring rules).
+
+**Delivered:**
+
+- `crates/chess-models` — ID newtypes (`GameId`, `PlayerId`, `CommandId`,
+  `GameVersion`; `serde(transparent)`, uuid-backed), `Color`,
+  `LifecycleState`, `GameResult`, `PlayerSeat`, `PendingDrawOffer`,
+  `ClaimableDraws`, `GameSnapshot` (§6.2), `DrawRule` + the eleven
+  `Command`s (§4.2), `MoveAcceptance` / `GameEvent` (§4.4), the §10 error
+  taxonomy (`ErrorCode`, `ErrorClassification`, `GameError`), and the
+  `InvitationToken` newtype (§9.6 — private inner value, redacting
+  `Debug`, so the secret cannot leak through derived output). Dependencies:
+  serde + uuid only; serde_json as dev-dependency (§2 crate table).
+  Timestamps are **RFC 3339 strings** — the allow-list excludes chrono and
+  any date/time crate; parsing belongs to the persistence layer.
+- `crates/chess-protocol` — `proto/chess/v1/chess.proto` (package
+  `chess.v1`, proto3): `Version` envelopes, all eleven client commands,
+  `ClientMessage`/`ServerMessage` oneofs (§4.2), `Snapshot` (§6.2,
+  RFC 3339 string timestamps), `ConnectionReady`, `CommandAck`
+  (`GameCreated`/`MoveAccepted`/`DrawClaimResult`), `GameEvent`
+  (`MoveApplied`), `Error`/`ErrorCode`/`ErrorClassification` (§10), `Pong`.
+  Generated types committed at `src/gen/chess.v1.rs` (§4.6); `build.rs`
+  regenerates only under `PROTOC_REGENERATE=1` and verifies
+  `protoc --version` is exactly `libprotoc 37.0`. Dependencies: prost
+  only (build-dependency: prost-build) — no internal deps.
+- **protoc pinned at 37.0** (owner-approved decision #2): recorded in
+  `docs/protobuf-build.md` with download URL and SHA-256.
+- **Tests:** round-trip encode/decode for every named-set message (§12
+  row 1), compatibility rules (§4.5: unknown fields ignored both
+  directions, minor-version skew tolerated, version constants), serde
+  round-trips and wire-name assertions for the models, invitation-token
+  redaction (direct and through derived `Debug` containers), and
+  `tests/dependency_boundary.rs` in each crate (§2 crate table: manifest
+  allow-list enforcement, no internal dependencies).
+- **CI:** `.github/workflows/ci.yml` — rust job (fmt, clippy, test) and
+  protobuf-check job (install protoc 37.0 with sha256 verification,
+  regenerate, `git diff --exit-code` on `src/gen/`).
+
+**Documented interpretations and deferrals (P3-M2 follow-ups):**
+
+- `JoinGame` carries `command_id` + `expected_version` — every mutating
+  command does (§4.2); the abbreviated sketch line mirrors the
+  `CreateGame` line.
+- **No `CancelGame`** — §5.1/§5.3 reference cancellation but §4.2/§4.3
+  enumerate exactly eleven commands; modeled as a Resign-like outcome.
+  Flagged for P3-M2.
+- `GameSummary` (no contract-fixed field list), `GameRecord` (repository
+  aggregate, P3-M2/P3-M3), and `ConnectionId` (format unspecified; opaque
+  string on the wire) are **deferred** with rationale in the crate docs.
+- The ack/event scope is the **named set only** (owner decision): further
+  `GameEvent` variants land additively in P3-M2 (§4.5 rule 3). Version
+  negotiation logic lives in `game-server` (P3-M2).
+- The named-set `CommandAck` carries `GameCreated`, `MoveAccepted`, and
+  `DrawClaimResult` — the three results the contract's ack rules name
+  (§4.3, §5.6); other accepted commands ack via an empty/absent result.
+
+**Documents updated:**
+
+- `docs/architecture/implementation-roadmap.md` — Phase 3 status
+  (P3-M1 complete) and the P3-M1 completion note.
+- `docs/protobuf-build.md` — new: protoc pin, developer setup,
+  regeneration flow, CI enforcement, bump procedure.
+- `.github/workflows/ci.yml` — new: rust + protobuf-check jobs.
+- `docs/architecture/review-notes.md` — this section.
+
+**Validation:** `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets`, and `cargo test` green; protobuf regeneration under the
+pinned protoc is diff-clean against the committed `src/gen/`;
+dependency-direction tests green in both crates. `cargo metadata` lists
+the two crates as workspace members with no internal dependencies.
+
+**Round 22 complete. P3-M2 (application foundation, game-server) is not
+started and requires the ADR-0009 rev. 2 approval gate.**

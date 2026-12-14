@@ -1,0 +1,12 @@
+[package]
+name = "chess-protocol"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Protobuf wire definitions and generated types for the online-chess multiplayer protocol (chess.v1)"
+
+[dependencies]
+prost = { workspace = true }
+
+[build-dependencies]
+prost-build = { workspace = true }

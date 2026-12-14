@@ -1,0 +1,73 @@
+//! Pure application-domain models shared across the online-chess stack.
+//!
+//! `chess-models` is the DTO layer of the multiplayer architecture
+//! (multiplayer.md rev. 4, §2): application-domain types that flow between
+//! `game-server`, `packages/api`, and the client UI without dragging in
+//! chess rules or transport types.
+//!
+//! # Boundary rules (multiplayer.md §2, normative)
+//!
+//! - **No `chess-core` dependency** — domain models stay engine-agnostic;
+//!   all FEN/UCI/SAN handling lives in `game-server` (§2 rules 1 and 3).
+//! - **No transport types** — the wire format lives in `chess-protocol`;
+//!   conversions between models and Protobuf types are `game-server`'s job
+//!   (§2 rule 3).
+//! - **External dependencies are limited to `serde` and `uuid`** (§2 crate
+//!   table). The `tests/dependency_boundary.rs` test enforces this against
+//!   the crate manifest; dev-dependencies are test-only and never shipped.
+//!
+//! # Timestamps
+//!
+//! Timestamp fields ([GameSnapshot::created_at] / [GameSnapshot::updated_at])
+//! are **RFC 3339 strings**. The §2 dependency allow-list excludes `chrono`
+//! (and any other date/time crate), so the model layer carries timestamps
+//! as plain strings; parsing and validation belong to the persistence layer
+//! that produces them (P3-M2/P3-M3). The wire protocol uses the same
+//! representation (see `crates/chess-protocol/proto/chess/v1/chess.proto`).
+//!
+//! # Deliberately deferred types
+//!
+//! The approved contract names several types whose *shape* is not fixed in
+//! any approved document. Inventing a shape would violate the no-invented-
+//! contracts rule, so they are deferred with rationale:
+//!
+//! - `GameSummary` — named in §2 and the §7.2 `list_open_games` signature,
+//!   but no field list exists anywhere in the contract. It lands with the
+//!   lobby/read-model work (P4) or whenever the contract fixes its fields.
+//! - `GameRecord` — the persisted aggregate (§7); a repository concern for
+//!   P3-M2/P3-M3, not a cross-stack DTO.
+//! - `ConnectionId` — named in overview.md §4 but its format is unspecified
+//!   anywhere; the wire `ConnectionReady` message carries it as an opaque
+//!   string until the contract fixes a shape.
+//!
+//! # Documented interpretations
+//!
+//! - **`JoinGame` carries `command_id` + `expected_version`.** The §4.2
+//!   rule says *every mutating command* carries both, with `CreateGame` the
+//!   sole exception; the §4.2 sketch line `JoinGame { game_id,
+//!   invitation_token }` is abbreviated (the `CreateGame` sketch line is
+//!   abbreviated the same way). Joining is mutating — §8.2 steps 2 and 11
+//!   key idempotency and seat insertion on `(game_id, player_id,
+//!   command_id)` — so [Command::JoinGame] carries both fields.
+//! - **No `CancelGame` command.** §5.1's allowed-commands column and §5.3's
+//!   cancellation row reference cancellation, but §4.2/§4.3 enumerate
+//!   exactly eleven commands without one, and §5.1 models cancellation as a
+//!   Resign-like outcome mapping to `Finished` / `result = cancelled`. The
+//!   eleven commands of §4.2 are implemented as-is; the documentation
+//!   inconsistency is flagged for P3-M2.
+
+mod command;
+mod error;
+mod event;
+mod game;
+mod id;
+mod invitation;
+
+pub use command::{Command, DrawRule};
+pub use error::{ErrorClassification, ErrorCode, GameError};
+pub use event::{GameEvent, MoveAcceptance};
+pub use game::{
+    ClaimableDraws, Color, GameResult, GameSnapshot, LifecycleState, PendingDrawOffer, PlayerSeat,
+};
+pub use id::{CommandId, GameId, GameVersion, PlayerId};
+pub use invitation::InvitationToken;

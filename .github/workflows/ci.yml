@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+
+  protobuf-check:
+    name: Protobuf (generated code matches .proto)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install protoc 37.0 (pinned)
+        env:
+          PROTOC_VERSION: 37.0
+          PROTOC_SHA256: afa8f4004b4c8f446c03359258f6819d57bf061e6a92d5d52b42949a28c6ba88
+        run: |
+          curl -sSL -o protoc.zip \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
+          echo "${PROTOC_SHA256}  protoc.zip" | sha256sum --check
+          unzip -o protoc.zip -d /tmp/protoc
+          /tmp/protoc/bin/protoc --version
+      - name: Regenerate
+        run: |
+          PROTOC=/tmp/protoc/bin/protoc PROTOC_REGENERATE=1 \
+            cargo build -p chess-protocol
+      - name: Generated code is not stale
+        run: |
+          if ! git diff --exit-code -- crates/chess-protocol/src/gen; then
+            echo "::error::crates/chess-protocol/src/gen is stale — regenerate with the pinned protoc and commit (docs/protobuf-build.md)"
+            exit 1
+          fi
