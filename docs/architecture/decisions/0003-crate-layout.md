@@ -1,10 +1,10 @@
 # ADR-0003 — Crate Layout: `chess-core`, `chess-models`, `chess-protocol`, `game-server`
 
 - **Status:** Proposed
-- **Date:** 2026-12-08 (rev. 2: 2026-12-13)
+- **Date:** 2026-12-08 (rev. 3: 2026-12-14)
 - **Supersedes:** rev. 1 (2026-12-08) — three-crate layout; `chess-models`
   depended on `chess-core` and owned wire types.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 3 §2
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 4 §2
   (crate boundaries) and §4.6 (protocol tooling). Where this ADR and
   `multiplayer.md` disagree, `multiplayer.md` wins.
 
@@ -18,10 +18,10 @@ logical separation (chess core, shared models, UI, frontend, backend,
 infrastructure) and says: *"Adapt these responsibilities to the actual
 generated workspace. Do not create unnecessary crates."*
 
-Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 3) adds two
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 4) adds two
 constraints that rev. 1 could not anticipate:
 
-1. The wire protocol is **Protobuf** (ADR-0006 rev. 3): generated message
+1. The wire protocol is **Protobuf** (ADR-0006 rev. 4): generated message
    types must be importable by browser clients without pulling in
    `chess-core`, `axum`, `sqlx`, or any server dependency.
 2. `chess-models` must stay **independent of `chess-core`** so that DTOs
@@ -67,11 +67,11 @@ graph TD
 | Crate | Depends on | Contents |
 |---|---|---|
 | `crates/chess-core` | approved rules library (ADR-0002: cozy-chess 0.3.4 behind a facade), (serde opt) | `ChessGame`, move application, legal-move/check/mate/stalemate/castling/en-passant/promotion, FEN, PGN (P9 backlog — deferred per D4c), SAN/UCI, perft/tests. **Never** re-exports wire types. |
-| `crates/chess-models` | serde only — **no `chess-core` dependency** | DTOs & shared domain shapes: identifiers (`GameId`, `PlayerId`), lifecycle state, seats, draw-offer state, game records/summaries, snapshots, results. Pure data — no time-control descriptors (clocks excluded, multiplayer.md §13). |
+| `crates/chess-models` | serde only — **no `chess-core` dependency** | DTOs & shared domain shapes: identifiers (`GameId`, `PlayerId`), lifecycle state, seats, draw-offer state, game records/summaries, snapshots, results, and the invitation-token newtype (`InvitationToken` — single-use game-join secret, multiplayer.md §9.6; P3-M1 shape, owner-approved decision #5). Pure data — no time-control descriptors (clocks excluded, multiplayer.md §13). |
 | `crates/chess-protocol` | prost only — **no internal dependencies** | Generated Protobuf types from `proto/*.proto` (`ClientMessage`, `ServerMessage`, `CommandAck`, `GameEvent`, `Snapshot`, `Error` envelope), built by `prost-build` in `build.rs`. Importable by any client crate. |
 | `crates/game-server` | chess-core, chess-models, chess-protocol, axum, tokio, sqlx (feat) | `GameRegistry`, per-game session tasks, command pipeline, `security` module (`SessionVerifier`/`AuthProvider` abstraction, ADR-0009), repository traits + file/PG adapters, WS handler, **all conversions** between core types and protocol/models types. No matchmaker (excluded, multiplayer.md §13). |
 
-Wiring rules (from `multiplayer.md` rev. 3 §2):
+Wiring rules (from `multiplayer.md` rev. 4 §2):
 
 - `packages/ui` may depend on `chess-core`, `chess-models`, and
   `chess-protocol`. It must **never** depend on `game-server`.
@@ -82,7 +82,9 @@ Wiring rules (from `multiplayer.md` rev. 3 §2):
   conversion logic in `chess-core`, `chess-models`, or `chess-protocol`.
 - `.proto` files live in `chess-protocol/proto/`; generated Rust types are **committed** and
   diff-checked in CI (protobuf-check job). `protoc` is a build requirement
-  in dev + CI, not vendored; exact version pinned in the P3-M1 build doc.
+  in dev + CI, not vendored; exact version pinned in the P3-M1 build doc —
+  owner-approved decision #2: latest stable `protoc` at P3-M1 start
+  (`multiplayer.md` §4.6, §14).
 
 ## Why not other layouts
 
@@ -137,3 +139,10 @@ Wiring rules (from `multiplayer.md` rev. 3 §2):
   centralize all conversions in `game-server`; align with
   `multiplayer.md` rev. 3 §2. Status remains Proposed / Pending Owner
   Approval.
+- **rev. 3 (2026-12-14):** Owner decisions recorded (`multiplayer.md` rev. 4
+  §14, review-notes round 19). `chess-models` contents gain the
+  `InvitationToken` newtype (single-use game-join secret, `multiplayer.md`
+  §9.6 — owner-approved decision #5; P3-M1 shape). protoc pinning policy
+  approved (decision #2: latest stable at P3-M1 start). Aligned with
+  `multiplayer.md` rev. 4 and ADR-0006 rev. 4. Status remains Proposed /
+  Pending Owner Approval.

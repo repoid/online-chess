@@ -37,7 +37,7 @@ remain planned (P0 env setup, P7 matrix).
 
 - `dx serve desktop` / `dx bundle` (Dioxus 0.7 tooling). WebView-based
   desktop targets ship the same web client; networking is plain HTTPS/WSS
-  from the WebView, so the WS ticket path (ADR-0006 rev. 3 D-3;
+  from the WebView, so the WS ticket path (ADR-0006 rev. 4 D-3;
   multiplayer.md §9.2.2) applies if the
   WebView lacks shared cookie state — P7 spike decides cookie vs ticket
   per platform.
@@ -57,7 +57,7 @@ remain planned (P0 env setup, P7 matrix).
 
 | Concern | Where handled |
 |---|---|
-| Cookie vs ticket auth per platform | ADR-0006 rev. 3 D-3 / ADR-0009; decided by P7 spike |
+| Cookie vs ticket auth per platform | ADR-0006 rev. 4 D-3 / ADR-0009; decided by P7 spike |
 | WebSocket re-across WebView sleep/background | Client `GameConnection` state machine (multiplayer.md §6.6) |
 | 3D embed in Dioxus component (web wasm) | ADR-0004 / roadmap P8 gate spike |
 | Mobile asset loading (GLB/SVG) | overview.md §9; on-demand download with local cache |

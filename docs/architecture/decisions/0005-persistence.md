@@ -5,7 +5,7 @@
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 3 §7
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 4 §7
   (persistence), §8 (transactions/idempotency), §13 (exclusions). Where this
   ADR and `multiplayer.md` disagree, `multiplayer.md` wins.
 
@@ -158,7 +158,10 @@ the exact DDL, constraints, and invariant-enforcement table in
   the initial release **all command records are retained**
   (`multiplayer.md` §7.6).
 - Archival (`Finished → Archived`) exists in the lifecycle but is **not
-  automated** in the initial release (owner decision, `multiplayer.md` §14).
+  automated** in the initial release (owner-approved decision #3,
+  2026-12-14 — `multiplayer.md` §7.8/§14: retain finished games
+  indefinitely; **no automatic archival or deletion**; manual archival may
+  be considered later only if operational evidence justifies it).
 
 ### 5. Provider switching safety (the no-data-loss rule)
 

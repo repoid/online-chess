@@ -1,16 +1,18 @@
 # ADR-0009 — Authentication Abstraction: `SessionVerifier`/`AuthProvider`; Real Provider Deferred
 
-- **Status:** Proposed
-- **Date:** 2026-12-13
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 3 §9 (normative),
-  §14 (open owner decisions); [ADR-0006](0006-protocol-and-auth.md) rev. 3
-  D-2/D-3 (protocol-side consequences).
+- **Status:** Proposed (rev. 2 — owner-approved 2026-12-14: the deferral
+  boundary and the dev/test guest-session scope are recorded as approved
+  decisions)
+- **Date:** 2026-12-13 (rev. 2: 2026-12-14)
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 4 §9 (normative),
+  §14 (owner decisions, approved 2026-12-14); [ADR-0006](0006-protocol-and-auth.md) rev. 4
+  D-2/D-3/D-5 (protocol-side consequences).
 
 ## Context
 
 Phase 2 consolidation requires authenticated WebSocket sessions but the
-**real auth provider is an open owner decision** (`multiplayer.md` §9.5,
-§14 row 1). Building the protocol/persistence milestones (P3-M1–M3) against
+**real auth provider is deferred to P5 — owner-approved 2026-12-14**
+(`multiplayer.md` §9.5, §14 decision #1). Building the protocol/persistence milestones (P3-M1–M3) against
 a concrete provider (session store, registration/login flow, Argon2id,
 cookie vs JWT) would couple three milestones to an undecided product choice
 and risk rework. rev. 1 of ADR-0006 already committed to concrete mechanisms
@@ -29,6 +31,12 @@ Constraints that must hold regardless of provider:
    only (root AGENTS.md).
 5. Desktop/mobile WebView cookie state may be unreliable (platform spike,
    platform-support.md) — a ticket fallback path must exist.
+6. **Dev/test guest sessions stay in-memory** (owner-approved decision #6,
+   2026-12-14 — `multiplayer.md` §9.3/§14): they are not persisted across
+   server restarts; seeded identities retain deterministic `PlayerId`
+   values; after a restart a client **re-authenticates with its seeded
+   credential** and resumes from durable game/seat state — automatic
+   session recovery is **not** promised.
 
 ## Decision
 
@@ -83,11 +91,14 @@ know which was used.
   **rejects** it when the production flag is set (same gating pattern as the
   file persistence adapter, ADR-0005 rev. 2 §3).
 
-### 4. Real provider — deferred owner decision
+### 4. Real provider — deferred (owner-approved 2026-12-14)
 
-- The real auth provider (session store, registration/login flow, credential
-  hashing, token/cookie policy) **remains an owner decision** and is
-  **deferred** (`multiplayer.md` §14 row 1).
+- The deferral boundary itself is now an **owner-approved decision**
+  (decision #1, `multiplayer.md` §9.5/§14, 2026-12-14): the real auth
+  provider (session store, registration/login flow, credential hashing,
+  token/cookie policy) **is deferred to P5**. Provider *selection* remains
+  an open decision to be made in P5; the deferral of the integration is
+  not.
 - It must **not** block P3-M1–M3 (models/protocol, app foundation,
   persistence), which proceed against the abstraction + in-memory
   implementation.
@@ -137,3 +148,14 @@ know which was used.
   production gating, real provider deferred as owner decision. Supersedes
   the concrete-mechanism commitments in ADR-0006 rev. 1–2 D-4. Status:
   Proposed / Pending Owner Approval.
+- **rev. 2 (2026-12-14):** Stage 2.0 — record the owner-approved Phase 2
+  decisions (`multiplayer.md` §14, approved 2026-12-14): decision #1 —
+  real-provider deferral to P5 is approved (provider selection still open
+  at P5; P3-M4 remains buildable/testable against the in-memory verifier,
+  production readiness still requires a real provider); decision #6 —
+  dev/test guest sessions stay in-memory, not persisted across restarts,
+  restart-resume is re-authentication with the seeded credential, not
+  automatic session recovery (new constraint 6). Companion refs updated to
+  `multiplayer.md` rev. 4 and ADR-0006 rev. 4. ADR status remains
+  Proposed — the owner's approval of these decisions does not approve the
+  ADR itself.

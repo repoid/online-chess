@@ -1,23 +1,24 @@
 # ADR-0006 — WebSocket Protocol (Protobuf) and Authentication (Abstraction)
 
-- **Status:** Proposed (rev. 3 — Phase 2 consolidation: Protobuf protocol,
-  single game version, auth moved behind an abstraction; details deferred to
-  ADR-0009)
-- **Date:** 2026-12-08 (rev. 3: 2026-12-13)
+- **Status:** Proposed (rev. 4 — owner decisions recorded 2026-12-14:
+  invitation-token join secret (D-5), protoc pinning policy approved,
+  provider deferral approved; details deferred to ADR-0009 rev. 2)
+- **Date:** 2026-12-08 (rev. 4: 2026-12-14)
 - **Supersedes:** rev. 2 (2026-12-12) — JSON envelopes, three-version scheme
   (`server_seq`/`pos_version`/`game_version`), per-session ack cache, and
   concrete auth mechanisms (Argon2id, session cookies, JWT discussion).
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 3 §4 (protocol),
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 4 §4 (protocol),
   §6 (sync), §8 (idempotency), §9 (auth), §10 (errors) — the authoritative
-  contract. [ADR-0009](0009-auth-abstraction.md) for the auth abstraction.
-  Generated wire types live in `chess-protocol` (ADR-0003 rev. 2).
+  contract. [ADR-0009](0009-auth-abstraction.md) rev. 2 for the auth
+  abstraction. Generated wire types live in `chess-protocol` (ADR-0003
+  rev. 3).
 
 ## Context
 
 Two entry paths reach game state: Dioxus server functions and the game
 WebSocket. rev. 2 resolved the ticket-auth contradiction and pinned sequence
 semantics on a JSON envelope model. Phase 2 consolidation
-(`multiplayer.md` rev. 3) replaces that model:
+(`multiplayer.md` rev. 4) replaces that model:
 
 - **Wire format:** binary **Protobuf** (`ClientMessage`/`ServerMessage` oneofs),
   not JSON envelopes.
@@ -26,8 +27,8 @@ semantics on a JSON envelope model. Phase 2 consolidation
   **DB-enforced** `UNIQUE (game_id, player_id, command_id)` key.
 - **Auth:** concrete mechanisms (Argon2id, cookies, JWT rejection) are
   **deferred** behind the `SessionVerifier`/`AuthProvider` abstraction; the
-  real provider is an open owner decision (ADR-0009, `multiplayer.md` §9.5,
-  §14).
+  real-provider deferral is **owner-approved** (2026-12-14 — ADR-0009 rev. 2,
+  `multiplayer.md` §9.5, §14 #1).
 
 ## Decisions
 
@@ -45,6 +46,11 @@ semantics on a JSON envelope model. Phase 2 consolidation
   CancelDrawOffer | RespondDrawOffer | Resign | RequestSync | Ping`.
   Server→client: `ConnectionReady | CommandAck | GameEvent | Snapshot |
   Error | Pong`.
+- The message set is unchanged, but `JoinGame` carries `game_id` +
+  `invitation_token` and `CreateGame` carries the creator's color choice
+  (White | Black, White default) — owner-approved decisions #4/#5
+  (2026-12-14); envelope shapes and the invitation-token contract are
+  normative in `multiplayer.md` §4.2, §9.6.
 - `axum::extract::ws` provides the upgrade and tungstenite types — **no
   direct `tokio-tungstenite` dependency in `game-server`** for serving;
   tokio-tungstenite is a **dev-dependency only**, for E2E test clients.
@@ -69,9 +75,11 @@ semantics on a JSON envelope model. Phase 2 consolidation
 - Tooling: `prost-build` in `chess-protocol/build.rs`; `.proto` in
   `chess-protocol/proto/`; **`protoc` required** in dev + CI, **not
   vendored**; exact protoc version **pinned in the P3-M1 build documentation**
-  (open owner decision, `multiplayer.md` §14); CI protobuf-check job fails on
-  stale generated code or missing/wrong-version `protoc`; **generated types
-  are committed** and diff-checked so consumers without `protoc` can build.
+  — owner-approved decision #2 (2026-12-14): pin the latest stable `protoc`
+  available at P3-M1 start (`multiplayer.md` §4.6, §14); CI protobuf-check
+  job fails on stale generated code or missing/wrong-version `protoc`;
+  **generated types are committed** and diff-checked so consumers without
+  `protoc` can build.
 
 ### D-3. Authentication happens at upgrade, behind an abstraction
 
@@ -90,12 +98,17 @@ semantics on a JSON envelope model. Phase 2 consolidation
   commands are ignored; membership/authorization is checked per command
   against the verified principal (`multiplayer.md` §9.4, §8.2 step 6).
 - Log hygiene: `?ticket=` redacted in `/ws/game` access/span logs.
+- The **invitation token** (`multiplayer.md` §9.6 — owner-approved decision
+  #5, 2026-12-14) is a **game-join secret**, not a transport credential: it
+  authorizes seat membership at `JoinGame` and is distinct from (and never
+  interchangeable with) the upgrade-time WS ticket; see D-5.
 - Alternative rejected: first-message auth — the connection would be live
   before identity exists (race windows, awkward error paths), with no upside.
 - **Concrete credential/session mechanisms (Argon2id, token stores, JWT
-  rejection) are deferred** to the real-provider owner decision (ADR-0009);
-  P3-M1–M3 proceed against the abstraction + in-memory dev implementation,
-  which config validation rejects under the production flag.
+  rejection) are deferred** to the real provider — deferral owner-approved
+  2026-12-14 (ADR-0009 rev. 2); P3-M1–M3 proceed against the abstraction +
+  in-memory dev implementation, which config validation rejects under the
+  production flag.
 
 ### D-4. Sequences, idempotency, and sync (single version)
 
@@ -125,18 +138,37 @@ semantics on a JSON envelope model. Phase 2 consolidation
 - Snapshot/subscription race, fan-out, and the client state machine are
   normative in `multiplayer.md` §6.3–§6.6.
 
+### D-5. Invitation-token join secret (owner-approved 2026-12-14)
+
+- Game joining is authorized by a **dedicated single-use invitation token**
+  (≥128-bit CSPRNG), not by the public `game_id`; the normative definition is
+  `multiplayer.md` §9.6.
+- `InvitationToken` is a newtype in `chess-models` (P3-M1 shape, ADR-0003
+  rev. 3); `JoinGame` carries `game_id` + `invitation_token` (§4.2).
+- Issued **once** at `CreateGame` (delivered in the `CommandAck` to the
+  creator only); consumed **atomically** at join — concurrent replay ⇒
+  exactly one winner; unknown/consumed/expired/wrong-game tokens all fail
+  identically with `NOT_AUTHORIZED` / `invalid_invitation` (§10). Stored
+  **hashed only** (P3-M3). Never included in snapshots, events, lobby
+  listings, or logs.
+- Distinct from the D-3 WS ticket (transport credential). Milestone split:
+  shapes **P3-M1**, issuance/verification/single-use consumption **P3-M2**,
+  lobby sharing flow **P4**.
+
 ## Consequences
 
 - Protocol is versioned from frame one (subprotocol + in-band envelope) so v2
   can evolve without breaking v1 clients; compatibility rules are normative
   and testable (§4.5).
 - `chess-protocol` owns generated wire types (prost only, no internal deps);
-  `chess-models` owns DTOs; **all conversions live in `game-server`**
-  (ADR-0003 rev. 2). No cycle: clients depend on `chess-protocol` without
-  server deps.
+  `chess-models` owns DTOs and the `InvitationToken` newtype; **all
+  conversions live in `game-server`** (ADR-0003 rev. 3). No cycle: clients
+  depend on `chess-protocol` without server deps.
 - Ticket store, cookie session lookup, and log redaction are P3 work against
   the `SessionVerifier` abstraction; per-platform cookie behavior remains a
-  P7 spike (platform-support.md).
+  P7 spike (platform-support.md). Invitation-token issuance/verification
+  lands in P3-M2 create/join logic; the lobby sharing flow in P4
+  (`multiplayer.md` §9.6).
 - Real auth provider integration is a prerequisite for P3-M4 **production
   readiness** only (`multiplayer.md` §9.5); P3-M1–M3 are unblocked.
 
@@ -154,6 +186,16 @@ semantics on a JSON envelope model. Phase 2 consolidation
   `version: u64`; DB-enforced idempotency (ack cache superseded); auth moved
   behind `SessionVerifier`/`AuthProvider` abstraction with concrete mechanisms
   deferred to ADR-0009 / owner decision; Protobuf tooling pinned (prost-build,
-  committed generated types, CI protobuf-check). Aligned with
-  `multiplayer.md` rev. 3 §4, §6, §8–§10. Status remains Proposed / Pending
-  Owner Approval.
+   committed generated types, CI protobuf-check). Aligned with
+   `multiplayer.md` rev. 3 §4, §6, §8–§10. Status remains Proposed / Pending
+   Owner Approval.
+- **rev. 4 (2026-12-14):** Owner decisions recorded (`multiplayer.md` rev. 4
+  §14, review-notes round 19). New D-5: separate high-entropy single-use
+  **invitation-token** join secret (§9.6 normative; `JoinGame` field;
+  `invalid_invitation` subcode; hashed-only storage; P3-M1 shapes / P3-M2
+  logic / P4 lobby). D-1 notes the `CreateGame` color choice (White default,
+  decision #4). D-2 protoc pinning policy approved (latest stable at P3-M1
+  start, decision #2). D-3 records the real-provider deferral as
+  owner-approved (decision #1). Aligned with `multiplayer.md` rev. 4 and
+  ADR-0003 rev. 3 / ADR-0009 rev. 2. Status remains Proposed / Pending Owner
+  Approval.

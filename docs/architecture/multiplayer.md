@@ -1,8 +1,9 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
-> Status: **Proposed — rev. 3** (awaiting owner approval; **no implementation
-> authorized by this document**)
-> Date: 2026-12-13
+> Status: **Proposed — rev. 4** (awaiting owner approval of the architecture
+> as a whole; the seven §14 owner decisions were **approved 2026-12-14**;
+> **no implementation authorized by this document**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -13,15 +14,15 @@
 This document is the **single authoritative contract** for server-authoritative
 multiplayer (Phase 2 / roadmap P3–P4). It consolidates and supersedes the
 rev. 2 protocol, persistence, clock, and synchronization designs; the round
-history lives in [review-notes.md](review-notes.md) (rounds 3–18) and is not
+history lives in [review-notes.md](review-notes.md) (rounds 3–19) and is not
 reproduced here. Where rev. 2 and this document disagree, **this document
 wins**; rev. 2 text that survived the consolidation is noted in §15.
 
 Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
 §8 transactions & idempotency · §9 auth · §10 errors · §11 deployment ·
-§12 testing · §13 exclusions · §14 open owner decisions · §15 revision
-history.
+§12 testing · §13 exclusions · §14 owner decisions (approved 2026-12-14) ·
+§15 revision history.
 
 ---
 
@@ -31,15 +32,15 @@ history.
 
 | Topic | Authoritative document |
 |---|---|
-| Crate layout & dependency rules | ADR-0003 rev. 2 + this doc §2 |
-| Wire protocol, versioning, tooling | ADR-0006 rev. 3 + this doc §4 |
-| AuthN/AuthZ abstraction | ADR-0009 + this doc §9 |
+| Crate layout & dependency rules | ADR-0003 rev. 3 + this doc §2 |
+| Wire protocol, versioning, tooling | ADR-0006 rev. 4 + this doc §4 |
+| AuthN/AuthZ abstraction | ADR-0009 rev. 2 + this doc §9 |
 | Game lifecycle, draw-offer policy, application outcomes | this doc §5 |
 | Snapshot/event synchronization | this doc §6 |
 | Persistence schema, invariants, retention | ADR-0005 rev. 2 + this doc §7 |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
-| Milestone sequencing & owner gates | implementation-roadmap.md rev. 3 |
+| Milestone sequencing & owner gates | implementation-roadmap.md rev. 4 |
 | Chess rules (legality, draws, reconstruction) | `chess-core` (ADR-0002) — never re-implemented here |
 
 ### 1.2 Statements superseded by this revision
@@ -61,7 +62,9 @@ history.
 
 It does not authorize implementation, does not mark the architecture
 approved, and does not start any milestone. Approval status is recorded in
-[review-notes.md](review-notes.md) round 12.
+[review-notes.md](review-notes.md) round 12; the seven §14 owner decisions
+were approved 2026-12-14 (round 19) — recording them does not approve this
+document or any ADR as a whole.
 
 ---
 
@@ -157,8 +160,8 @@ ClientMessage {
   protocol_version: Version { major: u32, minor: u32 }
   request_id:       string        // client-generated (UUID); echoed on ack/error; empty on unsolicited server messages
   command:          oneof Command {
-    CreateGame      { ... }
-    JoinGame        { game_id }
+    CreateGame      { color: White | Black, ... }  // color: creator's choice; White default (§4.3, §14 #4)
+    JoinGame        { game_id, invitation_token }  // invitation_token: single-use join secret (§9.6)
     StartGame       { game_id, command_id, expected_version }
     MakeMove        { game_id, command_id, expected_version, uci: string }
     ClaimDraw       { game_id, command_id, expected_version, rule: ThreefoldRepetition | FiftyMove }
@@ -192,6 +195,15 @@ Rules:
   `command_id` only — there is no prior version to expect (documented
   interpretation of "every mutating command"; creation is the sole exception
   because no game exists yet).
+- `CreateGame` accepts the creator's `color` (White | Black; **White
+  default** — owner-approved decision #4, §14). Its `CommandAck` returns the
+  new `game_id` **and** the single-use `invitation_token` (§9.6) — delivered
+  exactly once to the creator, never included in snapshots, `GameEvent`s, or
+  logs.
+- `JoinGame` requires a valid `invitation_token` for the target `game_id`;
+  invalid, consumed, or wrong-game tokens all fail identically with
+  `NOT_AUTHORIZED` / `invalid_invitation` (§9.6, §10). The `game_id` alone is
+  **not** a join secret.
 - `RequestSync` and `Ping` are non-mutating: no `command_id`, no
   `expected_version`.
 - Moves are **UCI strings** (e.g. `e2e4`, `e7e8q`). The server validates and
@@ -207,8 +219,8 @@ Rules:
 
 | Operation | Mutating? | Requires seat? | Notes |
 |---|---|---|---|
-| `CreateGame` | yes (new game) | creator | Creator chooses color (white/black, default white); game → `WaitingForPlayers` |
-| `JoinGame` | yes | joiner must be unseated | Fills remaining seat; 2 seats → `Ready`; full/taken → `GAME_FULL` / `SEAT_TAKEN` |
+| `CreateGame` | yes (new game) | creator | Creator chooses color (White/Black, **White default** — owner-approved decision #4, §14); ack carries `game_id` + single-use `invitation_token` (§9.6); game → `WaitingForPlayers` |
+| `JoinGame` | yes | joiner must be unseated | Requires valid `invitation_token` (§9.6; invalid/consumed ⇒ `NOT_AUTHORIZED`/`invalid_invitation`). Fills remaining seat; 2 seats → `Ready`; full/taken → `GAME_FULL` / `SEAT_TAKEN` |
 | `StartGame` | yes | both seated | `Ready` → `Active`; either seated player may start |
 | `MakeMove` | yes | mover's color to move | UCI; legality via chess-core; may end the game |
 | `ClaimDraw` | yes (if granted) | player to move | Threefold/fifty-move; evaluated by chess-core (§5.6) |
@@ -221,7 +233,8 @@ Rules:
 
 Lobby/open-game listing and profiles are server functions, not WS commands
 (§3). Discovery in the initial release is **private game creation +
-invitation/joining** (share `game_id`); lobby listing is a convenience
+invitation/joining** (share the single-use `invitation_token`, §9.6 — the
+`game_id` alone is **not** a join secret); lobby listing is a convenience
 extension.
 
 ### 4.4 Move acceptance messages
@@ -264,9 +277,10 @@ SAN is **display data**; the durable authoritative move record is UCI (§7.5).
   **not vendored** (no `protoc` binary committed; no `protoc-bin-vendored`
   dependency).
 - The **required protoc version is pinned in the P3-M1 build documentation**
-  (exact version decided at implementation time); CI runs a dedicated
-  protobuf-check job that fails if the generated code is stale or `protoc`
-  is missing/wrong-version.
+  — owner-approved decision #2 (§14): at P3-M1 start, pin the **latest
+  stable `protoc`** available and record the exact version in the build doc;
+  CI runs a dedicated protobuf-check job that fails if the generated code is
+  stale or `protoc` is missing/wrong-version.
 - Generated types are committed to the repo so consumers without `protoc`
   can still build against checked-in code (CI regenerates and diffs to
   enforce).
@@ -323,6 +337,10 @@ persisted, version unchanged.
 
 - Exactly **two seats** (white, black). A player cannot hold both seats
   (enforced by `UNIQUE (game_id, player_id)`, §7.4).
+- **Color assignment:** the creator chooses White or Black at `CreateGame`
+  (**White default** — owner-approved decision #4, §14); the joiner takes the
+  remaining seat. Recorded consistently in the lifecycle (§5.1), the command
+  surface (§4.3), and the protocol envelope (§4.2).
 - **Multiple devices per player:** one logical subscription per
   `(game_id, player_id)`, fanned out to all of that player's connections
   (§6.4).
@@ -721,10 +739,13 @@ game_commands(
 
 ### 7.8 Game retention
 
-Finished games are retained indefinitely. Archival (`Finished → Archived`)
-is an operational transition that exists in the lifecycle but is **not
-automated** in the initial release; when automation is added it must respect
-§7.6 (no pruning within the retry window) and the owner-approval gate.
+Finished games are retained **indefinitely** — owner-approved decision #3
+(§14, 2026-12-14): **no automatic archival or deletion**; manual archival
+only later if operational evidence justifies it. Archival
+(`Finished → Archived`) is an operational transition that exists in the
+lifecycle but is **not automated** in the initial release; when automation is
+added it must respect §7.6 (no pruning within the retry window) and the
+owner-approval gate.
 
 ---
 
@@ -1028,6 +1049,10 @@ abstraction):
 - Seed-stability is a dev/test property, not a session-recovery promise: in
   production the session layer is a real auth provider (decision #1, §9.5,
   ADR-0009, roadmap P5).
+- **Owner-approved boundary (decision #6, 2026-12-14):** these in-memory
+  guest sessions are **dev/test only** — never persisted across restarts and
+  never production authentication; restart-resume means re-authenticating
+  with the seeded credential (above), **not** automatic session recovery.
 
 ### 9.4 Security invariants (normative)
 
@@ -1041,22 +1066,58 @@ abstraction):
 4. Authorization is enforced **server-side**; client-side checks are
    convenience only (root AGENTS.md rule).
 
-### 9.5 Real provider — deferred owner decision
+### 9.5 Real provider — deferred (owner-approved, 2026-12-14)
 
-The real auth provider (session store, registration/login flow) remains an
-**owner decision** and is **deferred**. It must **not** block P3-M1–M3
-(models/protocol, app foundation, persistence), which proceed against the
-abstraction + in-memory implementation. Real-provider integration **is a
-prerequisite for the transport milestone (P3-M4) reaching production
-readiness** — P3-M4 may be built and tested against the in-memory verifier,
-but shipping P3-M4 to real users requires a resolved provider. See
-[ADR-0009](decisions/0009-auth-abstraction.md) and §14.
+The real auth provider (session store, registration/login flow) deferral is
+**owner-approved** (decision #1, §14, 2026-12-14) and **deferred to P5**. It
+must **not** block P3-M1–M3 (models/protocol, app foundation, persistence),
+which proceed against the abstraction + in-memory implementation. Real-
+provider integration **is a prerequisite for the transport milestone (P3-M4)
+reaching production readiness** — P3-M4 may be built and tested against the
+in-memory verifier, but shipping P3-M4 to real users requires a resolved
+provider. See [ADR-0009](decisions/0009-auth-abstraction.md) and §14.
 
 The real provider replaces the **session layer** (credential
 verification), not the `PlayerId` identity contract: seats, subscriptions,
 and command authorization (§9.4) keep referencing the stable `PlayerId`,
 and the dev/test restart-resume behavior documented in §9.3 is a property
 of the seeded dev/test identity, not of the production session mechanism.
+
+### 9.6 Invitation tokens (normative — owner-approved decision #5, 2026-12-14)
+
+Game joining is authorized by a **dedicated single-use invitation token**,
+not by the `game_id`:
+
+- **Shape:** `InvitationToken` is a newtype in `chess-models` (P3-M1 scope,
+  ADR-0003 rev. 3) — a high-entropy random value of **at least 128 bits**
+  from a CSPRNG, represented on the wire as a string in `JoinGame` (§4.2).
+- **Issuance:** issued **once** by the server when a game is created; the
+  `CreateGame` `CommandAck` carries `game_id` + `invitation_token` to the
+  creator only. It is never included in snapshots, `GameEvent`s, lobby
+  listings, or logs (log redaction applies, same hygiene as the §9.2
+  tickets).
+- **Verification:** `JoinGame` requires a valid token for the target
+  `game_id`. Unknown, consumed, or expired tokens, and tokens presented for
+  a different game, all produce the **same** error — `NOT_AUTHORIZED` with
+  subcode `invalid_invitation` (§10) — so no oracle distinguishes them.
+- **Single-use:** consumption is **atomic**; concurrent joins presenting the
+  same token ⇒ exactly one winner (the same pattern as the §9.2 WS tickets);
+  losers get `invalid_invitation`.
+- **Validity window:** a token is valid only while its game is
+  `WaitingForPlayers` and the token is unconsumed. An independent TTL or a
+  revocation mechanism is a future refinement; neither would change the
+  protocol shape.
+- **Persistence (P3-M3):** tokens are stored **hashed only**, never in
+  plaintext; the exact storage shape is an additive P3-M3 schema detail.
+- **Distinct from the §9.2 WS ticket:** the ticket is a **transport
+  credential** (upgrade-time identity, ~30 s TTL, one connection); the
+  invitation token is a **game-join secret** (membership authorization,
+  §9.4). They are never interchangeable.
+- **`game_id` is not an authorization secret:** it remains the public
+  identifier for lookup, sync, and reconnection (§4.3, §6).
+- **Milestone split:** shapes in **P3-M1** (`InvitationToken` newtype,
+  `JoinGame` field); issuance, verification, and single-use consumption in
+  **P3-M2** (create/join application logic); lobby sharing flow in **P4**.
 
 ---
 
@@ -1068,7 +1129,7 @@ text by clients. `classification` tells the client how to react.
 | Code | Meaning | Subcodes (stable) | Classification |
 |---|---|---|---|
 | `UNAUTHENTICATED` | Upgrade/auth failed | `upgrade_rejected` | terminal (connection) |
-| `NOT_AUTHORIZED` | Not a seated member | `not_seated` | terminal (command) |
+| `NOT_AUTHORIZED` | Not a seated member, or invalid join secret | `not_seated`, `invalid_invitation` (§9.6) | terminal (command) |
 | `GAME_NOT_FOUND` | Unknown `game_id` | — | terminal |
 | `GAME_FULL` | No free seat | `seats_taken` | terminal |
 | `SEAT_TAKEN` | Seat/color already taken, or same player both seats | `seat_taken`, `same_player_both_seats` | terminal |
@@ -1108,6 +1169,12 @@ a table in client code, not scattered handlers.
   concurrency** (§8); **no Redis**.
 - **File adapter for dev/test only** (§7.7).
 - Reuse the existing Axum entrypoint and the `GET /ws/game` route (§3).
+- **Operational limits (owner-approved decision #7, §14):** conservative WS
+  message-size caps, per-connection rate limits, and a maximum concurrent-
+  connection count, enforced at the **axum boundary** (transport layer; game
+  logic untouched). Exact thresholds are selected, documented, and tested
+  **before the production release** — part of the P3-M4 production-readiness
+  gate (roadmap P3-M4). No values are fixed in this document.
 
 ### 11.2 Future scaling seams (documented, NOT implemented)
 
@@ -1135,11 +1202,11 @@ publish path, and repository traits.
 | Level | Tests |
 |---|---|
 | Unit (chess-protocol) | Protobuf ser/de round-trips; envelope version negotiation; compatibility rules (§4.5): reserved numbers, additive-only minor, major-mismatch rejection |
-| Unit (game-server) | Command pipeline matrix (membership/lifecycle/turn/version/idempotency); expected-version validation + monotonic version progression (in-memory; SQL CAS tested at P3-M3, §8.7); lifecycle validation; draw-offer policy (§5.5, every invalid transition); draw-claim granted/inadmissible; automatic draws; deterministic reconstruction (§7.5); error taxonomy mapping (§10) |
+| Unit (game-server) | Command pipeline matrix (membership/lifecycle/turn/version/idempotency); expected-version validation + monotonic version progression (in-memory; SQL CAS tested at P3-M3, §8.7); lifecycle validation; draw-offer policy (§5.5, every invalid transition); draw-claim granted/inadmissible; automatic draws; invitation-token issuance/verification/single-use consumption (§9.6), incl. concurrent-replay exactly-one-winner and invalid/consumed/wrong-game ⇒ `invalid_invitation`; deterministic reconstruction (§7.5); error taxonomy mapping (§10) |
 | Unit (persistence) | PG transaction atomicity; unique constraints (seats, idempotency key, ply); file-adapter atomic replacement, corruption detection, quarantine-on-corruption, restart recovery |
 | Sync | Snapshot version/gap detection; **snapshot/subscription race** (§6.3): no committed transition lost between snapshot and subscribe; multi-device fan-out (§6.4); duplicate/stale event idempotency (§6.2) |
 | Concurrency | Concurrent commands on one game (stale `expected_version` ⇒ `STALE_VERSION` at the step-9 check; the step-11 CAS is the defensive backstop, §8.3); duplicate `command_id` same-payload (replay) and different-payload (`DUPLICATE_COMMAND`); **concurrent identical retries** — two requests with the same `(game_id, player_id, command_id)` and the same payload arrive concurrently: the first request commits; the second **replays the original stored result via the post-lock re-lookup (§8.2 step 5) — not `STALE_VERSION`** — and exactly one move and one version increment are committed (§12.1, against real PostgreSQL); concurrent duplicate inserts (DB constraint backstop, §8.4) |
-| Integration (in-proc axum) | Upgrade auth (cookie ok, ticket ok, ticket replay ⇒ 401, expired ⇒ 401); `ConnectionReady`; `RequestSync` → snapshot → events; `RequestSync` while not seated ⇒ `NOT_AUTHORIZED`; persistence failure ⇒ `INTERNAL_ERROR`, no broadcast, no accepted ack |
+| Integration (in-proc axum) | Upgrade auth (cookie ok, ticket ok, ticket replay ⇒ 401, expired ⇒ 401); `ConnectionReady`; `RequestSync` → snapshot → events; `RequestSync` while not seated ⇒ `NOT_AUTHORIZED`; `JoinGame` with invalid/consumed/wrong-game token ⇒ `NOT_AUTHORIZED`/`invalid_invitation` (§9.6); persistence failure ⇒ `INTERNAL_ERROR`, no broadcast, no accepted ack |
 | E2E (two real WS clients, tokio-tungstenite dev-dep) | Full game to checkmate; drop/reconnect mid-game with snapshot resync; multi-device (two connections, one player) both receive events; server restart ⇒ reconnect + snapshot consistent with durable state (the client re-authenticates with its seeded dev credential, §9.3 — not automatic session recovery); duplicate `command_id` after ack loss |
 | Browser E2E (MVP gate, P4) | Dioxus web client + server host: two browser contexts play a complete game online; reconnect after refresh |
 
@@ -1183,13 +1250,14 @@ oversight):
 - **Multi-region**
 
 Discovery in the initial release is **private game creation +
-invitation/joining** (§4.3).
+invitation/joining** (§4.3) — the invite secret is the single-use
+`invitation_token` (§9.6), not the public `game_id`.
 
 ---
 
-## 14. Open owner decisions
+## 14. Owner decisions (approved 2026-12-14)
 
-Recorded here rather than guessed; each blocks only the milestone noted.
+Recorded here rather than guessed; each blocked only the milestone noted.
 Decisions 1–5 were recorded at rev. 3; decisions 6–7 and the recommendation
 under #5 were added by the 2026-12-13 documentation reconciliation
 (review-notes round 13). Round 14 (Stage 1.1 consistency corrections, also
@@ -1215,8 +1283,14 @@ computation, atomic replacement, then in-memory update and publish only
 after replacement succeeds) and the rename-gives-visibility-not-
 serialization clarification, with ADR-0005 and roadmap P3-M3 aligned; §8.3
 adds that a zero-row CAS result is not the normal concurrency-loser path.
-The recommendations below are proposals for the owner, not approved
-decisions.
+Round 19 (Stage 2.0, same day) recorded the **owner's approval of all seven
+decisions below**; each item now carries the recorded owner decision, and the
+affected contracts were updated accordingly (§4.2/§4.3/§4.6/§5.2/§7.8/§9.3/
+§9.5/§9.6/§10/§11.1/§12, ADR-0003 → rev. 3, ADR-0006 → rev. 4, ADR-0009 →
+rev. 2, roadmap → rev. 4). The items below were proposals when recorded; as
+of round 19 all seven are owner-approved. Recording the approvals does **not**
+approve this document or any ADR as a whole — that remains a separate gate
+(§1.3).
 
 ### 1. Real auth provider (session store, registration/login)
 
@@ -1230,7 +1304,11 @@ decisions.
   swaps the `AuthProvider` implementation without protocol or persistence
   changes.
 - **Blocks:** P3-M4 production readiness only.
-- **Owner approval required:** Yes — the provider choice gates P5 entry.
+- **Owner decision (2026-12-14):** approved — defer the real provider to P5;
+  P3-M1–M3 proceed against the `SessionVerifier` abstraction + in-memory
+  impl; P3-M4 may be built and tested against it, but production readiness
+  requires the resolved provider (§9.5, ADR-0009 rev. 2). The concrete
+  provider selection remains open until P5 entry.
 
 ### 2. Exact protoc version to pin
 
@@ -1242,8 +1320,9 @@ decisions.
   drift fails the protobuf-check job instead of silently changing wire
   types.
 - **Blocks:** P3-M1 build doc (not design).
-- **Owner approval required:** No product decision — a build-tooling pin
-  confirmed when the P3-M1 build doc lands.
+- **Owner decision (2026-12-14):** approved — pin the latest stable `protoc`
+  available at P3-M1 start; record the exact version in the build doc and
+  enforce it in CI (§4.6).
 
 ### 3. Archival timing/automation (`Finished → Archived`)
 
@@ -1254,7 +1333,9 @@ decisions.
 - **Consequences:** Retention stays simple and predictable; a future
   archival job is additive and does not change the state machine.
 - **Blocks:** Future archival feature only.
-- **Owner approval required:** Yes — retention policy is a product choice.
+- **Owner decision (2026-12-14):** approved — retain Finished games
+  indefinitely; **no automatic archival or deletion**; manual archival only
+  later if operational evidence justifies it (§7.8).
 
 ### 4. Color assignment at creation
 
@@ -1265,39 +1346,39 @@ decisions.
 - **Consequences:** Deterministic, testable seat assignment; the unique
   seat constraints (§7.4) are unaffected.
 - **Blocks:** P3-M1 (confirm; low risk).
-- **Owner approval required:** Yes — confirm or amend.
+- **Owner decision (2026-12-14):** approved — creator chooses White or Black
+  at creation, **White default**; recorded consistently in §4.2/§4.3/§5.2 and
+  the protocol envelope.
 
-### 5. Invite secret
+### 5. Invite secret (invitation token — adopted)
 
-- **Current proposal:** `game_id` (UUID, non-guessable) is the invite; no
-  separate invite secret in the initial release (§4.3).
-- **Recommendation (added by the 2026-12-13 reconciliation, pending owner
-  decision):** use a separate high-entropy single-use invitation token
-  instead of the public `game_id` as the sole authorization secret.
-  Rationale: the `game_id` also serves lookup, resync, and reconnection,
-  so treating it as the join secret couples authorization to an identifier
-  that is widely shared and logged; a dedicated token can expire and be
-  revoked independently. §4.3 is **unchanged** until the owner decides.
-- **Consequences:** If adopted, invitation issuance/verification is added
-  to the create/join flow (P3-M2/P4); if rejected, the UUID-privacy
-  argument stands and the current §4.3 text remains authoritative.
-- **Decision timing (clarified round 14):** the owner must decide **before
-  the P3-M1 protocol/model definitions are finalized** — `JoinGame` carries
-  the join secret, so the `.proto` and `chess-models` shapes depend on it.
-  This is distinct from the §9.2 WS ticket, which is a transport credential,
-  not a game-join secret.
-- **Interfaces/models that must account for the decision:** the `chess-
-  protocol` `ClientMessage::JoinGame` definition (§4.2), the §4.3
-  create/join operation surface, and — if the separate token is adopted — a
-  new invitation-token type in `chess-models` (P3-M1 scope).
-- **Implementation timing:** issuance, verification, and joining are
-  implemented in the create/join application logic — server-side at
-  **P3-M2**, product lobby flow at **P4** (delivered over the P3-M4
-  transport) — **not** at P3-M1, which only defines the shapes.
-- **Blocks:** P3-M1 (confirm; low risk either way — the decision changes
-  the join-secret shape, not the command pipeline).
-- **Owner approval required:** Yes — the recommendation is explicitly
-  pending; nothing is decided until the owner rules.
+- **Decision (approved 2026-12-14):** use a **separate high-entropy
+  single-use invitation token** instead of the public `game_id` as the join
+  authorization secret. The `game_id` remains the public identifier for
+  lookup, resync, and reconnection. The normative definition is §9.6:
+  `InvitationToken` newtype in `chess-models`; `JoinGame { game_id,
+  invitation_token }` (§4.2); `NOT_AUTHORIZED` / `invalid_invitation` (§10).
+- **Rationale (as recommended by the 2026-12-13 reconciliation):** the
+  `game_id` also serves lookup, resync, and reconnection, so treating it as
+  the join secret couples authorization to an identifier that is widely
+  shared and logged; a dedicated token can expire and be revoked
+  independently.
+- **Consequences:** invitation issuance/verification/single-use consumption
+  is added to the create/join application logic (**P3-M2**) and the lobby
+  flow (**P4**); tokens are stored **hashed only** (P3-M3); the token is
+  distinct from the §9.2 WS transport ticket and is never a substitute for
+  it.
+- **Decision timing (resolved round 19):** the shape was needed before the
+  P3-M1 protocol/model definitions are finalized — decided 2026-12-14, so
+  the `.proto` and `chess-models` shapes (§4.2, §9.6) are fixed accordingly.
+  P3-M1 defines the shapes only.
+- **Interfaces/models:** the `chess-protocol` `ClientMessage::JoinGame`
+  definition (§4.2), the §4.3 create/join operation surface, and the
+  `InvitationToken` newtype in `chess-models` (P3-M1 scope, ADR-0003 rev. 3).
+- **Blocks:** none — shapes recorded; P3-M1 remains gated on the ADR-0003
+  rev. 3 / ADR-0006 rev. 4 approvals (both still Proposed).
+- **Owner decision (2026-12-14):** approved — recommendation adopted; §9.6
+  is normative.
 
 ### 6. Guest-session persistence and lifetime (added by the 2026-12-13 reconciliation; clarified round 14)
 
@@ -1320,23 +1401,29 @@ decisions.
   games plus the §9.3 re-authentication path.
 - **Blocks:** P3-M4 restart-E2E re-auth path (harness responsibility);
   P4 guest profile display (low risk).
-- **Owner approval required:** Yes — confirm the dev/test-only boundary and
-  the re-authentication-based restart-resume model.
+- **Owner decision (2026-12-14):** approved — the in-memory guest sessions
+  are **dev/test only**, never persisted across restarts, and never
+  production authentication; restart-resume means re-authenticating with the
+  seeded credential (§9.3), **not** automatic session recovery; production
+  always uses a real provider (decision #1).
 
 ### 7. Operational limits for production (added by the 2026-12-13 reconciliation)
 
-- **Current proposal:** No message-size caps, per-connection rate limits,
-  or maximum-connection limits are specified in rev. 3.
-- **Recommendation:** Set conservative defaults before real users arrive:
-  per-message size caps (Protobuf frame limits), per-connection command
-  rate limits, and a global connection ceiling — enforced at the axum
+- **Current state:** rev. 4 §11.1 requires conservative limits enforced at
+  the axum boundary; exact thresholds are not yet fixed (deliberately).
+- **Recommendation (as recorded):** Set conservative defaults before real
+  users arrive: per-message size caps (Protobuf frame limits), per-connection
+  command rate limits, and a global connection ceiling — enforced at the axum
   layer without touching game logic.
 - **Consequences:** Limits protect the single-instance deployment (§11.1)
   from trivial abuse; they are tunable and change neither the protocol nor
   the command pipeline.
 - **Blocks:** P3-M4 production readiness (operational, not design).
-- **Owner approval required:** Yes — thresholds are an operational product
-  choice.
+- **Owner decision (2026-12-14):** approved — conservative WS message-size
+  caps, per-connection rate limits, and a maximum concurrent-connection count
+  enforced at the axum boundary (§11.1); exact thresholds are selected,
+  documented, and tested **before the production release** (P3-M4
+  production-readiness gate). No values are fixed in this document.
 
 No conflict in this consolidation required a guess: every superseded rev. 2
 statement is mapped in §1.2, and the items above are product choices, not
@@ -1362,3 +1449,15 @@ documentation contradictions.
   Supersedes ADR-0003 (→ rev. 2), ADR-0005 (→ rev. 2), ADR-0006 (→ rev. 3);
   adds ADR-0009. **Proposed — pending owner approval; no implementation
   authorized.** Round history: review-notes.md rounds 3–18.
+- **rev. 4** (this document, 2026-12-14) — **Owner decisions recorded.**
+  All seven §14 decisions approved by the owner (round 19): auth-provider
+  deferral to P5 (#1), protoc pinning policy (#2), indefinite retention with
+  no automatic archival or deletion (#3), creator color choice with White
+  default (#4), separate single-use invitation token (#5 — new §9.6,
+  `JoinGame` field §4.2, `invalid_invitation` subcode §10), dev/test-only
+  guest sessions (#6 — §9.3), and axum-boundary operational limits (#7 —
+  §11.1). Contracts updated accordingly (§4.2/§4.3/§4.6/§5.2/§7.8/§9.3/
+  §9.5/§10/§11.1/§12/§13); ADR-0003 → rev. 3, ADR-0006 → rev. 4, ADR-0009
+  → rev. 2; roadmap → rev. 4. **Proposed — pending owner approval of the
+  architecture as a whole; no implementation authorized.** Round history:
+  review-notes.md rounds 3–19.

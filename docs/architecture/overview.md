@@ -1,7 +1,9 @@
 # Online Chess — Architecture Overview
 
-> Status: **Proposed — rev. 3** (Phase 2 consolidation; awaiting owner approval)
-> Date: 2026-12-13 · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
+> Status: **Proposed — rev. 4** (Phase 2 consolidation; awaiting owner
+> approval of the documents/ADRs themselves)
+> Date: 2026-12-13 (rev. 4: 2026-12-14 — records the owner-approved
+> Phase 2 decisions of multiplayer.md §14) · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
 > Companions: [multiplayer.md](multiplayer.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [platform-support.md](platform-support.md), [decisions/](decisions/),
@@ -25,7 +27,7 @@ note in §1); nothing below claims otherwise.
 **Document status convention.** Documents in this repository fall into five
 classes; where they appear to conflict, the earlier class wins:
 
-1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 3 controls the
+1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 4 controls the
    Phase 2 server contract (protocol, sync, persistence, errors,
    deployment).
 2. **Supporting** — this overview,
@@ -116,14 +118,14 @@ multiplayer/backend work exists yet (Phase 2+).
 | `packages/ui` | Shared Dioxus components | Shared chess UI (board, pieces, controls) |
 | `packages/api` | Shared server functions | Server functions + shared client game API |
 
-Proposed new crates (ADR-0003 rev. 2) — completes the existing `crates/`
+Proposed new crates (ADR-0003 rev. 3) — completes the existing `crates/`
 directory:
 
 | Crate | Role |
 |---|---|
 | `crates/chess-core` | Pure chess rules + game-history management behind a facade over the approved rules library (ADR-0002). Landed in Phase 1 |
-| `crates/chess-models` | Shared serializable domain/DTO types (pure data; **no `chess-core` dependency**) |
-| `crates/chess-protocol` | Generated Protobuf wire types (`ClientMessage`/`ServerMessage`, envelopes, errors); prost-only, no internal dependencies (ADR-0006 rev. 3) |
+| `crates/chess-models` | Shared serializable domain/DTO types (pure data; **no `chess-core` dependency**); includes the `InvitationToken` newtype (multiplayer.md §9.6) |
+| `crates/chess-protocol` | Generated Protobuf wire types (`ClientMessage`/`ServerMessage`, envelopes, errors); prost-only, no internal dependencies (ADR-0006 rev. 4) |
 | `crates/game-server` | Authoritative sessions, command pipeline, repositories, **all core↔protocol↔models conversions**, **optional** AI-opponent module (ADR-0008) |
 
 No other new crates. No speculative `storage/`, `auth/`, `engine/`, or
@@ -278,11 +280,12 @@ option analysis: ADR-0002.
 ## 4. Domain model
 
 Core concepts (wire shapes live in `chess-protocol`; DTOs in
-`chess-models`; authoritative contract: multiplayer.md rev. 3 §5–§7):
+`chess-models`; authoritative contract: multiplayer.md rev. 4 §5–§7):
 
 | Concept | Description |
 |---|---|
 | `GameId`, `PlayerId`, `ConnectionId` | Newtype identifiers (UUID games; `PlayerId` is the stable verified identity — the only identity referenced by seats, subscriptions, and command authorization, ADR-0009) |
+| `InvitationToken` | High-entropy (≥128-bit CSPRNG), single-use join secret (multiplayer.md §9.6, owner-approved decision #5): issued on `CreateGame`, consumed on `JoinGame`, stored hash-only, never logged; distinct from the WS transport ticket; `game_id` is the lookup identifier, not the join secret |
 | `Position` | Facade type: board + side-to-move + castling rights + ep square + halfmove/fullmove counters |
 | `GameHistory` | **Position history** managed with the game: Zobrist hash per ply over the normalized `RepetitionKey` (placement + side to move + castling availability + en-passant availability only where a legal en-passant capture exists — multiplayer.md §5.6), halfmove clock, move list. *A current board position alone is NOT sufficient* — repetition rules require prior-position hashes |
 | `Move` | Facade move; wire form UCI (+promotion); SAN derived (display only — the durable authoritative move record is UCI, multiplayer.md §7.5) |
@@ -505,7 +508,9 @@ membership/lifecycle/legality/expected-version checks → candidate transition
 File adapter (dev/test only): **whole-document atomic replacement**;
 corruption detected on load ⇒ **quarantine with the file preserved
 byte-for-byte** (§7.7). Retention: finished games are retained
-indefinitely — no archival automation (owner decision, §7.8).
+indefinitely — **no automatic archival or deletion**; manual archival only
+later if operational evidence justifies it (owner-approved decision #3,
+2026-12-14, §7.8/§14).
 
 **Durability guarantee (stated exactly):** a command is acknowledged
 (`CommandAck`) only **after its transaction commits** (§8.2 step 12), and
@@ -517,12 +522,18 @@ a crash between commit and publish is recovered by clients via snapshot
 resync from the watermark (§6.2); duplicate `command_id` replays return the
 stored ack without re-applying (§8.4).
 
-### 8.2 Authentication (detail: ADR-0009, ADR-0006 rev. 3, multiplayer.md §9)
+### 8.2 Authentication (detail: ADR-0009 rev. 2, ADR-0006 rev. 4, multiplayer.md §9)
 
 - **Abstraction first:** `SessionVerifier`/`AuthProvider` (§9.1) — WS
   upgrade and server functions depend only on the abstraction. The
   **in-memory implementation is behind a dev/test feature** (§9.3); the
-  **real provider is deferred** (owner decision #1, §14) and lands in P5.
+  **real provider is deferred to P5** (owner-approved decision #1,
+  2026-12-14, §9.5/§14 — provider selection remains open until P5; P3 is
+  built and tested against the in-memory verifier only).
+- **Game join authorization** is separate from session auth: joining a
+  game requires a valid single-use **invitation token** (§9.6,
+  owner-approved decision #5) — `game_id` alone is not a join secret;
+  invalid/reused tokens are rejected `NOT_AUTHORIZED` (`invalid_invitation`).
 - Future real provider: opaque session tokens in `HttpOnly`/`Secure`/
   `SameSite=Lax` cookies with server-side session rows; Argon2id
   credentials if password-based (proposal, not a decision).
@@ -561,18 +572,21 @@ config (fail fast); `GET /healthz`.
 |---|---|---|
 | [0001](decisions/0001-single-axum-server.md) | Single axum server; Dioxus mounted via `DioxusRouterExt` | Proposed |
 | [0002](decisions/0002-chess-rules-library.md) | Chess rules library: `cozy-chess 0.3.4 (MIT)` behind facade | **Approved — 2026-12-12** |
-| [0003](decisions/0003-crate-layout.md) | Add `chess-core`, `chess-models`, `chess-protocol`, `game-server` (rev. 2) | Partially implemented — `chess-core` landed in Phase 1; rest pending (P3-M1) |
+| [0003](decisions/0003-crate-layout.md) | Add `chess-core`, `chess-models`, `chess-protocol`, `game-server` (rev. 3) | Partially implemented — `chess-core` landed in Phase 1; rest pending (P3-M1) |
 | [0004](decisions/0004-rendering-strategy.md) | 2D DOM first; Bevy 3D gated behind renderer seam (P8) | Proposed |
 | [0005](decisions/0005-persistence.md) | PostgreSQL authoritative; file adapter dev/test only; no Redis (rev. 2) | Proposed |
-| [0006](decisions/0006-protocol-and-auth.md) | Protobuf WebSocket protocol (`chess.v1.protobuf`); upgrade-time auth (cookie/ticket) (rev. 3) | Proposed |
+| [0006](decisions/0006-protocol-and-auth.md) | Protobuf WebSocket protocol (`chess.v1.protobuf`); upgrade-time auth (cookie/ticket); invitation-token join secret (rev. 4) | Proposed |
 | [0007](decisions/0007-dioxus-version.md) | Dioxus version strategy (0.7.1 vs 0.7.10) | **Approved — 2026-12-12** |
 | [0008](decisions/0008-ai-opponent-engine.md) | AI opponent engine: Arasan 26.1 as server-side UCI process | **Proposed — requires explicit owner approval (license + engine)** |
-| [0009](decisions/0009-auth-abstraction.md) | `SessionVerifier`/`AuthProvider` abstraction; in-memory dev/test impl; real provider deferred | Proposed |
+| [0009](decisions/0009-auth-abstraction.md) | `SessionVerifier`/`AuthProvider` abstraction; in-memory dev/test impl; real provider deferred (rev. 2) | Proposed |
 
-**Approval-required decisions:** ADR-0008 (AI engine / license question)
-must not be assumed approved; the **real auth provider** (owner decision
-#1, multiplayer.md §14) gates P3-M4 production readiness and P5.
-ADR-0002 and ADR-0007 are approved; all others are standard proposals.
-The full list of open owner decisions (1–7) is in
-[multiplayer.md](multiplayer.md) §14.
-See [review-notes.md](review-notes.md) (rounds 12–13).
+**Approval status (2026-12-14):** the seven Phase 2 owner decisions
+(1–7) in [multiplayer.md](multiplayer.md) §14 were **approved
+2026-12-14** (round 19) and are recorded across the documents — but this
+approval covers the decisions only: **all ADRs except 0002 and 0007 remain
+Proposed** and still require explicit owner approval before their
+milestones start (P3-M1 requires ADR-0003 rev. 3 + ADR-0006 rev. 4
+approval). ADR-0008 (AI engine / license question) must not be assumed
+approved. Provider *selection* remains an open decision resolved in P5
+(deferral approved, decision #1).
+See [review-notes.md](review-notes.md) (rounds 12–13, 19).

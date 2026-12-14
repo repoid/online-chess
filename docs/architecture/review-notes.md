@@ -1595,3 +1595,100 @@ ADR-0008 approval gate.
 **Round 18 complete. The Phase 2 architecture remains Proposed / pending
 explicit project-owner approval; no implementation milestone was started
 or is authorized by this round.**
+
+## 23. Phase 2 architecture — Stage 2.0: owner decisions approved and recorded (round 19)
+
+**Date:** 2026-12-14. **Scope:** documentation-only recording of the
+owner-approved Phase 2 recommendation package (`multiplayer.md` §14,
+approved 2026-12-14) and alignment of the architecture documents for
+P3-M1 readiness. No code, no manifests, no migrations, no generated
+files, no CI changes. Historical rounds 1–18 are preserved untouched.
+
+**Owner decisions recorded (all approved 2026-12-14):**
+
+1. **Authentication provider** — real-provider integration deferred to
+   **P5**; P3-M1–M3 proceed against the `SessionVerifier` abstraction +
+   in-memory dev/test implementation; P3-M4 is buildable/testable with
+   the in-memory verifier; production readiness requires a real provider.
+   Provider *selection* remains an open decision resolved in P5.
+   Recorded: `multiplayer.md` §9.5/§14 #1; ADR-0009 rev. 2 (§4, Context,
+   constraint list); roadmap P3-M2/M4/P5 + cross-phase gates; overview
+   §8.2/§10.
+2. **Protobuf compiler** — at P3-M1 start pin the **latest stable**
+   `protoc`, record the exact version in the P3-M1 build documentation,
+   and enforce it in CI. No version selected in this stage. Recorded:
+   `multiplayer.md` §4.6/§14 #2; ADR-0003 (wiring-rules note); ADR-0006
+   D-2; roadmap P3-M1 scope.
+3. **Finished-game retention** — retain finished games **indefinitely**;
+   **no automatic archival or deletion**; manual archival only later if
+   operational evidence justifies it. Recorded: `multiplayer.md` §7.8/§14
+   #3; ADR-0005 §4 (inline note, no revision bump); overview §8.1;
+   roadmap P3-M3 scope.
+4. **Player color assignment** — the creator chooses White or Black;
+   **White is the default**; recorded consistently in the lifecycle
+   (§5.2), the command surface (§4.2 `CreateGame { color }`), and the
+   protocol envelope. Recorded: `multiplayer.md` §4.2/§5.2/§14 #4;
+   ADR-0006 D-1; roadmap P3-M1/M2 scope.
+5. **Invitation security** — adopt a separate high-entropy (≥128-bit
+   CSPRNG), **single-use invitation token**; `game_id` is the lookup
+   identifier, **not** the join secret; the token is distinct from the WS
+   transport ticket (§9.2). Normative definition added as
+   `multiplayer.md` **§9.6** (issuance on `CreateGame`, verification and
+   single-use consumption on `JoinGame`, hash-only persistence, raw value
+   never in logs/snapshots/events; invalid/reused ⇒ `NOT_AUTHORIZED` /
+   `invalid_invitation`). Shapes (the `InvitationToken` newtype in
+   `chess-models`, protocol fields) are defined at P3-M1; issuance /
+   verification / single-use logic lands in **P3-M2**; lobby integration
+   remains **P4**. Recorded: `multiplayer.md` §4.2/§4.3/§9.6/§10/§14 #5;
+   ADR-0003 (`InvitationToken` in `chess-models`); ADR-0006 D-3/D-5;
+   roadmap P3-M1/M2/M3/P4; overview domain model + §8.2.
+6. **Guest-session behavior** — dev/test sessions stay **in-memory**, not
+   persisted across restarts; seeded identities keep deterministic
+   `PlayerId` values; after a restart a client **re-authenticates with
+   its seeded credential** and resumes from durable game/seat state —
+   **automatic session recovery is not promised**. Recorded:
+   `multiplayer.md` §9.3/§14 #6; ADR-0009 rev. 2 (constraint 6);
+   roadmap P3-M2 scope + P3-M4 acceptance.
+7. **Operational limits** — production readiness requires conservative
+   WebSocket message-size caps, per-connection message/request rate
+   limits, and a maximum concurrent-connection count, enforced at the
+   **axum/server boundary**; thresholds are selected, documented, and
+   tested before production release (P3-M4 gate). No values invented in
+   this stage. Recorded: `multiplayer.md` §11.1/§14 #7; roadmap P3-M4
+   scope + owner gate + cross-phase rules.
+
+**ADR revision/status changes:** ADR-0003 → **rev. 3** (multiplayer rev.
+4 references, `InvitationToken`, protoc note); ADR-0006 → **rev. 4** (D-1
+message-set note, D-2 protoc policy, D-3 token bullet, new D-5);
+ADR-0009 → **rev. 2** (deferral approved, guest-session constraint,
+companion refs); ADR-0005 — inline retention note only, **no revision
+bump**; ADR-0001, 0004, 0008 unchanged. **All remain Proposed** — the
+2026-12-14 approval covers the §14 decisions, not the ADRs or the
+documents themselves. `multiplayer.md` → **rev. 4**;
+`implementation-roadmap.md` → **rev. 4**; `overview.md` → **rev. 4**.
+
+**Reconciled P3-M1 prerequisites:** P3-M1 requires **ADR-0003 rev. 3 +
+ADR-0006 rev. 4 approvals — both still Proposed**; the round-19 decision
+approvals do not substitute for them. Remaining approval dependencies:
+ADR-0001 (P3-M4), ADR-0005 rev. 2 (P3-M3), ADR-0009 rev. 2 (P3-M2),
+ADR-0008 (P6), and provider selection at P5.
+
+**Validation:** cross-reference sweep for stale `rev. 3`/`rev. 2` pointers
+to the revised documents (historical mentions in revision histories,
+milestone-mapping, and past rounds intentionally preserved); Markdown
+link targets verified; no source, manifest, migration, generated-file, or
+CI changes (`git status` limited to `docs/architecture/`). No tests were
+run — documentation-only change.
+
+**Files changed (round 19):** `docs/architecture/multiplayer.md`;
+`docs/architecture/implementation-roadmap.md`;
+`docs/architecture/overview.md`; `docs/architecture/platform-support.md`;
+`docs/architecture/decisions/0003-crate-layout.md`;
+`docs/architecture/decisions/0005-persistence.md`;
+`docs/architecture/decisions/0006-protocol-and-auth.md`;
+`docs/architecture/decisions/0009-auth-abstraction.md`;
+`docs/architecture/review-notes.md` (this section).
+
+**Round 19 complete. The Phase 2 architecture remains Proposed / pending
+explicit project-owner approval of the ADRs and documents; no
+implementation milestone was started or is authorized by this round.**
