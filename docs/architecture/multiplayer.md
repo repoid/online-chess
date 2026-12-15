@@ -1,11 +1,11 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
-> Status: **Proposed — rev. 5 (Stage 2.5 documentation reconciliation)**
-> (awaiting owner approval of the architecture as a whole; the seven §14
-> owner decisions were **approved 2026-12-14**; ADR-0003 rev. 3 and
-> ADR-0006 rev. 4 were **approved 2026-12-14**; **no implementation authorized
-> by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14)
+> Status: **Proposed — rev. 6 (Stage 2.6 protocol-contract consistency
+> review)** (awaiting owner approval of the architecture as a whole; the
+> seven §14 owner decisions were **approved 2026-12-14**; ADR-0003 rev. 3
+> and ADR-0006 rev. 4 were **approved 2026-12-14**; **no implementation
+> authorized by this document**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -16,7 +16,7 @@
 This document is the **single authoritative contract** for server-authoritative
 multiplayer (Phase 2 / roadmap P3–P4). It consolidates and supersedes the
 rev. 2 protocol, persistence, clock, and synchronization designs; the round
-history lives in [review-notes.md](review-notes.md) (rounds 3–19) and is not
+  history lives in [review-notes.md](review-notes.md) (rounds 3–25) and is not
 reproduced here. Where rev. 2 and this document disagree, **this document
 wins**; rev. 2 text that survived the consolidation is noted in §15.
 
@@ -29,6 +29,16 @@ in §9.6. It adds **no implementation**; the `.proto` definitions, generated
 code, and crate sources are untouched — the proposed additions (§4.2–§4.3)
 are contract text awaiting owner approval and the P3-M2 milestone that lands
 them.
+
+Rev. 6 is a **documentation-only protocol-contract consistency review**
+(Stage 2.6): it unifies the `CommandAck` contract (one ack per accepted
+command, every ack carrying `command_id` + authoritative `version`; §4.2–
+§4.4), moves `game_id` and `version` into the outer `GameEvent` envelope
+(§4.2, §6), specifies the **bearer** invitation-redemption model and the
+token **hashing contract** (§9.6), and pins the first-frame protocol-
+version validation sequence (§4.5). §14A proposals D-2/D-4/D-5 are updated
+**in place** and remain *proposed*; no `.proto` file, generated type,
+manifest, or application source changes.
 
 Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
@@ -53,7 +63,7 @@ protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence 
 | Persistence schema, invariants, retention | ADR-0005 rev. 2 + this doc §7 |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
-| Milestone sequencing & owner gates | implementation-roadmap.md rev. 5 |
+| Milestone sequencing & owner gates | implementation-roadmap.md rev. 6 (Stage 2.6: reference updated from rev. 5) |
 | Chess rules (legality, draws, reconstruction) | `chess-core` (ADR-0002) — never re-implemented here |
 
 ### 1.2 Statements superseded by this revision
@@ -79,7 +89,12 @@ approved, and does not start any milestone. Approval status is recorded in
 were approved 2026-12-14 (round 19) — recording them does not approve this
 document or any ADR as a whole. Rev. 5 adds a §14A of **proposed** owner
 decisions (protocol-gap resolutions and the P3-M2 token scope); those remain
-proposals until the owner approves them.
+proposals until the owner approves them. Rev. 6 (Stage 2.6) is a
+protocol-contract consistency review: it unifies the `CommandAck` contract,
+normalizes the `GameEvent` envelope, specifies the bearer invitation-
+redemption model and the token hashing contract, and pins the first-frame
+version-check sequence — the §14A D-2/D-4/D-5 proposals are updated **in
+place** and stay proposals until the owner approves them.
 
 ---
 
@@ -175,8 +190,8 @@ ClientMessage {
   protocol_version: Version { major: u32, minor: u32 }
   request_id:       string        // client-generated (UUID); echoed on ack/error; empty on unsolicited server messages
   command:          oneof Command {
-    CreateGame      { color: White | Black, ... }  // color: creator's choice; White default (§4.3, §14 #4)
-    JoinGame        { game_id, invitation_token }  // invitation_token: single-use join secret (§9.6)
+    CreateGame      { command_id, color: White | Black }  // color: creator's choice; White default (§4.3, §14 #4)
+    JoinGame        { game_id, invitation_token, command_id, expected_version }  // invitation_token: bearer join secret (§9.6)
     StartGame       { game_id, command_id, expected_version }
     MakeMove        { game_id, command_id, expected_version, uci: string }
     ClaimDraw       { game_id, command_id, expected_version, rule: ThreefoldRepetition | FiftyMove }
@@ -184,6 +199,7 @@ ClientMessage {
     CancelDrawOffer { game_id, command_id, expected_version }
     RespondDrawOffer{ game_id, command_id, expected_version, accept: bool }
     Resign          { game_id, command_id, expected_version }
+    CancelGame      { game_id, command_id, expected_version }  // §14A D-1 (proposed); lands at P3-M2 if approved
     RequestSync     { game_id, since_version: u64 }   // 0 = full snapshot
     Ping            { }
   }
@@ -194,8 +210,8 @@ ServerMessage {
   request_id:       string        // correlation; empty on unsolicited messages
   message:          oneof Message {
     ConnectionReady { connection_id, player_id, server_time }
-    CommandAck      { ... }        // per-command result, exactly one per command
-    GameEvent       { version: u64, event: oneof Event { ... } }
+    CommandAck      { ... }        // exactly one per accepted command (§4.4 ack table)
+    GameEvent       { game_id, version: u64, event: oneof Event { ... } }  // §4.4 event table
     Snapshot        { ... }        // §6.2 contents
     Error           { code, subcode, message, classification, current_version? }  // §10
     Pong            { }
@@ -207,25 +223,29 @@ Rules:
 
 - **Every mutating command** carries `command_id` (UUID, client-generated,
   unique per player per game) and `expected_version`. `CreateGame` carries
-  `command_id` only — there is no prior version to expect (documented
-  interpretation of "every mutating command"; creation is the sole exception
-  because no game exists yet).
+  `command_id` but no `expected_version` — creation is the sole exception
+  because no game exists yet; its ack reports `version = 0` (the creation
+  version, §6.1).
 - `CreateGame` accepts the creator's `color` (White | Black; **White
-  default** — owner-approved decision #4, §14). Its `CommandAck` returns the
-  new `game_id` **and** the single-use `invitation_token` (§9.6) — delivered
-  exactly once to the creator, never included in snapshots, `GameEvent`s, or
-  logs.
-- `JoinGame` requires a valid `invitation_token` for the target `game_id`;
-  invalid, consumed, or wrong-game tokens all fail identically with
+  default** — owner-approved decision #4, §14). Its `CommandAck::GameCreated`
+  returns the new `game_id` **and** the single-use `invitation_token` (§9.6) —
+  delivered exactly once to the creator, never included in snapshots,
+  `GameEvent`s, or logs.
+- `JoinGame` requires a valid bearer `invitation_token` for the target
+  `game_id`; invalid, consumed, or wrong-game tokens all fail identically with
   `NOT_AUTHORIZED` / `invalid_invitation` (§9.6, §10). The `game_id` alone is
   **not** a join secret.
 - `RequestSync` and `Ping` are non-mutating: no `command_id`, no
-  `expected_version`.
+  `expected_version`, and they never produce a `CommandAck` (§4.4).
 - Moves are **UCI strings** (e.g. `e2e4`, `e7e8q`). The server validates and
   translates via chess-core (§2 rule 3); clients never submit board state,
   only the move intent.
-- Exactly one `CommandAck` per command, sent to the issuing connection
-  (fire-and-forget is not used).
+- **Exactly one `CommandAck` per accepted command**, sent to the issuing
+  connection (fire-and-forget is not used). A command that is *rejected*
+  produces no ack — it produces an `Error` (§10 classification) — and a
+  same-payload `command_id` replay returns the **stored ack** (§8.2 steps 2,
+  5). Every ack carries the `command_id` it answers and the authoritative
+  post-command `version` (§4.4).
 - Unknown `oneof` variants client→server: `INVALID_COMMAND`, connection
   stays up (forward compatibility). Unknown variants server→client: client
   logs and skips.
@@ -252,23 +272,122 @@ invitation/joining** (share the single-use `invitation_token`, §9.6 — the
 `game_id` alone is **not** a join secret); lobby listing is a convenience
 extension.
 
-### 4.4 Move acceptance messages
+**Ack table (normative — Stage 2.6):** every mutating command receives
+**exactly one `CommandAck`** if accepted; a rejected command produces an
+`Error` instead (§10). Each ack carries the answering `command_id` and the
+authoritative `version` **after** the command's transition (§6.1); the
+payload variant adds whatever the command's result needs and nothing more.
 
-The authoritative record of an accepted move, carried by both the
-`CommandAck::MoveAccepted` (to the issuer) and `GameEvent::MoveApplied`
-(to subscribers):
+| Command | `CommandAck` variant | Payload beyond `command_id` + `version` |
+|---|---|---|
+| `CreateGame` | `GameCreated` | `game_id`, `invitation_token` (creator only, §9.6; `version = 0`) |
+| `JoinGame` | `CommandAccepted` | — |
+| `StartGame` | `CommandAccepted` | — |
+| `MakeMove` | `MoveAccepted` | `uci`, `san`, `fen` (§4.4) |
+| `ClaimDraw` (granted) | `DrawClaimResult` | `granted = true`, `reason` (§5.6) |
+| `ClaimDraw` (inadmissible) | `DrawClaimResult` | `granted = false`, `reason` — a processed command with a negative evaluation, **not** an error; `version` unchanged (§5.6) |
+| `OfferDraw` | `CommandAccepted` | — |
+| `CancelDrawOffer` | `CommandAccepted` | — |
+| `RespondDrawOffer` (accept) | `CommandAccepted` | game → `Finished(draw)`; `version` +1 |
+| `RespondDrawOffer` (decline) | `CommandAccepted` | offer cleared; no version bump beyond the accepted transition (§5.5) |
+| `Resign` | `CommandAccepted` | `version` +1 |
+| `CancelGame` (§14A D-1, if approved) | `CommandAccepted` | `version` +1; game → `Finished(cancelled)` |
+| `RequestSync` | *none* | answered by `Snapshot` (§6.2) |
+| `Ping` | *none* | answered by `Pong` |
+
+`CommandAccepted` is the generic variant (§14A D-2, *proposed*): no
+per-command ack variant is introduced beyond the three existing payload
+variants plus the generic one. Same-payload `command_id` replay ⇒ the stored
+ack is replayed unchanged (§8.2 steps 2, 5).
+
+### 4.4 Command acknowledgements, game events, and the move record
+
+**Ack contract (normative — Stage 2.6):**
+
+- **Exactly one `CommandAck` per accepted command**, delivered to the issuing
+  connection. Rejection ⇒ `Error` (§10), never an ack.
+- **Every ack identifies the command** it answers (`command_id`) — including
+  idempotent replay, which returns the stored ack byte-for-byte (§8.2).
+- **Every ack exposes the authoritative resulting game version** (§6.1) — the
+  post-transition version, so the issuing client can reconcile its optimistic
+  view without a resync.
+- Payload-carrying variants: `GameCreated` (creation result + join secret),
+  `MoveAccepted` (move record, below), `DrawClaimResult` (granted/inadmissible
+  evaluation). All others use the generic `CommandAccepted { command_id,
+  version }` (§14A D-2, *proposed*).
+
+**Event envelope (normative — Stage 2.6):** `GameEvent` carries its
+identity in the **outer envelope**, not in the payload:
+
+```text
+GameEvent {
+  game_id:   GameId   // the game this event belongs to
+  version:   u64      // authoritative post-transition version (§6.1)
+  event:     oneof Event { ... }  // payload variant
+}
+```
+
+- `game_id` is **envelope-level**: every `GameEvent` belongs to exactly one
+  game, and subscriptions are keyed by `(game_id, player_id)` (§5.2, §6.4),
+  so the routing identity is a property of the envelope, not of each payload.
+  Payload variants no longer carry their own `game_id`.
+- `version` lives **only** in the outer envelope. A payload that also carried
+  a version (the current `MoveApplied.version`) would allow the two to
+  disagree; the envelope is the single source (§6.1: "one counter, one
+  meaning, carried on every event, ack, and snapshot"). The reserved field
+  number is not reused (§4.5 rule 1).
+- Event payloads identify the **actor and the transition** (who did what),
+  never routing or versioning.
+
+**Event set** (current: `MoveApplied`; the lifecycle variants below are
+**proposed** by §14A D-2 and land additively at P3-M2 if approved — §4.5
+rule 3):
+
+| Variant | Actor fields | Published when |
+|---|---|---|
+| `MoveApplied` | `command_id`, `uci`, `san`, `fen` (§4.4 move record) | accepted move applied (incl. chess-rule terminal transitions; the `result` is read from the subsequent snapshot) |
+| `GameCreated` | `creator_player_id`, `color` | creator takes the first seat |
+| `GameJoined` | `player_id`, `color` | second seat filled; `WaitingForPlayers` → `Ready` |
+| `GameStarted` | — | `Ready` → `Active` |
+| `GameCancelled` | `cancelled_by` | D-1 cancellation accepted |
+| `GameResigned` | `resigned_by`, `result` | resignation accepted |
+| `DrawOffered` | `offerer_player_id` | offer created (§5.5) |
+| `DrawOfferCancelled` | `offerer_player_id` | offeror cancels |
+| `DrawOfferResponded` | `accepted` | response recorded (accept ⇒ `Finished(draw)`) |
+| `DrawClaimGranted` | `rule` | claim evaluated granted (§5.6) |
+
+`GameResultChanged` is deliberately **not** proposed: every terminal variant
+above already carries (or implies) its outcome, and the authoritative
+`result` is always readable from the snapshot at the event's `version`.
+`GameCreated` as an event does not duplicate `CommandAck::GameCreated` — the
+ack is the creator's private result (it carries the invitation token); the
+event is the broadcast seat transition (it carries **no** invitation token).
+
+**Move record.** The authoritative record of an accepted move, carried by
+both the `CommandAck::MoveAccepted` (to the issuer) and the
+`GameEvent::MoveApplied` payload (to subscribers):
 
 ```text
 MoveAccepted / MoveApplied {
   command_id: uuid     // echoes the client's idempotency key
-  version:    u64      // authoritative game version AFTER the move
   uci:        string   // as validated by the server
   san:        string   // derived by the server via chess-core (display only)
   fen:        string   // resulting authoritative position
 }
 ```
 
+The ack additionally carries `version` (§4.4 ack contract); on the event,
+`version` is the **envelope's** version (same number — the event's envelope
+version *is* the post-move version). `MoveApplied` keeps its `command_id`
+field: an event may be observed by a subscriber that never issued the
+command, so the ack correlation travels with the event.
+
 SAN is **display data**; the durable authoritative move record is UCI (§7.5).
+
+**Envelope normalization lands at P3-M2** with the 1.0 → 1.1 minor bump
+(§14A D-2): `game-server` is new in P3-M2, no deployed client or server
+exists, and the `MoveApplied.version` field number is reserved rather than
+reused (§4.5 rule 1).
 
 ### 4.5 Versioning and compatibility rules (normative)
 
@@ -283,6 +402,36 @@ SAN is **display data**; the durable authoritative move record is UCI (§7.5).
    UNSUPPORTED)` and closes the connection. Minor-version skew is tolerated
    (additive fields ignored by the older side).
 5. Unknown fields are ignored on both directions (Protobuf default).
+6. **First-frame sequence (normative — Stage 2.6, §14A D-4):** the
+   connection opens as: upgrade (subprotocol + ticket authentication, §9.2 —
+   the principal is already resolved before any frame exists) → the server
+   queues `ConnectionReady` as the **first `ServerMessage`** → the client's
+   first frame is a `ClientMessage` carrying `protocol_version`. The server
+   validates the envelope version **after upgrade-time authentication and
+   before any command processing**, in this order:
+   1. **Undecodable first frame** (not valid `ClientMessage` bytes) ⇒ close
+      the connection; no `Error` is sent (the frame carries no `request_id`
+      to correlate, and a malformed frame must not be trusted enough to
+      generate one).
+   2. **Absent `protocol_version`** ⇒ treated as major 0 ⇒ mismatch (rule
+      below).
+   3. **Major mismatch** ⇒ `Error(PROTOCOL_VERSION_UNSUPPORTED,
+      major_mismatch)` + close. No command is processed; the connection is
+      terminal (§10).
+   4. **Major match + minor mismatch** ⇒ **accepted**; the server processes
+      the minor features it knows and logs the skew informationally. No
+      separate negotiation round-trip exists — the version fields ride on
+      every frame.
+   5. **Decodable, version-valid frame** ⇒ normal processing begins (§4.2
+      rules; §8.2 pipeline).
+7. **Pre-`ConnectionReady` application frames:** a client may send an
+   application command before it has read `ConnectionReady` (e.g. a fast
+   client that pipelines its first command with its upgrade response). The
+   frame is validated and processed normally — upgrade-time authentication
+   already established the principal, so no unvalidated command can execute
+   before compatibility is checked — and `ConnectionReady` still precedes the
+   command's ack on the wire. The **client contract** nonetheless forbids
+   this: a client waits for `ConnectionReady` before sending anything (§6.6).
 
 ### 4.6 Protobuf tooling decision
 
@@ -506,11 +655,11 @@ Snapshot {
 Client contract (normative):
 
 - Track `last_applied_version`.
-- `GameEvent` with `version == last_applied + 1` ⇒ apply, advance.
-- `GameEvent` with `version > last_applied + 1` ⇒ **gap** ⇒ `RequestSync`
-  for a fresh snapshot.
-- `GameEvent` with `version <= last_applied` ⇒ duplicate/stale ⇒ **discard**
-  (idempotent).
+- `GameEvent` with envelope `version == last_applied + 1` ⇒ apply, advance.
+- `GameEvent` with envelope `version > last_applied + 1` ⇒ **gap** ⇒
+  `RequestSync` for a fresh snapshot.
+- `GameEvent` with envelope `version <= last_applied` ⇒ duplicate/stale ⇒
+  **discard** (idempotent).
 - `Snapshot` ⇒ replace local state, set `last_applied = version`.
 - `Error(STALE_VERSION)` ⇒ `RequestSync` (the error carries
   `current_version` to help, but the client always re-syncs from a
@@ -518,6 +667,9 @@ Client contract (normative):
 - Optimistic moves: the client may apply locally and predict `version+1`;
   `CommandAck::MoveAccepted` confirms/corrects; on rejection the optimistic
   move rolls back to server state.
+
+The version compared here is the **`GameEvent` envelope's** `version`
+(§4.4) — payloads never carry a competing version number.
 
 ### 6.3 Snapshot/subscription race — mechanism (normative)
 
@@ -553,8 +705,12 @@ loses nothing durable — the client resyncs by version gap on reconnect.
   by connection. Each subscription holds the set of that player's live
   connections (browser tabs, desktop, mobile).
 - On a committed transition, the server builds one `GameEvent` at the new
-  version and delivers it to **every connection of every subscription** of
-  that game. All of a player's devices receive the same event stream.
+  version — **envelope `{ game_id, version, event }`** (§4.4), the payload
+  carrying only actor/transition fields — and delivers it to **every
+  connection of every subscription** of that game. All of a player's devices
+  receive the same event stream. Because the envelope carries `game_id`,
+  routing and versioning are identical for every payload variant and every
+  subscription.
 - Disconnect removes one connection from the subscription; the subscription
   survives while ≥1 connection remains. When the last device disconnects the
   subscription is dropped — state changes while nobody is connected are
@@ -563,6 +719,10 @@ loses nothing durable — the client resyncs by version gap on reconnect.
 - A reconnecting player's new connection joins the same subscription; there
   is no "replace the old connection" rule (multi-device is legal), and no
   `replaced` event (superseded rev. 2 §4.3).
+- The event envelope is **assembled at the fan-out boundary**: each
+  subscription's delivery is one encoded `ServerMessage` wrapping the shared
+  `GameEvent` envelope, so no per-connection duplication of `game_id` or
+  `version` occurs.
 
 ### 6.5 Why no durable `game_events` table initially
 
@@ -1119,6 +1279,30 @@ not by the `game_id`:
   creator only. It is never included in snapshots, `GameEvent`s, lobby
   listings, or logs (log redaction applies, same hygiene as the §9.2
   tickets).
+- **Bearer redemption (normative — Stage 2.6):** the token is a
+  **bearer credential bound to its `game_id` and the remaining seat** —
+  *possession* authorizes an otherwise eligible authenticated **unseated**
+  player to claim the designated seat. It is **not** bound to a recipient
+  `PlayerId`: issuance happens at `CreateGame`, before any invitee exists,
+  and the wire format has no recipient field — binding it to a player would
+  require recipient identification at issuance, a protocol change, and
+  re-issuance on every recipient change. The product requirement is the
+  join *link* (P4 lobby / shared invite): whoever holds the link joins.
+  Consequences of the bearer model, stated precisely:
+  - The presenting player must be **authenticated** (§9.4 — the principal
+    comes from the upgrade-time verification, never from the token) and
+    **unseated**; the token claims the seat its game leaves free (the
+    creator's chosen color determines which seat remains, §5.2).
+  - **Wrong-seat behavior:** "wrong seat" is not a distinct rejection —
+    there is exactly one free seat while the game is `WaitingForPlayers`, so
+    any eligible unseated player takes it. A token presented by an
+    **already-seated** player, or when the game has **two seats**, is
+    rejected by the ordinary seat rules (`SEAT_TAKEN` / `GAME_FULL` /
+    lifecycle `GAME_NOT_ACTIVE`), not by `invalid_invitation`; the token
+    stays valid (no consumption on failed seat assignment, below).
+  - A token presented by an **authenticated but not-yet-seated** player of a
+    *different* game ⇒ `invalid_invitation` (no oracle, below) — the binding
+    is to the game, not to the player.
 - **Verification:** `JoinGame` requires a valid token for the target
   `game_id`. Unknown, consumed, or expired tokens, and tokens presented for
   a different game, all produce the **same** error — `NOT_AUTHORIZED` with
@@ -1130,6 +1314,30 @@ not by the `game_id`:
   `WaitingForPlayers` and the token is unconsumed. An independent TTL or a
   revocation mechanism is a future refinement; neither would change the
   protocol shape.
+- **Hashing contract (normative — Stage 2.6):** the token is stored and
+  compared as a **fixed-size digest, never as plaintext**:
+  - **Generation:** 32 random bytes (256 bits, §14A D-5) from a CSPRNG.
+  - **Wire representation:** the token's raw 32 bytes are **URL-safe
+    base64-encoded without padding** for shareable join links (§14A D-5);
+    the `JoinGame` wire field stays a string (§4.2) — the encoding is a
+    transport representation of the same value, not a second token.
+  - **Stored/compared value:** **SHA-256** over the **raw 32 token bytes**
+    (the decoded value — *not* the base64 string, so encoding choices never
+    change the digest), stored as a fixed 32-byte digest.
+  - **Domain separation:** the digest input is the UTF-8 prefix
+    `"chess.invitation-token.v1"` concatenated with the raw 32 bytes, so a
+    token digest can never collide with (or be forged from) a digest of
+    another 32-byte secret under the same hash function. The prefix is part
+    of the hashing contract; changing it changes stored digests.
+  - **Why not a slow password hash (argon2/bcrypt):** those defend *low-
+    entropy human-chosen* secrets against offline guessing. This token is
+    256 bits of uniform CSPRNG entropy — infeasible to guess or brute-force
+    by construction — so a plain SHA-256 digest is sufficient and cheaper;
+    the digest exists to keep *stored/compared* values and any accidental
+    leak (backup, log line) from exposing the plaintext, not to slow
+    attackers down. The same §9.2-ticket hygiene applies: the raw value is
+    never persisted, logged, or echoed in errors (redaction audit, §14A
+    D-5).
 - **Rev. 5 clarification (P3-M2 scope, §14A proposal D-5):** "expired" means
   **lifecycle-bound invalidation** — the game left `WaitingForPlayers`
   (joined, cancelled, or finished) — and there is **no independent TTL** at
@@ -1146,8 +1354,9 @@ not by the `game_id`:
   **Durable** hash-only persistence (migration + repository) is P3-M3
   (§7.8; roadmap P3-M3). P3-M2 introduces no persistence mechanism of its
   own and no Redis.
-- **Persistence (P3-M3):** tokens are stored **hashed only**, never in
-  plaintext; the exact storage shape is an additive P3-M3 schema detail.
+- **Persistence (P3-M3):** tokens are stored **hashed only** per the
+  hashing contract above (SHA-256, domain-separated, 32-byte digest); the
+  exact storage shape is an additive P3-M3 schema detail.
 - **Rev. 5 (P3-M2 scope, §14A proposal D-5):** randomness is **256 bits**
   (recommendation; the contract floor stays ≥128 bits), encoded **URL-safe**
   for shareable join links; issuance and verification use the approved
@@ -1534,46 +1743,64 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   interpretation is an approved owner decision, and the event set cannot
   express the §5.3 application outcomes or seat lifecycle to subscribers.
 - **Proposed resolution:**
-  - **Acks:** record the empty-ack interpretation **normatively** in §4.3 —
-    every mutating command that needs no additional payload acks via the
-    generic `CommandAccepted { command_id, version }` variant (added to
-    `CommandAck`); `CreateGame`, `MakeMove`, and `ClaimDraw` keep their
-    payload-carrying variants. No per-command ack variants are introduced
-    beyond the three existing ones plus the generic one.
+  - **Acks:** record the empty-ack interpretation **normatively** in the §4.3
+    command table and §4.4 ack table — every mutating command that needs no
+    additional payload acks via the generic `CommandAccepted { command_id,
+    version }` variant (added to `CommandAck`); `CreateGame`, `MakeMove`, and
+    `ClaimDraw` keep their payload-carrying variants. No per-command ack
+    variants are introduced beyond the three existing ones plus the generic
+    one. **Stage 2.6 refinement (§4.4):** every ack — generic or
+    payload-carrying — carries `command_id` and the post-transition
+    authoritative `version`; `GameCreated` and `DrawClaimResult` gain both
+    fields (additive oneof field additions ⇒ the same 1.0 → 1.1 minor bump
+    that carries the event variants below); rejections never ack (they ack
+    with `Error`, §10); a same-payload replay returns the **stored ack**
+    (§8.2 steps 2, 5).
   - **Events:** add the lifecycle/state variants needed by P3-M2 (all
-    additive oneof variants, §4.5 rule 3):
-    - `GameCreated { game_id, creator_player_id, color, version }`
+    additive oneof variants, §4.5 rule 3). **Envelope identity (Stage 2.6,
+    §4.2/§4.4):** `game_id` and the authoritative `version` live **only** in
+    the outer `GameEvent` envelope; payload variants carry actor and
+    transition fields only, and the fan-out boundary assembles the envelope
+    (§6.4) — no per-event duplication of `game_id`/`version`.
+    - `GameCreated { creator_player_id, color }`
       (seat lifecycle — the creator taking a seat)
-    - `GameJoined { game_id, player_id, color, version }` (second seat
+    - `GameJoined { player_id, color }` (second seat
       filled; the game moves `WaitingForPlayers` → `Ready`)
-    - `GameStarted { version }` (`Ready` → `Active`)
-    - `GameCancelled { game_id, cancelled_by, version }` (from D-1)
-    - `GameResigned { game_id, resigned_by, result, version }`
-    - `DrawOffered { game_id, offerer_player_id, version }`
-    - `DrawOfferCancelled { game_id, offerer_player_id, version }`
-    - `DrawOfferResponded { game_id, accepted, version }`
+    - `GameStarted` (`Ready` → `Active`)
+    - `GameCancelled { cancelled_by }` (from D-1)
+    - `GameResigned { resigned_by, result }`
+    - `DrawOffered { offerer_player_id }`
+    - `DrawOfferCancelled { offerer_player_id }`
+    - `DrawOfferResponded { accepted }`
       (agreed draw ⇒ `Finished/draw`)
-    - `DrawClaimGranted { game_id, rule, version }` (granted claim ⇒
+    - `DrawClaimGranted { rule }` (granted claim ⇒
       `Finished/draw`)
-    - `GameResultChanged { result, version }` — **not** needed separately:
+    - `GameResultChanged` — **not** needed separately:
       every outcome above already carries its terminal result; the variant
       is deliberately **not** proposed.
-  - `MoveApplied` keeps its current fields (`command_id`, `version`, `uci`,
-    `san`, `fen`).
+  - `MoveApplied` keeps its move-record fields (`uci`,
+    `san`, `fen`, `command_id`); its payload-level `version` field is
+    **reserved** — the authoritative version is the envelope's (§4.2/§4.4),
+    the field is not reused for anything else.
 - **Compatibility:** all additions are **new oneof variants with fresh field
   numbers** — additive ⇒ **minor** protocol bump (1.0 → 1.1) when P3-M2
-  lands them. `GameCreated` as an event does not duplicate the
-  `CommandAck::GameCreated` (the ack is the creator's private result; the
-  event is the broadcast seat transition) — the shapes differ accordingly
-  (event carries no invitation token).
-- **Affected documents / criteria:** this doc §4.3 (ack table), §4.4/§6.1
-  (event set), roadmap P3-M2 (event set + client-state tests), ADR-0006
-  D-1 at its next revision.
+  lands them (this includes the Stage 2.6 ack fields: `command_id` +
+  `version` added to `GameCreated`/`DrawClaimResult`, and `version`
+  reserved-not-read in `MoveApplied`'s payload). `GameCreated` as an event
+  does not duplicate the `CommandAck::GameCreated` (the ack is the creator's
+  private result; the event is the broadcast seat transition) — the shapes
+  differ accordingly (event carries no invitation token).
+- **Affected documents / criteria:** this doc §4.3 (command table + ack
+  table), §4.4 (ack contract + envelope), §6.1/§6.4 (event set, fan-out),
+  roadmap P3-M2 (event set + ack-shape tests + client-state tests),
+  ADR-0006 D-1 at its next revision.
 - **Approval status:** **proposed** — the named-set-only interpretation was
   a round-22 implementation note. **Recommendation: adopt both.** Acks
   without a generic variant leave six accepted commands with no
-  distinguishable ack; events without the variants above leave subscribers
-  unable to react to any outcome except a move.
+  distinguishable ack, and acks without `command_id`/`version` leave the
+  client unable to correlate an ack or trust its version (§4.4); events
+  without the variants above leave subscribers unable to react to any
+  outcome except a move.
 
 ### D-3. Deferred domain types (`GameSummary`, `GameRecord`, `ConnectionId`)
 
@@ -1607,25 +1834,45 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   (P3-M2)" as an implementation note. The negotiated values are not pinned
   anywhere and the pre-`ConnectionReady` behavior is unspecified.
 - **Proposed resolution:** pin the current values **major = 1, minor = 0**;
-  negotiation is **per-frame, before any command processing** but **after
-  upgrade-time authentication** (the upgrade already resolved the principal;
-  a version check does not authenticate):
-  - Server: on the first client frame, major mismatch ⇒ `Error
-    (PROTOCOL_VERSION_UNSUPPORTED, major_mismatch)` + close; minor mismatch
-    ⇒ accepted with an informational log (the server processes the minor
-    features it knows). Subsequent frames are version-checked the same way.
-  - Client: sends its version on the first frame; may send after a
-    mid-session upgrade **before** `ConnectionReady` — the server accepts
-    the frame and queues it until the connection is ready.
+  validation is **per-frame, after upgrade-time authentication and before
+  any command processing** (the upgrade already resolved the principal; a
+  version check does not authenticate). The full first-frame sequence is
+  pinned normatively in §4.5 rules 6–7 (Stage 2.6); this decision records
+  the same ordering:
+  - **Undecodable first frame** (not a valid Protobuf `ClientMessage`):
+    close immediately, **no `Error`** — there is no `request_id` to
+    correlate with and a malformed frame is not trusted enough to parse.
+  - **Absent `protocol_version`** on the first frame: treated as **major 0**
+    ⇒ mismatch (no silent default).
+  - **Major mismatch:** `Error (PROTOCOL_VERSION_UNSUPPORTED,
+    major_mismatch)` + close; terminal (§10). Subsequent frames are
+    version-checked the same way.
+  - **Major match + minor mismatch:** **accepted** — the server processes
+    the minor features it knows and logs the skew informationally; no
+    negotiation round-trip.
+  - **Decodable + version-valid frame:** normal command processing (§4.2
+    rules, §8.2 pipeline) — no application command executes before
+    compatibility is validated, because the check sits ahead of the
+    pipeline itself.
+  - **Pre-`ConnectionReady` application frame:** upgrade-time authentication
+    has already established the principal, so a valid application frame
+    sent before the client reads `ConnectionReady` is **validated and
+    processed normally** — nothing is queued, and no unvalidated command
+    enters the pipeline. `ConnectionReady` still precedes the ack on the
+    wire; the ordering guarantee that is *not* server-enforced is the
+    client contract — a client waits for `ConnectionReady` before sending
+    anything (§4.5 rule 7, §6.6).
   - A client that only supports major 1 talks to the server with no
     renegotiation handshake — the version fields are carried on every frame,
     so no separate negotiation round-trip exists.
 - **Compatibility:** none — the mechanism already exists in the wire format;
   this pins the values and the behavior. Any future additive change is a
   minor bump (1.x); a breaking change is major 2.
-- **Affected documents / criteria:** this doc §4.5, roadmap P3-M2 (version
-  check + close behavior tests), ADR-0006 D-1 at its next revision.
-- **Approval status:** **proposed** (pins existing wire-format behavior).
+- **Affected documents / criteria:** this doc §4.5 (rules 6–7), roadmap
+  P3-M2 (version check + close behavior tests, incl. the undecodable-frame
+  and absent-version cases), ADR-0006 D-1 at its next revision.
+- **Approval status:** **proposed** (pins existing wire-format behavior;
+  §4.5 rules 6–7 state the same ordering normatively as of Stage 2.6).
   **Recommendation: adopt** — pinning major 1 / minor 0 and the
   post-authentication, per-frame check closes the last unspecified protocol
   behavior without new wire format.
@@ -1640,17 +1887,36 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   failed-assignment/concurrency test matrix were all unspecified.
 - **Proposed resolution (bounded P3-M2 scope):**
   - **Entropy:** ≥128 bits CSPRNG floor (contract, §9.6); **recommend 256
-    bits** for issuance (no documented constraint justifies the floor).
-  - **Representation:** URL-safe base64 (no padding) or base62 for shareable
-    join links; the `JoinGame` wire field stays a string (§4.2).
+    bits** for issuance (no documented constraint justifies the floor); the
+    §9.6 hashing contract (Stage 2.6) specifies **32 random bytes (256
+    bits)** from a CSPRNG.
+  - **Representation:** **URL-safe base64 without padding** for shareable
+    join links (§9.6, Stage 2.6); the `JoinGame` wire field stays a string
+    (§4.2) — the wire-format token shape is unchanged (approved §14 #5).
   - **Storage boundary:** P3-M2 defines and enforces the **hash-only storage
     boundary shape** — the persistence-facing layer stores and compares
-    hashes only (in-memory dev/test store keeps hashes only). **Durable**
-    hash-only persistence (migration + repository) is **P3-M3**; P3-M2 adds
-    no persistence mechanism and no Redis.
-  - **Binding:** the token is bound to its `game_id` and the seat/join
-    operation; presented for a different game ⇒ `invalid_invitation` (§9.6,
-    no oracle).
+    **SHA-256 digests over the raw 32 decoded token bytes**, under the
+    fixed domain-separation prefix `"chess.invitation-token.v1"` (32-byte
+    stored digest; §9.6, Stage 2.6); no plaintext column, no plaintext in
+    logs or errors. The in-memory dev/test store keeps hashes only.
+    **Durable** hash-only persistence (migration + repository) is **P3-M3**;
+    P3-M2 adds no persistence mechanism and no Redis. A slow password hash
+    (argon2/bcrypt) is **not** used: the input is uniformly random 256-bit
+    entropy, not a human-chosen secret, so there is nothing to brute-force
+    (§9.6).
+  - **Binding — bearer, game + seat (§9.6, Stage 2.6):** the token is a
+    **bearer join secret** bound to its `game_id` and the seat/join
+    operation; *possession* authorizes an otherwise eligible authenticated
+    **unseated** player to claim the seat the game leaves free (the creator's
+    chosen color decides which, §5.2). Binding is **not** to a recipient
+    `PlayerId` — issuance at `CreateGame` precedes any invitee and the wire
+    format has no recipient field. Wrong-seat is **not a distinct
+    rejection**: while `WaitingForPlayers` there is exactly one free seat,
+    so any eligible unseated presenter takes it; a presenter already seated
+    (or two seats taken) hits the ordinary seat rules (`SEAT_TAKEN` /
+    `GAME_FULL` / lifecycle `GAME_NOT_ACTIVE`), and a **failed seat
+    assignment does not consume a valid token**. Presented for a *different*
+    game ⇒ `invalid_invitation` (§9.6, no oracle).
   - **Single-use / atomicity:** consumption is atomic **with successful seat
     assignment** (§8.2 critical section): a join that fails validation or
     fails seat assignment must **not** consume a valid token; concurrent
@@ -1670,7 +1936,9 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
     both paths without cross-consumption.
   - **Test matrix (P3-M2 acceptance):** invalid (unknown) / expired
     (lifecycle-bound) / replayed (second use) / wrong-game / wrong-seat
-    (presenting player not the one being seated) / failed-assignment (token
+    (already-seated presenter ⇒ ordinary seat rules, token survives;
+    unseated non-recipient presenter ⇒ takes the free seat — bearer
+    semantics) / failed-assignment (token
     survives) / concurrent-consumption (exactly one winner).
   - **Boundaries:** approved in-memory dev/test infrastructure only
     (§9.3); durable hash persistence → P3-M3; real auth provider → P5;
@@ -1679,12 +1947,14 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
 - **Compatibility:** none — no wire-format change (the `JoinGame
   invitation_token` string field exists since P3-M1); this bounds the
   server-side application logic.
-- **Affected documents / criteria:** this doc §9.6 (rev. 5 clarifications),
-  roadmap P3-M2 (scope + acceptance criteria + test matrix), ADR-0005
-  §persistence-boundary note at P3-M3.
+- **Affected documents / criteria:** this doc §9.6 (rev. 5 clarifications;
+  rev. 6 bearer-redemption model + hashing contract), roadmap P3-M2 (scope
+  + acceptance criteria + test matrix), ADR-0005 §persistence-boundary note
+  at P3-M3.
 - **Approval status:** **partially approved** — the token's *shape and
   existence* are owner-approved (§14 decision #5, 2026-12-14); the
-  P3-M2 *scope* items above are **proposed**. **Recommendation: adopt all**
+  P3-M2 *scope* items above (bearer binding, hashing contract, test
+  matrix) are **proposed**. **Recommendation: adopt all**
   — they close every gap the directive listed without touching the wire
   format or adding persistence.
 
@@ -1735,3 +2005,27 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   its approval status and compatibility implications. Roadmap updated to
   rev. 5 in lockstep (P3-M2/M3 scope + acceptance, revision history,
   cross-phase rules). Round history: review-notes.md rounds 3–19 + Stage 2.5.
+- **rev. 6** (this document, 2026-12-14) — **Stage 2.6 protocol-contract
+  consistency review (documentation only; proposals).** No production code,
+  `.proto`, generated protocol code, or manifest changed. Changes: §1.1
+  authority map (roadmap → rev. 6); new **§4.4 ack contract** — exactly one
+  ack per accepted command, every ack carrying `command_id` +
+  post-transition `version`; `GameCreated`/`DrawClaimResult` gain both
+  fields (additive ⇒ 1.0 → 1.1 bump with the D-2 event set); rejected
+  commands ack with `Error`; same-payload replay returns the **stored ack**
+  (§4.2/§8.2); **§4.2 `GameEvent` envelope** carries `game_id` + `version`,
+  payloads carry actor/transition fields only (§6.2/§6.4 fan-out boundary);
+  **§4.5 rules 6–7** pin the first-frame validation sequence (undecodable
+  frame ⇒ close with no `Error`; absent version ⇒ major 0; major mismatch ⇒
+  terminal `PROTOCOL_VERSION_UNSUPPORTED`; minor mismatch accepted; pre-
+  `ConnectionReady` frame processed, client contract forbids it);
+  **§9.6** specifies **bearer** invitation redemption (bound to game +
+  remaining seat; wrong-seat = ordinary seat rules, token not consumed on
+  failed assignment) and the **hashing contract** (32 random bytes,
+  URL-safe base64 without padding, SHA-256 over the raw decoded bytes under
+  the `"chess.invitation-token.v1"` domain-separation prefix); **§14A D-2 /
+  D-4 / D-5 updated in place** — ack + event fields, first-frame ordering,
+  bearer binding + hashing — all still *proposed*. Roadmap → rev. 6 in
+  lockstep (P3-M2/M3 scope + acceptance, cross-phase rules, revision
+  history). **Proposed — pending owner approval; no implementation
+  authorized.** Round history: review-notes.md rounds 3–25.

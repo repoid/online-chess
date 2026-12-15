@@ -6,9 +6,9 @@
   ADR revision itself has not received separate approval; the P3-M2
   architecture-decision gate is still open)
 - **Date:** 2026-12-13 (rev. 2: 2026-12-14)
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 5 §9 (normative),
-  §14 (owner decisions, approved 2026-12-14), §14A (Stage 2.5 proposals —
-  *not* owner-approved); [ADR-0006](0006-protocol-and-auth.md) rev. 4
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 6 §9 (normative),
+  §14 (owner decisions, approved 2026-12-14), §14A (Stage 2.5 proposals,
+  updated in place by Stage 2.6 — *not* owner-approved); [ADR-0006](0006-protocol-and-auth.md) rev. 4
   D-2/D-3/D-5 (protocol-side consequences, **Approved 2026-12-14**).
 
 ## Context
@@ -169,3 +169,11 @@ know which was used.
   (§9 normative; §14A proposals noted as not owner-approved). No
   technical content changed; no revision bump. Recorded in review-notes
   round 24.
+- **Rev. 2 note (2026-12-14, Stage 2.6):** companion ref updated to
+  `multiplayer.md` rev. 6 (§9.6 bearer invitation redemption + hashing
+  contract; §4.5 rules 6–7 first-frame sequence; §14A D-5 updated in
+  place — all still proposed). The `SessionVerifier`/`AuthProvider`
+  abstraction and upgrade-time auth are unchanged; the invitation-token
+  hashing contract in §9.6 is the *token* side (P3-M2 scope), not the
+  session/transport side this ADR governs. No technical content changed;
+  no revision bump. Recorded in review-notes round 25.

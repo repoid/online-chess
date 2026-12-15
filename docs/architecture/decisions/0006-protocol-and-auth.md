@@ -11,10 +11,11 @@
   per-session ack cache, and concrete auth mechanisms (Argon2id, session
   cookies, JWT discussion); rev. 3 (2026-12-13): Protobuf mandated for
   Phase 2. Neither is authoritative; rev. 4 is.
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 5 §4 (protocol),
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 6 §4 (protocol),
   §6 (sync), §8 (idempotency), §9 (auth), §10 (errors) — the authoritative
-  contract (rev. 5: Stage 2.5 documentation reconciliation; rev. 4's
-  owner-approved decisions preserved). [ADR-0009](0009-auth-abstraction.md) rev. 2 for the auth
+  contract (rev. 6: Stage 2.6 protocol-contract consistency review; rev. 5:
+  Stage 2.5 documentation reconciliation; rev. 4's owner-approved decisions
+  preserved). [ADR-0009](0009-auth-abstraction.md) rev. 2 for the auth
   abstraction. Generated wire types live in `chess-protocol` (ADR-0003
   rev. 3).
 
@@ -23,7 +24,7 @@
 Two entry paths reach game state: Dioxus server functions and the game
 WebSocket. rev. 2 resolved the ticket-auth contradiction and pinned sequence
 semantics on a JSON envelope model. Phase 2 consolidation
-(`multiplayer.md` rev. 5; introduced at rev. 4) replaces that model:
+(`multiplayer.md` rev. 6; introduced at rev. 4) replaces that model:
 
 - **Wire format:** binary **Protobuf** (`ClientMessage`/`ServerMessage` oneofs),
   not JSON envelopes.
@@ -217,7 +218,17 @@ semantics on a JSON envelope model. Phase 2 consolidation
   separately; the rev. 4 + Approval entries together record that rev. 4
   superseded revs. 2–3 and that **rev. 4 was approved the same day**.
   No status changed — the ADR remains **Approved at rev. 4**. The
-  `multiplayer.md` companion reference was updated to rev. 5 (Stage 2.5
-  documentation reconciliation; §14A D-1…D-5 are *proposed* owner
-  decisions and do not amend this ADR until approved). Recorded in
-  review-notes round 24.
+   `multiplayer.md` companion reference was updated to rev. 5 (Stage 2.5
+   documentation reconciliation; §14A D-1…D-5 are *proposed* owner
+   decisions and do not amend this ADR until approved). Recorded in
+   review-notes round 24.
+- **Rev. 4 note (2026-12-14, Stage 2.6):** the `multiplayer.md`
+   companion reference was updated to rev. 6 (Stage 2.6 protocol-contract
+   consistency review — ack contract §4.4, `GameEvent` envelope §4.2,
+   first-frame sequence §4.5 rules 6–7, bearer invitation redemption +
+   hashing contract §9.6, §14A D-2/D-4/D-5 updated in place). None of
+   these amends this ADR: §4's wire format and this ADR's decisions are
+   unchanged, and the Stage 2.6 ack/event fields are *proposed* D-2 items
+   (additive 1.0 → 1.1 minor bump at P3-M2) that would revise this ADR
+   only with owner approval. No status change — **Approved at rev. 4**.
+   Recorded in review-notes round 25.

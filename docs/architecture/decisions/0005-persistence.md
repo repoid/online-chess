@@ -5,11 +5,12 @@
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 5 §7
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 6 §7
   (persistence), §8 (transactions/idempotency), §13 (exclusions). Where this
   ADR and `multiplayer.md` disagree, `multiplayer.md` wins. (Stage 2.5:
   the header previously cited rev. 4 while the Context below cited rev. 3;
-  both now cite the current contract rev. 5. No technical content changed.)
+  both now cite the current contract rev. 5; Stage 2.6: rev. 5 → rev. 6.
+  No technical content changed.)
 
 ## Context
 
@@ -18,7 +19,7 @@ ordered move history, and command records (idempotency). Verified: sqlx 0.9
 workspace dependency. The project brief requires provider switching to never
 silently destroy or overwrite data.
 
-Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 5;
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 6;
 consolidation landed at rev. 3) supersedes the rev. 1 model:
 
 - The **append-only operation-envelope log** (`events.jsonl`, `game_events`
@@ -224,3 +225,10 @@ the exact DDL, constraints, and invariant-enforcement table in
   rev. 3; both now cite rev. 5 (Stage 2.5 documentation reconciliation).
   No technical content changed; no revision bump. Recorded in review-notes
   round 24.
+- **Rev. 2 note (2026-12-14, Stage 2.6):** authoritative-contract reference
+  updated (`multiplayer.md` rev. 5 → rev. 6). Stage 2.6 touched §4.2–§4.5,
+  §6.2/§6.4, §9.6, and §14A — §7/§8 unchanged except the §9.6 hashing
+  contract this ADR's durable store will store (SHA-256 over the raw 32
+  decoded token bytes, domain-separated; P3-M3 scope already covered it).
+  No technical content changed; no revision bump. Recorded in review-notes
+  round 25.

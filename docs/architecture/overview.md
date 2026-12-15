@@ -3,12 +3,12 @@
 > Status: **Proposed — rev. 4** (Phase 2 consolidation; awaiting owner
 > approval of the documents and the remaining ADRs — ADR-0003 rev. 3 and
 > ADR-0006 rev. 4 approved 2026-12-14; the contract documents have since
-> been reconciled to multiplayer.md rev. 5 / roadmap rev. 5 — Stage 2.5,
-> see §10 approval status)
+> been reconciled to multiplayer.md rev. 6 / roadmap rev. 6 — Stages 2.5
+> and 2.6, see §10 approval status)
 > Date: 2026-12-13 (rev. 4: 2026-12-14 — records the owner-approved
 > Phase 2 decisions of multiplayer.md §14) · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
-> Companions: [multiplayer.md](multiplayer.md) rev. 5,
-> [implementation-roadmap.md](implementation-roadmap.md) rev. 5,
+> Companions: [multiplayer.md](multiplayer.md) rev. 6,
+> [implementation-roadmap.md](implementation-roadmap.md) rev. 6,
 > [platform-support.md](platform-support.md), [decisions/](decisions/),
 > [review-notes.md](review-notes.md) (corrections, open items, approvals)
 
@@ -30,10 +30,11 @@ note in §1); nothing below claims otherwise.
 **Document status convention.** Documents in this repository fall into five
 classes; where they appear to conflict, the earlier class wins:
 
-1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 5 controls the
+1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 6 controls the
    Phase 2 server contract (protocol, sync, persistence, errors,
-   deployment); rev. 4 was the authoritative revision through Stage 2.0 and
-   its owner-approved decisions are preserved in rev. 5.
+   deployment); rev. 4 was the authoritative revision through Stage 2.0,
+   rev. 5 through Stage 2.5, and its owner-approved decisions are
+   preserved in every later revision.
 2. **Supporting** — this overview,
    [implementation-roadmap.md](implementation-roadmap.md), and
    [platform-support.md](platform-support.md) elaborate the authoritative
@@ -284,12 +285,12 @@ option analysis: ADR-0002.
 ## 4. Domain model
 
 Core concepts (wire shapes live in `chess-protocol`; DTOs in
-`chess-models`; authoritative contract: multiplayer.md rev. 5 §5–§7):
+`chess-models`; authoritative contract: multiplayer.md rev. 6 §5–§7):
 
 | Concept | Description |
 |---|---|
 | `GameId`, `PlayerId`, `ConnectionId` | Newtype identifiers (UUID games; `PlayerId` is the stable verified identity — the only identity referenced by seats, subscriptions, and command authorization, ADR-0009) |
-| `InvitationToken` | High-entropy (≥128-bit CSPRNG), single-use join secret (multiplayer.md §9.6, owner-approved decision #5): issued on `CreateGame`, consumed on `JoinGame`, stored hash-only, never logged; distinct from the WS transport ticket; `game_id` is the lookup identifier, not the join secret |
+| `InvitationToken` | High-entropy (≥128-bit CSPRNG; 32 random bytes / 256 bits, multiplayer.md §9.6), single-use join secret (owner-approved decision #5): issued on `CreateGame`, consumed on `JoinGame` (**bearer** — possession authorizes an otherwise eligible unseated presenter; game + seat bound), stored hash-only (SHA-256, domain-separated), never logged; distinct from the WS transport ticket; `game_id` is the lookup identifier, not the join secret |
 | `Position` | Facade type: board + side-to-move + castling rights + ep square + halfmove/fullmove counters |
 | `GameHistory` | **Position history** managed with the game: Zobrist hash per ply over the normalized `RepetitionKey` (placement + side to move + castling availability + en-passant availability only where a legal en-passant capture exists — multiplayer.md §5.6), halfmove clock, move list. *A current board position alone is NOT sufficient* — repetition rules require prior-position hashes |
 | `Move` | Facade move; wire form UCI (+promotion); SAN derived (display only — the durable authoritative move record is UCI, multiplayer.md §7.5) |
@@ -597,6 +598,11 @@ open decision resolved in P5 (deferral approved, decision #1).
 Separately, **Stage 2.5** (round 24) reconciled the contract documents to
 `multiplayer.md` rev. 5 / `implementation-roadmap.md` rev. 5 and recorded
 five **proposed** protocol additions and the bounded P3-M2 scope in
-`multiplayer.md` §14A; none of §14A's entries is owner-approved, and
-§14A approval does not approve the documents, any ADR, or P3-M2.
-See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21, 24).
+`multiplayer.md` §14A; **Stage 2.6** (round 25) updated the contract
+documents to `multiplayer.md` rev. 6 / `implementation-roadmap.md` rev. 6
+— unified ack contract (§4.4), `GameEvent` envelope identity (§4.2),
+bearer invitation redemption + hashing contract (§9.6), first-frame
+validation sequence (§4.5 rules 6–7) — with §14A D-2/D-4/D-5 updated in
+place; none of §14A's entries is owner-approved, and §14A approval does
+not approve the documents, any ADR, or P3-M2.
+See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21, 24–25).

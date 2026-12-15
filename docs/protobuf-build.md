@@ -2,8 +2,8 @@
 
 The `chess-protocol` crate generates its Rust wire types from
 `crates/chess-protocol/proto/chess/v1/chess.proto` with **`prost-build`**
-in a `build.rs`. Normative sources: `multiplayer.md` rev. 5 §4.6
-(Protobuf tooling decision) and ADR-0003 rev. 3 / ADR-0006 rev. 4.
+in a `build.rs`. Normative sources: `multiplayer.md` rev. 6 §4.6
+(Protobuf tooling decision; unchanged since rev. 5) and ADR-0003 rev. 3 / ADR-0006 rev. 4.
 
 ## Pinned protoc version
 
