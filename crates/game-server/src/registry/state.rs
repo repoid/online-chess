@@ -152,6 +152,11 @@ pub(crate) struct RecordedCommand {
 #[derive(Default)]
 pub(crate) struct RegistryState {
     pub games: HashMap<GameId, GameAggregate>,
+    /// Per-game serialization locks (§8.2 step 4), created on demand by
+    /// `GameRegistry::game_lock` and never removed in P3-M2. Commands for
+    /// unknown game ids are rejected by a preflight existence check before
+    /// any lock is allocated; concurrent duplicate-`CreateGame` losers may
+    /// still orphan one entry each — a known, accepted limitation.
     pub locks: HashMap<GameId, Arc<Mutex<()>>>,
     pub commands: HashMap<(GameId, PlayerId, CommandId), RecordedCommand>,
     pub create_requests: HashMap<(PlayerId, CommandId), RecordedCommand>,

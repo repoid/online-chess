@@ -3335,3 +3335,95 @@ store. Recorded as accepted behavior; no code change.
 
 **Round 33 complete. P3-M2 remains complete and stopped before P3-M3
 pending owner review.**
+
+## 39. Round 34 — unknown-game lock accumulation prevented (preflight existence check)
+
+**Issue (owner-directed correction).** `submit_mutating` acquired the
+per-game lock (step 2) *before* the post-lock existence check (step 3),
+and `game_lock` allocates a `RegistryState::locks` entry for **every
+unseen game id** (`entry(game_id).or_default()`). P3-M2 never removes
+lock entries, so repeated commands for arbitrary nonexistent game ids
+grew the lock map without bound — one `Arc<Mutex<()>>` per unknown id,
+retained forever.
+
+**Lifecycle verification (why the correction is safe).** There is no
+game-removal path anywhere in the workspace: `games` is only ever
+inserted (`create_game`); no `remove`/`clear`/`retain`/`drain` on
+`games` or `locks` exists in any crate. Therefore a successful preflight
+existence check remains valid for the duration of the operation — a game
+that exists at preflight still exists after the per-game lock is taken.
+The authoritative post-lock `games.get_mut` check is retained unchanged.
+One narrow window differs: if a concurrent `CreateGame` commits between
+a failing preflight and the post-lock check, the pre-fix code could wait
+on the new game's lock and then process the command, while the corrected
+code returns `GAME_NOT_FOUND` immediately. That window is unreachable
+for real clients (a game id and its invitation token are delivered only
+in the post-commit `GameCreated` ack), and `GAME_NOT_FOUND` is the same
+error the post-lock check produces when the game still does not exist.
+
+**Correction.** `submit_mutating` now performs a preflight
+`games.contains_key` check between the step-1 pre-lock idempotency
+lookup and step 2 (`game_lock`). Unknown ids are rejected with the
+existing `GAME_NOT_FOUND` error *before* any lock entry is allocated.
+Recorded-command replays are unaffected (the pre-lock idempotency lookup
+still runs first, and a recorded command implies the game existed).
+`RequestSync`/`Ping`/`CreateGame` take different paths and are
+unchanged; `snapshot` already rejected unknown ids without allocating.
+Lock order is untouched: the preflight takes the registry mutex and
+releases it before `game_lock` runs.
+
+**Tests.** New unit tests in `registry/mod.rs` (`#[cfg(test)] mod
+tests`, direct inspection of `state.locks`/`state.commands`/versions —
+no production internals exposed):
+- `unknown_game_commands_never_allocate_lock_entries` — 32 fresh
+  unknown ids × all nine mutating command variants (JoinGame, StartGame,
+  MakeMove, ClaimDraw, OfferDraw, CancelDrawOffer, RespondDrawOffer,
+  Resign, CancelGame): every submission returns exactly
+  `err::game_not_found()`; `locks.len()`, `commands.len()`, the real
+  game's version, and the publication count are all unchanged.
+- `commands_for_existing_games_still_commit_and_publish` — control:
+  CreateGame then CancelGame on a real game still commits (version
+  0 → 1, `CommandAccepted` ack) and publishes exactly 3 times
+  (GameCreated + terminal Event + terminal Snapshot); the existing game
+  still reuses its single lock entry.
+
+**Discrimination demonstrated.** With the preflight temporarily
+disabled, `unknown_game_commands_never_allocate_lock_entries` fails
+(`locks.len()` left: 33, right: 1 — one entry per unknown id plus the
+created game's); with the preflight restored both tests pass. The
+control test passes in both configurations, confirming it pins the
+unchanged happy path rather than the fix.
+
+**Existing coverage unchanged and re-run.** Publication-order tests
+(4/4, including the round-33 presence-window probes), idempotency and
+concurrent duplicate-creation tests (6/6), lifecycle (10/10), errors
+(8/8), protocol (13/13 with dev-auth), and the full workspace suite all
+pass. CreateGame idempotency and the concurrent duplicate-creation
+behaviour are untouched by this correction.
+
+**Remaining known limitation (accepted, unchanged).** Concurrent
+duplicate `CreateGame` racers each mint their own `Uuid` before locking;
+losers of the post-lock `create_requests` re-check still orphan one lock
+entry per losing racer. This is a bounded, one-entry-per-racer effect
+distinct from the unbounded unknown-id path fixed here; removing it
+would require reference counting or eviction (a new lock-registry
+abstraction) and is deferred with the durable-store work (P3-M3). The
+`locks` field and `game_lock` docs now state this explicitly.
+
+**Gates re-run (all executed, all green).**
+- `cargo fmt --all --check` — ok.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  — exit 0 (only the pre-existing unused-workspace-dependency manifest
+  notices).
+- `cargo test --workspace` — all suites ok; game-server lib 17 (15 +
+  the 2 new unit tests).
+- `cargo test -p game-server --features dev-auth` — all ok; lib 21,
+  protocol 13, publication_order 4, lifecycle 10, idempotency 6,
+  errors 8.
+- Focused: `registry::tests` 2/2, `idempotency_concurrency` 6/6,
+  `lifecycle` 10/10, `publication_order` 4/4.
+- `git diff --exit-code -- crates/chess-protocol/src/gen` — clean (no
+  proto changes this round).
+
+**Round 34 complete. P3-M2 remains complete and stopped before P3-M3
+pending owner review and explicit authorization.**

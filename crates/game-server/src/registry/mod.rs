@@ -220,6 +220,12 @@ impl GameRegistry {
     /// `Arc` clone is taken under the registry mutex, then the mutex is
     /// released *before* the game lock is taken — lock order is
     /// game-lock → registry-mutex, never the reverse.
+    ///
+    /// Every unseen id allocates an entry in `RegistryState::locks`, and
+    /// P3-M2 never removes entries, so callers that may be handed an
+    /// arbitrary id must preflight existence first (`submit_mutating`
+    /// does); concurrent duplicate-`CreateGame` losers (§8.8) can still
+    /// orphan one entry per losing racer — a known, accepted limitation.
     fn game_lock(&self, game_id: GameId) -> Arc<Mutex<()>> {
         let mut state = self.state();
         state.locks.entry(game_id).or_default().clone()
@@ -307,6 +313,17 @@ impl GameRegistry {
         // Step 1: pre-lock idempotency lookup.
         if let Some(recorded) = self.state().commands.get(&key).cloned() {
             return replay(recorded, &hash);
+        }
+        // Preflight existence check (round-34 correction): `game_lock`
+        // allocates an entry for every unseen id and P3-M2 never removes
+        // entries, so a command for an arbitrary nonexistent game must be
+        // rejected *before* the lock is taken — otherwise repeated unknown
+        // ids would grow `RegistryState::locks` without bound. P3-M2 has no
+        // game-removal path, so a game that exists here still exists after
+        // the lock is taken; the post-lock lookup below remains the
+        // authoritative check and is retained unchanged.
+        if !self.state().games.contains_key(&game_id) {
+            return Err(err::game_not_found());
         }
         // Step 2: the per-game serialization lock.
         let lock = self.game_lock(game_id);
@@ -856,5 +873,206 @@ fn command_id_of(command: &Command) -> Option<CommandId> {
         | Command::Resign { command_id, .. }
         | Command::CancelGame { command_id, .. } => Some(*command_id),
         Command::RequestSync { .. } | Command::Ping => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::security::VerifiedPrincipal;
+    use chess_models::DrawRule;
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts publications so tests can assert that nothing — or exactly
+    /// the expected set — was published, without inspecting payloads.
+    #[derive(Default)]
+    struct CountingPublisher {
+        published: AtomicUsize,
+    }
+
+    impl EventPublisher for CountingPublisher {
+        fn publish(&self, _publication: Publication) {
+            self.published.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The `submit` pipeline never verifies credentials; this stub fails
+    /// loudly if that assumption is ever broken.
+    struct UnusedVerifier;
+
+    impl SessionVerifier for UnusedVerifier {
+        fn verify<'a>(
+            &'a self,
+            _request: &'a UpgradeRequest,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<VerifiedPrincipal, AuthError>> + Send + 'a>,
+        > {
+            unreachable!("the submit pipeline never verifies credentials")
+        }
+    }
+
+    fn registry(publisher: Arc<CountingPublisher>) -> GameRegistry {
+        GameRegistry::new(GameRegistryConfig {
+            verifier: Arc::new(UnusedVerifier),
+            publisher,
+            rng: Box::new(StdRng::seed_from_u64(7)),
+            clock: Arc::new(|| "2026-01-01T00:00:00Z".to_string()),
+        })
+    }
+
+    /// Creates one game and returns its id plus the creator's invitation
+    /// token (the only secret the ack carries, §9.6).
+    fn create(registry: &GameRegistry, creator: PlayerId) -> (GameId, InvitationToken) {
+        let ack = registry
+            .submit(
+                creator,
+                &Command::CreateGame {
+                    color: Color::White,
+                    command_id: CommandId(Uuid::new_v4()),
+                },
+            )
+            .expect("CreateGame must succeed");
+        match ack {
+            Submission::Acked(CommandAck::GameCreated {
+                game_id,
+                invitation_token,
+                ..
+            }) => (game_id, invitation_token),
+            other => panic!("expected GameCreated, got {other:?}"),
+        }
+    }
+
+    /// Round-34 regression: repeated commands for arbitrary nonexistent
+    /// game ids must be rejected with `GAME_NOT_FOUND` *before* any
+    /// per-game lock is allocated, and must not mutate existing games,
+    /// record idempotency entries, or publish anything.
+    #[test]
+    fn unknown_game_commands_never_allocate_lock_entries() {
+        let publisher = Arc::new(CountingPublisher::default());
+        let registry = registry(Arc::clone(&publisher));
+        let creator = PlayerId(Uuid::new_v4());
+        let (game_id, token) = create(&registry, creator);
+
+        let locks_after_create = registry.state().locks.len();
+        let commands_after_create = registry.state().commands.len();
+        let published_after_create = publisher.published.load(Ordering::SeqCst);
+        let version_after_create = registry.state().games[&game_id].version;
+
+        // Every mutating command variant, against a fresh unknown id each
+        // time: the preflight must reject before `game_lock` runs.
+        for _ in 0..32 {
+            let unknown = GameId(Uuid::new_v4());
+            let commands = [
+                Command::JoinGame {
+                    game_id: unknown,
+                    invitation_token: token.clone(),
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                },
+                Command::StartGame {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                },
+                Command::MakeMove {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                    uci: "e2e4".to_string(),
+                },
+                Command::ClaimDraw {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                    rule: DrawRule::ThreefoldRepetition,
+                },
+                Command::OfferDraw {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                },
+                Command::CancelDrawOffer {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                },
+                Command::RespondDrawOffer {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                    accept: true,
+                },
+                Command::Resign {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                },
+                Command::CancelGame {
+                    game_id: unknown,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                },
+            ];
+            for command in &commands {
+                let error = registry
+                    .submit(creator, command)
+                    .expect_err("unknown game must be rejected");
+                assert_eq!(error, err::game_not_found());
+            }
+        }
+
+        // No lock entries for any unknown id, no state mutation, no
+        // publication, no idempotency record (rejections are not recorded).
+        assert_eq!(registry.state().locks.len(), locks_after_create);
+        assert_eq!(registry.state().commands.len(), commands_after_create);
+        assert_eq!(
+            registry.state().games[&game_id].version,
+            version_after_create
+        );
+        assert_eq!(
+            publisher.published.load(Ordering::SeqCst),
+            published_after_create
+        );
+    }
+
+    /// Control: commands for an *existing* game still commit and publish
+    /// exactly as before — the preflight must not alter the happy path.
+    #[test]
+    fn commands_for_existing_games_still_commit_and_publish() {
+        let publisher = Arc::new(CountingPublisher::default());
+        let registry = registry(Arc::clone(&publisher));
+        let creator = PlayerId(Uuid::new_v4());
+        let (game_id, _token) = create(&registry, creator);
+        assert_eq!(publisher.published.load(Ordering::SeqCst), 1);
+
+        let command_id = CommandId(Uuid::new_v4());
+        let ack = registry
+            .submit(
+                creator,
+                &Command::CancelGame {
+                    game_id,
+                    command_id,
+                    expected_version: GameVersion(0),
+                },
+            )
+            .expect("CancelGame on a pending game must succeed");
+        match ack {
+            Submission::Acked(CommandAck::CommandAccepted {
+                command_id: ack_command_id,
+                version,
+            }) => {
+                assert_eq!(ack_command_id, command_id);
+                assert_eq!(version, GameVersion(1));
+            }
+            other => panic!("expected CommandAccepted, got {other:?}"),
+        }
+        assert_eq!(registry.state().games[&game_id].version, GameVersion(1));
+        // GameCreated event (§8.8) plus the terminal Event and Snapshot at
+        // version 1 (§4.4 terminal delivery).
+        assert_eq!(publisher.published.load(Ordering::SeqCst), 3);
+        // The existing game still reuses its single lock entry.
+        assert_eq!(registry.state().locks.len(), 1);
     }
 }
