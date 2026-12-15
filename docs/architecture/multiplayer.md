@@ -442,9 +442,9 @@ GameEvent {
 - Event payloads identify the **actor and the transition** (who did what),
   never routing or versioning.
 
-**Event set** (current: `MoveApplied`; the lifecycle variants below were
-approved via §14A D-2 on 2026-12-15 and landed additively at P3-M2 — §4.5
-rule 3):
+**Event set** (current: `MoveApplied` plus the lifecycle/state variants
+below — approved via §14A D-2 on 2026-12-15 and landed additively at P3-M2
+(§4.5 rule 3); all variants below are part of the current event set):
 
 | Variant | Actor fields | Published when |
 |---|---|---|
@@ -2404,26 +2404,36 @@ remains the gate).
 
 ### D-1. Cancellation command (`CancelGame`)
 
-- **Current state:** §5.1 allows `CancelGame*` in `WaitingForPlayers` and
-  `Ready`; §5.3 defines a cancellation outcome (`result = cancelled`); §10
-  reserves `GAME_NOT_ACTIVE/cancelled`; the Protobuf `GameResult` enum already
-  carries `CANCELLED = 4`. But the §4.3 command set and `chess.proto`
-  `ClientMessage` define **eleven commands with no cancellation variant**,
-  and the P3-M1 implementation records cancellation as a "Resign-like
-  application outcome" (round 22) — the command surface and the lifecycle
-  documentation disagree.
-- **Proposed resolution:** add `CancelGame { game_id, command_id,
-  expected_version }` as a twelfth mutating command. Authorization: **either
-  seated player** (membership check, §9.4), lifecycle-valid only while the
-  game is `WaitingForPlayers` or `Ready`. Success: game transitions to
-  `Finished` with `result = cancelled`, version increments by one, and a
-  `GameCancelled` event (§14A D-2) is published. Post-cancellation commands
-  are rejected by `GAME_NOT_ACTIVE/already_finished` (the `cancelled` subcode
-  remains for commands rejected *because* the game was cancelled, per §10).
+- **Historical state at proposal time (2026-12-14/15 — superseded by the
+  approval below and the P3-M2 implementation):** §5.1 allowed `CancelGame*`
+  in `WaitingForPlayers` and `Ready`; §5.3 defined a cancellation outcome
+  (`result = cancelled`); §10 reserved `GAME_NOT_ACTIVE/cancelled`; the
+  Protobuf `GameResult` enum already carried `CANCELLED = 4`. But the §4.3
+  command set and `chess.proto` `ClientMessage` defined **eleven commands
+  with no cancellation variant**, and the P3-M1 implementation recorded
+  cancellation as a "Resign-like application outcome" (round 22) — the
+  command surface and the lifecycle documentation disagreed. This state no
+  longer exists.
+- **Resolution (approved 2026-12-15; implemented at P3-M2):** add
+  `CancelGame { game_id, command_id, expected_version }` as a twelfth
+  mutating command. Authorization: **either seated player** (membership
+  check, §9.4), lifecycle-valid only while the game is `WaitingForPlayers`
+  or `Ready`. Success: game transitions to `Finished` with
+  `result = cancelled`, version increments by one, and a `GameCancelled`
+  event (§14A D-2) is published. Post-cancellation commands are rejected by
+  `GAME_NOT_ACTIVE/already_finished` (the `cancelled` subcode remains for
+  commands rejected *because* the game was cancelled, per §10).
 - **Compatibility:** a new `ClientMessage` oneof variant is **additive** —
   existing field numbers and variants are untouched ⇒ **minor** protocol
-  bump (1.0 → 1.1) when P3-M2 lands it. No `GameResult` enum change
-  (`CANCELLED = 4` already exists).
+  bump (1.0 → 1.1), **landed at P3-M2 (completed 2026-12-15)**. No
+  `GameResult` enum change (`CANCELLED = 4` already existed).
+- **Implementation status (P3-M2, completed 2026-12-15):** the `CancelGame`
+  variant is present in the `chess.proto` `ClientMessage` surface (§4.2),
+  the §4.3 operation-surface and ack tables, the §5.1 lifecycle tables, and
+  the server implementation. Cancellation is **no longer** represented only
+  as a Resign-like application outcome; that wording survives only as a
+  historical note (§5.1). The current protocol version is **1.1** (D-4
+  baseline 1.0 + the D-1/D-2 additive bump).
 - **Affected documents / criteria:** this doc §4.2/§4.3 (command table),
   §5.1/§5.3 (lifecycle note), §10 (`cancelled` subcode usage), ADR-0006
   D-1 (message set, at its next revision), roadmap P3-M2 (command surface +
@@ -2436,14 +2446,17 @@ remains the gate).
 
 ### D-2. Command acknowledgements and game-event completeness
 
-- **Current state:** `CommandAck` has three variants (`GameCreated`,
-  `MoveAccepted`, `DrawClaimResult`); `GameEvent` has one (`MoveApplied`).
-  Round 22 recorded the implementation interpretation: "other accepted
-  commands ack via an empty/absent result" and "`GameEvent` is a named set
-  only; further variants land additively in P3-M2 (§4.5 rule 3)." Neither
-  interpretation is an approved owner decision, and the event set cannot
-  express the §5.3 application outcomes or seat lifecycle to subscribers.
-- **Proposed resolution:**
+- **Historical state at proposal time (2026-12-14/15 — superseded by the
+  approval below and the P3-M2 implementation):** `CommandAck` had three
+  variants (`GameCreated`, `MoveAccepted`, `DrawClaimResult`); `GameEvent`
+  had one (`MoveApplied`). Round 22 recorded the implementation
+  interpretation: "other accepted commands ack via an empty/absent result"
+  and "`GameEvent` is a named set only; further variants land additively in
+  P3-M2 (§4.5 rule 3)." Neither interpretation was an approved owner
+  decision, and the event set could not express the §5.3 application
+  outcomes or seat lifecycle to subscribers. This state no longer exists —
+  see the current contract in §4.3/§4.4.
+- **Resolution (approved 2026-12-15; implemented at P3-M2):**
   - **Acks:** record the empty-ack interpretation **normatively** in the §4.3
     command table and §4.4 ack table — every mutating command that needs no
     additional payload acks via the generic `CommandAccepted { command_id,
@@ -2484,13 +2497,23 @@ remains the gate).
     **reserved** — the authoritative version is the envelope's (§4.2/§4.4),
     the field is not reused for anything else.
 - **Compatibility:** all additions are **new oneof variants with fresh field
-  numbers** — additive ⇒ **minor** protocol bump (1.0 → 1.1) when P3-M2
-  lands them (this includes the Stage 2.6 ack fields: `command_id` +
-  `version` added to `GameCreated`/`DrawClaimResult`, and `version`
-  reserved-not-read in `MoveApplied`'s payload). `GameCreated` as an event
-  does not duplicate the `CommandAck::GameCreated` (the ack is the creator's
-  private result; the event is the broadcast seat transition) — the shapes
-  differ accordingly (event carries no invitation token).
+  numbers** — additive ⇒ **minor** protocol bump (1.0 → 1.1), **landed at
+  P3-M2 (completed 2026-12-15; current protocol version 1.1 — see D-4)**.
+  This includes the Stage 2.6 ack fields: `command_id` + `version` added to
+  `GameCreated`/`DrawClaimResult`, and `version` reserved-not-read in
+  `MoveApplied`'s payload. `GameCreated` as an event does not duplicate the
+  `CommandAck::GameCreated` (the ack is the creator's private result; the
+  event is the broadcast seat transition) — the shapes differ accordingly
+  (event carries no invitation token).
+- **Implementation status (P3-M2, completed 2026-12-15):** generic
+  `CommandAccepted { command_id, version }` is implemented and the current
+  ack set is `GameCreated` / `MoveAccepted` / `DrawClaimResult` /
+  `CommandAccepted` (§4.3 ack table, §4.4); every lifecycle/state variant
+  listed above is part of the **current** `GameEvent` set (§4.4) — not
+  pending additions; every ack carries `command_id` and the post-transition
+  authoritative `version`; same-payload replay returns the stored ack
+  (§8.2). No per-command ack variant exists beyond the three payload-
+  carrying ones plus the generic one.
 - **Affected documents / criteria:** this doc §4.3 (command table + ack
   table), §4.4 (ack contract + envelope), §6.1/§6.4 (event set, fan-out),
   roadmap P3-M2 (event set + ack-shape tests + client-state tests),
@@ -2531,13 +2554,16 @@ remains the gate).
 
 ### D-4. Protocol-version negotiation
 
-- **Current state:** `chess.proto` carries `Version { major, minor }` on
-  every `ClientMessage` (first frame) and every `ServerMessage`, with the
-  rule "major mismatch ⇒ hard error, minor mismatch ⇒ informational"; round
-  22 recorded that "version negotiation logic lives in `game-server`
-  (P3-M2)" as an implementation note. The negotiated values are not pinned
-  anywhere and the pre-`ConnectionReady` behavior is unspecified.
-- **Proposed resolution:** pin the current values **major = 1, minor = 0**;
+- **Historical state at proposal time (2026-12-14/15 — superseded by the
+  approval below and the P3-M2 implementation):** `chess.proto` carried
+  `Version { major, minor }` on every `ClientMessage` (first frame) and
+  every `ServerMessage`, with the rule "major mismatch ⇒ hard error, minor
+  mismatch ⇒ informational"; round 22 recorded that "version negotiation
+  logic lives in `game-server` (P3-M2)" as an implementation note. The
+  negotiated values were not pinned anywhere and the pre-`ConnectionReady`
+  behavior was unspecified.
+- **Resolution (approved 2026-12-15; implemented at P3-M2):** pin the
+  **original baseline** values **major = 1, minor = 0** (protocol **1.0**);
   validation is **per-frame, after upgrade-time authentication and before
   any command processing** (the upgrade already resolved the principal; a
   version check does not authenticate). The full first-frame sequence is
@@ -2569,16 +2595,25 @@ remains the gate).
   - A client that only supports major 1 talks to the server with no
     renegotiation handshake — the version fields are carried on every frame,
     so no separate negotiation round-trip exists.
+- **Baseline vs current version:** D-4 pinned the **original 1.0 baseline**
+  (major 1, minor 0). The approved additive D-2 changes (generic
+  `CommandAccepted` ack, lifecycle event variants, ack `command_id`/`version`
+  fields) landed at P3-M2 (completed 2026-12-15) with the §4.5 rule 3 minor
+  bump, so the **current pinned protocol version is 1.1**
+  (`PROTOCOL_MINOR = 1`, P3-M2 implementation record). Version 1.0 remains
+  the historical baseline only; the negotiation and compatibility behavior
+  below is unchanged.
 - **Compatibility:** none — the mechanism already exists in the wire format;
-  this pins the values and the behavior. Any future additive change is a
-  minor bump (1.x); a breaking change is major 2.
+  this pins the baseline values and the behavior. Any future additive change
+  is a minor bump (1.x); a breaking change is major 2.
 - **Affected documents / criteria:** this doc §4.5 (rules 6–7), roadmap
   P3-M2 (version check + close behavior tests, incl. the undecodable-frame
   and absent-version cases), ADR-0006 D-1 at its next revision.
 - **Approval status:** **approved** — owner decision recorded 2026-12-15
-  (commit ref `0a3ddab`). Pinning major 1 / minor 0 and the
-  post-authentication, per-frame check closes the last unspecified protocol
-  behavior without new wire format.
+  (commit ref `0a3ddab`). Pinning the original 1.0 baseline (major 1 /
+  minor 0) and the post-authentication, per-frame check closes the last
+  unspecified protocol behavior without new wire format; the current
+  protocol version is **1.1** after the D-2 additive bump (above).
 
 ### D-5. P3-M2 invitation-token scope
 
@@ -2998,3 +3033,15 @@ key provisioning, or fail-closed behavior.
   marked proposed. No technical substance of D-3 or D-6…D-10 changed; no
   code, dependencies, migrations, schemas, or `.proto` files touched.
   Round history: review-notes.md round 42.)*
+  *(**Round 43 protocol-decision reconciliation, 2026-12-15 — within
+  rev. 9:** §14A D-1/D-2/D-4 pre-decision snapshots relabeled historical,
+  resolutions relabeled "approved 2026-12-15; implemented at P3-M2", and
+  implementation-status bullets added — `CancelGame` present in the
+  protocol surface and server; the current ack set is
+  `GameCreated`/`MoveAccepted`/`DrawClaimResult`/`CommandAccepted` and the
+  lifecycle variants are part of the current `GameEvent` set (§4.4); D-4
+  pinned the **original 1.0 baseline** and the **current pinned protocol
+  version is 1.1** (`PROTOCOL_MINOR = 1`) after the approved D-2 additive
+  bump. Decision statuses unchanged (D-1/D-2/D-4/D-5 approved; ADR-0005
+  rev. 3, D-3, D-6…D-10 proposed); no technical contract or
+  implementation changed. Round history: review-notes.md round 43.)*

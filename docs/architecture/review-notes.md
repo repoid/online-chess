@@ -3768,3 +3768,78 @@ M3.0.**
 
 **Round 42 complete.** Package suitable for explicit owner approval.
 **No implementation authorized; P3-M3 remains stopped before M3.0.**
+
+## 43. Round 43 — Final protocol decision documentation reconciliation (documentation only)
+
+Round 43 corrects the three stale normative statements in
+`multiplayer.md` identified by the independent review of the Round 42
+package (Round 42 commit `ef3abbd`). Documentation-only; no technical
+contract, implementation, or owner-decision status changed.
+
+### 43.1 Corrections applied (`multiplayer.md`, within rev. 9)
+
+- **§14A D-1 (CancelGame):** the pre-decision snapshot is relabeled
+  **"Historical state at proposal time (2026-12-14/15 — superseded)"**;
+  "Proposed resolution" → **"Resolution (approved 2026-12-15; implemented
+  at P3-M2)"**; the compatibility bullet now records the 1.0 → 1.1 bump as
+  **landed at P3-M2 (completed 2026-12-15)** instead of "when P3-M2 lands
+  it"; a new **Implementation status** bullet states the command is present
+  in the `chess.proto` surface, §4.2/§4.3 tables, §5.1 lifecycle, and the
+  server implementation, and that "Resign-like outcome" survives only as a
+  historical note. Cancellation semantics, authorization, error behavior,
+  and event behavior unchanged.
+- **§14A D-2 (acks + events):** the old three-variant / single-event
+  snapshot is relabeled historical; "Proposed resolution" → **"Resolution
+  (approved 2026-12-15; implemented at P3-M2)"**; compatibility records the
+  1.0 → 1.1 bump as landed; a new **Implementation status** bullet states
+  the current ack set (`GameCreated`/`MoveAccepted`/`DrawClaimResult`/
+  `CommandAccepted`), that every ack carries `command_id` + authoritative
+  `version`, and that the lifecycle variants are **part of the current
+  `GameEvent` set** (§4.4), not pending additions. Message fields, variant
+  names, event semantics, ordering, and versioning rules unchanged.
+- **§4.4 event-set lead-in:** "(current: `MoveApplied`; the lifecycle
+  variants below were approved…)" → the current set is explicitly
+  `MoveApplied` **plus** the lifecycle/state variants; no variant is
+  described as a proposed or future addition.
+- **§14A D-4 (protocol version):** the pre-decision snapshot is relabeled
+  historical; "pin the current values major = 1, minor = 0" → **"pin the
+  original baseline values major = 1, minor = 0 (protocol 1.0)"**; a new
+  **Baseline vs current version** bullet records that D-2's approved
+  additive changes landed at P3-M2 with the §4.5 rule 3 minor bump, so the
+  **current pinned protocol version is 1.1** (`PROTOCOL_MINOR = 1`); the
+  approval-status bullet distinguishes the 1.0 baseline from current 1.1.
+  Major/minor mismatch behavior, negotiation sequence (§4.5 rules 6–7), and
+  implementation unchanged.
+
+### 43.2 Verification performed
+
+- Read the complete D-1, D-2, D-4 entries; checked §4.2 (envelope sketch),
+  §4.3 (operation + ack tables), §4.4 (ack contract + event table) against
+  them — all consistent: `CancelGame` present in §4.2/§4.3/§5.1, `CommandAccepted`
+  in the ack table, lifecycle variants in the current event table.
+- Stale-wording sweep: no live claims of a missing `CancelGame`, a
+  three-variant ack set, a single-event set, D-2 additions awaiting P3-M2,
+  or protocol 1.0 as the current pinned version. Remaining "eleven
+  commands" / "three variants" / "1.0" mentions are inside explicitly
+  labeled historical blocks or §15 revision-history entries.
+- Protocol version **1.1** documented consistently (§14A D-1/D-2/D-4
+  implementation-status and baseline bullets); `PROTOCOL_MINOR = 1`.
+- Decision statuses unchanged: D-1/D-2/D-4/D-5 approved (2026-12-15, ref
+  `0a3ddab`); ADR-0005 rev. 3, D-3, D-6…D-10, the architecture as a whole,
+  and roadmap rev. 9 remain **proposed**. Approval of D-1/D-2/D-4 does not
+  approve ADR-0005, D-3, D-6…D-10, or the document.
+- P3-M3 approval gate untouched; no source, tests, manifests, dependencies,
+  migrations, schemas, `.proto`, or generated files changed; only
+  `multiplayer.md` and this file modified.
+
+### 43.3 Owner decision register (unchanged by this round)
+
+- **Approved:** §14 decisions 1–7 (2026-12-14); ADR-0002, ADR-0003 rev. 3,
+  ADR-0006 rev. 4, ADR-0007, ADR-0009 rev. 2; §14A D-1, D-2, D-4, D-5
+  (2026-12-15, ref `0a3ddab`).
+- **Proposed — pending owner approval:** ADR-0005 rev. 3; §14A D-3, D-6,
+  D-7, D-8, D-9, D-10; `multiplayer.md` rev. 9 (architecture as a whole);
+  roadmap rev. 9.
+
+**Round 43 complete.** Package suitable for explicit owner approval.
+**No implementation authorized; P3-M3 remains stopped before M3.0.**
