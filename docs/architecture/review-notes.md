@@ -3427,3 +3427,130 @@ abstraction) and is deferred with the durable-store work (P3-M3). The
 
 **Round 34 complete. P3-M2 remains complete and stopped before P3-M3
 pending owner review and explicit authorization.**
+
+## 40. Round 35 — duplicate-`CreateGame` orphan lock entries reclaimed (owner-directed)
+
+**Issue (owner-directed correction).** Round 34 fixed the unbounded
+unknown-id path but explicitly deferred one bounded resource growth:
+concurrent duplicate `CreateGame` racers. Each racer mints its own
+`Uuid`-based `game_id` and, before the post-lock idempotency re-check,
+calls `game_lock(game_id)`, which allocates a `RegistryState::locks`
+entry via `entry(game_id).or_default()`. The re-check (§8.2 ordering:
+game lock → registry mutex) can only run *after* the new game's lock is
+taken, so a racer that loses the creation race has already allocated a
+lock entry for a `game_id` that is never committed, published, or acked.
+P3-M2 never removes lock entries, so each losing racer leaks one entry
+permanently — one per losing racer per duplicate creation, unbounded
+across retries.
+
+**Root cause (confirmed).** `create_game` runs: pre-lock `create_requests`
+lookup → `GameId(Uuid::new_v4())` → token generation → `game_lock(game_id)`
+(allocates the entry) → game-lock guard → registry mutex → post-lock
+`create_requests` re-check → `replay`. The re-check must run after the
+game lock (the round-32 ordering, preserved here), so the loser can only
+discover its loss *after* the orphan entry is already allocated. The
+pre-lock lookup cannot help the loser: at the moment the loser performs
+it, the winner has not yet committed.
+
+**Correction.** On the loser's post-lock replay path — both the
+`Ok(replay)` same-payload branch and the `Err(duplicate_command)`
+conflicting-payload branch, because the removal runs before
+`return replay(recorded, &hash)` — the caller removes the lock entry it
+allocated for the fresh, never-committed `game_id`
+(`state.locks.remove(&game_id)`) before returning the recorded ack or
+the duplicate-command error.
+
+**Safety argument.** The fresh `game_id` exists only in the losing
+thread's local variables and in the `locks` map: it is never inserted
+into `games`, never published, and never carried in any ack, so no other
+thread can know it or hold a reference to its lock. The removal happens
+under the registry mutex (the `state` guard is already held), and the
+lock order (game lock → registry mutex) is untouched — no new lock is
+acquired. The local `lock`/`_guard` keep the mutex alive until the scope
+ends, so removing the map entry cannot drop a still-locked mutex. The
+winner's entry — the one for the committed game — is a different
+`game_id` and is untouched. With no permanent orphan source remaining
+(the unknown-game path is preflighted in round 34 and create-losers now
+self-reclaim), `locks` converges to one entry per live game.
+
+**Alternatives considered and rejected.**
+- *Extra pre-lock re-check before `game_lock`:* narrows the race window
+  only; a loser that passes the pre-lock lookup before the winner commits
+  still orphans an entry. Not a fix.
+- *Lock eviction / reference counting / a generalized lock-registry
+  redesign:* out of scope — the owner directed a minimal, scoped fix and
+  explicitly deferred any registry abstraction. Not done.
+- *Deriving `game_id` deterministically from the idempotency key
+  (e.g. UUIDv5):* rejected — it changes observable id values, makes ids
+  derivable from client-chosen input, requires a `uuid` v5 feature
+  change, and is broader than the scoped fix.
+
+**Tests.** Two new unit tests in `registry/mod.rs` (direct inspection of
+`state.locks`/`state.games`/`state.create_requests`/`state.commands` —
+no production internals exposed):
+- `concurrent_duplicate_create_games_do_not_accumulate_lock_entries` —
+  3 waves × 16 racers, each wave a fresh `(player, command_id)` key, all
+  racers aligned on a `Barrier`. Per wave: exactly one game is created
+  and all 16 racers receive the *same* ack (identical `game_id`,
+  invitation token, version 0). Cumulatively: `games.len() ==
+  locks.len() == create_requests.len() == commands.len() == 3`, and each
+  created `game_id` is present in both `games` and `locks`. A sequential
+  replay of the first wave's key then returns the original ack and token,
+  and a terminal `CancelGame` on the first game verifies `GameCreated`
+  publishes before that game's cancel event and terminal snapshot
+  (5 publications total: 3 × `GameCreated` + `GameCancelled` + Snapshot,
+  with ordering asserted).
+- `concurrent_create_game_conflicting_payload_is_rejected_without_orphan_lock` —
+  2 racers share one idempotency key but carry different payloads (White
+  vs Black). Exactly one wins (`Ok(GameCreated)`); the loser is rejected
+  with `err::duplicate_command("conflicting_payload")`; the registry
+  holds one game and one lock entry. This pins the `DUPLICATE_COMMAND`
+  contract for a conflicting payload under a shared key.
+
+**Discrimination demonstrated (empirical, reported honestly).** With the
+`state.locks.remove(&game_id)` line temporarily disabled, the multi-wave
+concurrent test fails **30 of 30 runs** (e.g. `locks.len()` left: 34,
+right: 3 — 31 orphan entries across 3 waves), confirming it is a true
+regression test for the fix. The conflicting-payload test passes **20 of
+20 runs even with the fix disabled**: with only 2 racers the scheduler
+runs the winner to completion before the loser reaches the pre-lock
+lookup, so the loser takes the pre-lock replay path and never allocates
+an orphan. That test therefore verifies the `DUPLICATE_COMMAND` contract
+and registry consistency but is *not* a discriminating orphan regression
+— the multi-wave test is. Barrier alignment makes racers contend
+genuinely, but whether a given loser materializes on the post-lock path
+is scheduling-dependent; the "no orphan growth" invariant holds with the
+fix regardless and only fails pre-fix when the race occurs, which the
+16-racer × 3-wave configuration reliably triggers. With the fix restored
+both tests pass and all gates are green.
+
+**Existing coverage unchanged and re-run.** Idempotency/concurrency
+(6/6), lifecycle (10/10), publication_order (4/4, including the
+round-33 presence-window probes), errors (8/8), protocol (13/13 with
+dev-auth), and the full workspace suite all pass. CreateGame idempotency,
+publication ordering, and the round-34 unknown-game preflight are
+untouched by this correction.
+
+**Remaining known limitation.** None specific to lock accumulation: with
+this fix there is no permanent orphan source in the in-memory registry,
+so `locks` holds one entry per live game in steady state. Durable
+persistence of games/locks and any future lock-registry abstraction
+remain deferred to P3-M3 (not started, not authorized).
+
+**Gates re-run (all executed, all green).**
+- `cargo fmt --all --check` — ok.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  — exit 0 (only the pre-existing unused-workspace-dependency manifest
+  notices).
+- `cargo test --workspace` — all suites ok; game-server lib 19 (17 +
+  the 2 new unit tests).
+- `cargo test -p game-server --features dev-auth` — all ok; lib 23,
+  protocol 13, publication_order 4, lifecycle 10, idempotency 6,
+  errors 8.
+- Focused: `registry::tests` 4/4, `idempotency_concurrency` 6/6,
+  `lifecycle` 10/10, `publication_order` 4/4.
+- `git diff --exit-code -- crates/chess-protocol/src/gen` — clean (no
+  proto changes this round).
+
+**Round 35 complete. P3-M2 remains complete and stopped before P3-M3
+pending owner review and explicit authorization.**

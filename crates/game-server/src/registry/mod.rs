@@ -221,11 +221,12 @@ impl GameRegistry {
     /// released *before* the game lock is taken — lock order is
     /// game-lock → registry-mutex, never the reverse.
     ///
-    /// Every unseen id allocates an entry in `RegistryState::locks`, and
-    /// P3-M2 never removes entries, so callers that may be handed an
-    /// arbitrary id must preflight existence first (`submit_mutating`
-    /// does); concurrent duplicate-`CreateGame` losers (§8.8) can still
-    /// orphan one entry per losing racer — a known, accepted limitation.
+    /// Every unseen id allocates an entry in `RegistryState::locks`.
+    /// Callers that may be handed an arbitrary id must preflight
+    /// existence first (`submit_mutating` does), and the create path
+    /// (§8.8) reclaims the entry it allocated when it loses a duplicate
+    /// creation race, so in steady state `locks` holds one entry per live
+    /// game.
     fn game_lock(&self, game_id: GameId) -> Arc<Mutex<()>> {
         let mut state = self.state();
         state.locks.entry(game_id).or_default().clone()
@@ -266,6 +267,17 @@ impl GameRegistry {
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state();
         if let Some(recorded) = state.create_requests.get(&(player, *command_id)).cloned() {
+            // Round-35 fix: this caller lost the creation race — another
+            // request already committed this idempotency key. The fresh
+            // `game_id` above was never committed, published, or acked, so
+            // no other thread can know it; the lock entry `game_lock`
+            // allocated for it belongs to this caller alone and has no
+            // other referent (the local `lock`/`_guard` keep the mutex
+            // alive until this scope ends). Removing it here reclaims the
+            // orphan instead of leaking one entry per losing racer; the
+            // winner's entry — the one for the committed game — is
+            // untouched.
+            state.locks.remove(&game_id);
             return replay(recorded, &hash);
         }
         let aggregate = GameAggregate::new(game_id, player, *color, issued.digest, now);
@@ -884,6 +896,7 @@ mod tests {
     use rand::rngs::StdRng;
     use rand::SeedableRng;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
 
     /// Counts publications so tests can assert that nothing — or exactly
     /// the expected set — was published, without inspecting payloads.
@@ -913,13 +926,47 @@ mod tests {
         }
     }
 
-    fn registry(publisher: Arc<CountingPublisher>) -> GameRegistry {
+    fn registry<P: EventPublisher + 'static>(publisher: Arc<P>) -> GameRegistry {
         GameRegistry::new(GameRegistryConfig {
             verifier: Arc::new(UnusedVerifier),
             publisher,
             rng: Box::new(StdRng::seed_from_u64(7)),
             clock: Arc::new(|| "2026-01-01T00:00:00Z".to_string()),
         })
+    }
+
+    /// Records each publication's game id, version, and kind so tests can
+    /// assert ordering and completeness through the real registry.
+    #[derive(Default)]
+    struct RecordingPublisher {
+        recorded: Mutex<Vec<(GameId, GameVersion, RecordedKind)>>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum RecordedKind {
+        Created,
+        Cancelled,
+        Snapshot,
+        Other,
+    }
+
+    impl EventPublisher for RecordingPublisher {
+        fn publish(&self, publication: Publication) {
+            let entry = match publication {
+                Publication::Event(envelope) => {
+                    let kind = match envelope.event {
+                        GameEvent::GameCreated { .. } => RecordedKind::Created,
+                        GameEvent::GameCancelled { .. } => RecordedKind::Cancelled,
+                        _ => RecordedKind::Other,
+                    };
+                    (envelope.game_id, envelope.version, kind)
+                }
+                Publication::Snapshot(snapshot) => {
+                    (snapshot.game_id, snapshot.version, RecordedKind::Snapshot)
+                }
+            };
+            self.recorded.lock().unwrap().push(entry);
+        }
     }
 
     /// Creates one game and returns its id plus the creator's invitation
@@ -1074,5 +1121,241 @@ mod tests {
         assert_eq!(publisher.published.load(Ordering::SeqCst), 3);
         // The existing game still reuses its single lock entry.
         assert_eq!(registry.state().locks.len(), 1);
+    }
+
+    /// Round-35 regression: concurrent duplicate `CreateGame` racers must
+    /// not accumulate orphan per-game lock entries. Several waves run, each
+    /// racing `RACERS` threads on a fresh `(player, command_id)` key; per
+    /// wave exactly one game is created and every racer receives the
+    /// identical ack with the original invitation token. Cumulatively across
+    /// waves the registry holds exactly one lock entry per created game —
+    /// losing racers leave no orphans. A subsequent sequential replay and a
+    /// terminal cancel then verify the original ack/token and that
+    /// publication ordering (`GameCreated` before any later event or
+    /// snapshot for the game) survives the race.
+    #[test]
+    fn concurrent_duplicate_create_games_do_not_accumulate_lock_entries() {
+        const WAVES: usize = 3;
+        const RACERS: usize = 16;
+        let publisher = Arc::new(RecordingPublisher::default());
+        let registry = registry(Arc::clone(&publisher));
+        let player = PlayerId(Uuid::new_v4());
+
+        let mut commands: Vec<Command> = Vec::new();
+        let mut created: Vec<(GameId, InvitationToken)> = Vec::new();
+        for _ in 0..WAVES {
+            let command = Command::CreateGame {
+                color: Color::White,
+                command_id: CommandId(Uuid::new_v4()),
+            };
+            commands.push(command.clone());
+
+            // Align all racers on the barrier, then release them at once so
+            // they genuinely contend on the pre-lock lookup and the creation
+            // path.
+            let barrier = Barrier::new(RACERS);
+            let acks = Arc::new(Mutex::new(Vec::new()));
+            let errors = Arc::new(Mutex::new(Vec::new()));
+            std::thread::scope(|scope| {
+                for _ in 0..RACERS {
+                    let registry = &registry;
+                    let command = &command;
+                    let barrier = &barrier;
+                    let acks = Arc::clone(&acks);
+                    let errors = Arc::clone(&errors);
+                    scope.spawn(move || {
+                        let _ = barrier.wait();
+                        match registry.submit(player, command) {
+                            Ok(Submission::Acked(ack)) => acks.lock().unwrap().push(ack),
+                            Ok(other) => errors
+                                .lock()
+                                .unwrap()
+                                .push(format!("unexpected submission: {other:?}")),
+                            Err(error) => errors.lock().unwrap().push(format!("{error:?}")),
+                        }
+                    });
+                }
+            });
+
+            // Every racer in this wave succeeds with the *same* ack — the
+            // winner's recorded ack is replayed to the losers, carrying the
+            // original invitation token and the one committed game id.
+            let collected = acks.lock().unwrap();
+            let failures = errors.lock().unwrap();
+            assert!(
+                failures.is_empty(),
+                "every duplicate racer must succeed: {failures:?}"
+            );
+            assert_eq!(collected.len(), RACERS);
+            let first = &collected[0];
+            for ack in collected.iter().skip(1) {
+                assert_eq!(
+                    ack, first,
+                    "every racer in a wave must receive the identical ack"
+                );
+            }
+            drop(failures);
+            let CommandAck::GameCreated {
+                game_id,
+                invitation_token,
+                version,
+                ..
+            } = first
+            else {
+                panic!("expected GameCreated, got {first:?}");
+            };
+            assert_eq!(*version, GameVersion(0));
+            assert!(!invitation_token.as_str().is_empty());
+            created.push((*game_id, invitation_token.clone()));
+            drop(collected);
+        }
+
+        // The core invariant, cumulatively: one lock entry per created game
+        // and no orphans. Pre-fix this leaked one entry per losing racer per
+        // wave, growing the registry without bound.
+        let state = registry.state();
+        assert_eq!(state.games.len(), WAVES, "exactly one game per wave");
+        assert_eq!(
+            state.locks.len(),
+            WAVES,
+            "orphan lock entries must not accumulate from duplicate racers"
+        );
+        assert_eq!(state.create_requests.len(), WAVES);
+        assert_eq!(state.commands.len(), WAVES);
+        for (game_id, _) in &created {
+            assert!(state.games.contains_key(game_id));
+            assert!(state.locks.contains_key(game_id));
+        }
+        drop(state);
+
+        // A sequential retry of the first wave's key replays the original ack
+        // with the original invitation token (pre-lock idempotency path).
+        let replayed = registry
+            .submit(player, &commands[0])
+            .expect("sequential replay must succeed");
+        match replayed {
+            Submission::Acked(CommandAck::GameCreated {
+                game_id,
+                invitation_token,
+                ..
+            }) => {
+                assert_eq!(game_id, created[0].0);
+                assert_eq!(invitation_token, created[0].1);
+            }
+            other => panic!("expected GameCreated, got {other:?}"),
+        }
+
+        // Publication ordering survives the race: cancel the first game and
+        // check `GameCreated` was published before the cancel event and the
+        // terminal snapshot for that game.
+        let cancel = registry
+            .submit(
+                player,
+                &Command::CancelGame {
+                    game_id: created[0].0,
+                    command_id: CommandId(Uuid::new_v4()),
+                    expected_version: GameVersion(0),
+                },
+            )
+            .expect("CancelGame on a pending game must succeed");
+        match cancel {
+            Submission::Acked(CommandAck::CommandAccepted { version, .. }) => {
+                assert_eq!(version, GameVersion(1));
+            }
+            other => panic!("expected CommandAccepted, got {other:?}"),
+        }
+
+        let recorded = publisher.recorded.lock().unwrap();
+        // One GameCreated per wave, plus the cancel's terminal Event and
+        // Snapshot (§4.4 terminal delivery).
+        assert_eq!(recorded.len(), WAVES + 2);
+        let first_game = created[0].0;
+        let created_pos = recorded
+            .iter()
+            .position(|(gid, _, kind)| *gid == first_game && *kind == RecordedKind::Created)
+            .expect("GameCreated for the first game");
+        let cancelled_pos = recorded
+            .iter()
+            .position(|(gid, _, kind)| *gid == first_game && *kind == RecordedKind::Cancelled)
+            .expect("GameCancelled for the first game");
+        let snapshot_pos = recorded
+            .iter()
+            .position(|(gid, _, kind)| *gid == first_game && *kind == RecordedKind::Snapshot)
+            .expect("Snapshot for the first game");
+        assert!(
+            created_pos < cancelled_pos,
+            "GameCreated must precede the cancel event"
+        );
+        assert!(
+            created_pos < snapshot_pos,
+            "GameCreated must precede the cancel snapshot"
+        );
+    }
+
+    /// Round-35 regression, second scenario: two concurrent `CreateGame`
+    /// racers sharing one idempotency key but carrying *different* payloads
+    /// (colors). Exactly one must win and create the game; the loser must be
+    /// rejected with `DUPLICATE_COMMAND`/`conflicting_payload` and — the part
+    /// this round fixes — must not leave an orphan per-game lock entry behind.
+    #[test]
+    fn concurrent_create_game_conflicting_payload_is_rejected_without_orphan_lock() {
+        let publisher = Arc::new(RecordingPublisher::default());
+        let registry = registry(Arc::clone(&publisher));
+        let player = PlayerId(Uuid::new_v4());
+        let command_id = CommandId(Uuid::new_v4());
+        // Same key, different payload: the two racers hash differently.
+        let white = Command::CreateGame {
+            color: Color::White,
+            command_id,
+        };
+        let black = Command::CreateGame {
+            color: Color::Black,
+            command_id,
+        };
+
+        let barrier = Barrier::new(2);
+        let results = Arc::new(Mutex::new(Vec::new()));
+        std::thread::scope(|scope| {
+            for command in [&white, &black] {
+                let registry = &registry;
+                let barrier = &barrier;
+                let results = Arc::clone(&results);
+                scope.spawn(move || {
+                    barrier.wait();
+                    results
+                        .lock()
+                        .unwrap()
+                        .push(registry.submit(player, command));
+                });
+            }
+        });
+
+        let results = results.lock().unwrap();
+        assert_eq!(results.len(), 2);
+        // Exactly one racer wins the creation; the other is rejected as a
+        // duplicate with a conflicting payload. Which one wins is racy, so
+        // the assertions are on the aggregate outcome.
+        let winners = results
+            .iter()
+            .filter(|r| matches!(r, Ok(Submission::Acked(CommandAck::GameCreated { .. }))))
+            .count();
+        assert_eq!(winners, 1, "exactly one racer may create the game");
+        let rejection = results
+            .iter()
+            .filter_map(|r| r.as_ref().err())
+            .next()
+            .expect("the losing racer must be rejected");
+        assert_eq!(rejection, &err::duplicate_command("conflicting_payload"));
+        drop(results);
+
+        // One game, one lock entry — the loser's orphan lock is reclaimed.
+        let state = registry.state();
+        assert_eq!(state.games.len(), 1);
+        assert_eq!(
+            state.locks.len(),
+            1,
+            "the loser's orphan lock must be reclaimed"
+        );
+        drop(state);
     }
 }
