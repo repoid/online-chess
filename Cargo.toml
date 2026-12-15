@@ -9,6 +9,7 @@ members = [
     "crates/chess-core",
     "crates/chess-models",
     "crates/chess-protocol",
+    "crates/game-server",
 ]
 
 [workspace.dependencies]
@@ -23,6 +24,9 @@ tower = "0.5"
 prost = "0.14.6"
 prost-build = "0.14.6"
 trybuild = "1.0.127"
+sha2 = "0.10.9"
+rand = "0.9"
+base64 = "0.22.1"
 
 # workspace
 ui = { path = "packages/ui" }
@@ -30,3 +34,4 @@ api = { path = "packages/api" }
 chess-core = { path = "crates/chess-core" }
 chess-models = { path = "crates/chess-models" }
 chess-protocol = { path = "crates/chess-protocol" }
+game-server = { path = "crates/game-server" }

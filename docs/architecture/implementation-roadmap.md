@@ -18,8 +18,8 @@
 > coordinated with the idempotency record and semantic replay
 > (§7.3/§8.8 — P3-M3 scope/acceptance), and stale rev. 7 live references
 > updated to rev. 8)
-> — **P3-M1 complete (2026-12-14); P3-M2…M4 not
-> started.** The authoritative server contract is
+> — **P3-M1 complete (2026-12-14); P3-M2 complete (2026-12-15); P3-M3…M4
+> not started.** The authoritative server contract is
 > [multiplayer.md](multiplayer.md) rev. 8; this roadmap sequences it. Rules:
 > one phase (or one bounded milestone) at a time
 > (`prompts/02-phase-execution.md`); phases below deliberately separate
@@ -217,9 +217,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > [Milestone mapping](#milestone-mapping-rev-2--rev-3) for how the rev. 2
 > monolith phase and the provisional Phase-2 task labels (P2-1…P2-3) map
 > onto them. **No competing roadmap is introduced.**
-> Status: **P3-M1 complete (2026-12-14)** — `crates/chess-models` and
-> `crates/chess-protocol` landed (see the P3-M1 completion note); P3-M2…M4
-> not started. Each milestone begins only with the approvals listed under
+> Status: **P3-M1 complete (2026-12-14); P3-M2 complete (2026-12-15)** —
+> `crates/chess-models` and `crates/chess-protocol` landed (see the P3-M1
+> completion note) and `crates/game-server` landed (see the P3-M2
+> completion note); P3-M3…M4 not started. Each milestone begins only with
+> the approvals listed under
 > Cross-phase rules.
 
 - **Objective:** authoritative game server works end-to-end with **no UI**:
@@ -289,6 +291,30 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   `chess-core` re-export or rule re-implementation.
 
 ### P3-M2 — Application foundation (game-server, in-memory)
+
+> **Completed 2026-12-15.** `crates/game-server` landed: `GameRegistry`
+> applying the §8.2 pipeline in the normative order (idempotency lookup →
+> per-game keyed-mutex lock → post-lock re-lookup → membership → lifecycle
+> → turn/legality/app-state → `expected_version` → transition → publish
+> after commit; lock order game → registry), D-5 invitation tokens (256-bit
+> CSPRNG, URL-safe base64 without padding, SHA-256
+> `"chess.invitation-token.v1"` hash-only storage-boundary shape, atomic
+> single-use consumption, non-consumption on failure), D-4 version
+> negotiation (major 1 pin, minor skew accepted, major mismatch terminal;
+> `PROTOCOL_MINOR = 1` after the additive D-1/D-2 bump), D-1 `CancelGame`,
+> D-2 `CommandAccepted` + the ten lifecycle/state `GameEvent` variants with
+> `command_id` + post-transition `version` on every ack, the ADR-0009
+> `SessionVerifier` abstraction with the `dev-auth`-gated in-memory
+> implementation, §10 error-taxonomy mapping, and terminal-move `Snapshot`
+> delivery. Acceptance matrix green: lifecycle (9 tests), error mapping
+> (8), idempotency/concurrency (5), wire protocol (12 + 1 `dev-auth`-gated)
+> plus the `dev-auth` verifier suite; all workspace gates pass
+> (`cargo fmt --all --check`,
+> `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+> `cargo test --workspace`, `cargo test -p game-server --features
+> dev-auth`) and the committed generated code matches the pinned protoc
+> 37.0. Implementation record, interpretations, and out-of-scope lint
+> fixes: review-notes.md round 30 (`## 35.`).
 
 - **Scope:** `crates/game-server` skeleton: `GameRegistry`, per-game
   session task, command pipeline application logic (§8.2 steps 2–9:
@@ -362,24 +388,22 @@ game online from two browsers, with reconnect. P5–P8 extend it.
      first frame ⇒ close with no `Error`; absent version ⇒ major 0;
      `PROTOCOL_VERSION_UNSUPPORTED` + close on major mismatch; minor
      mismatch accepted with an informational log).
-     **Command-surface and event-set completeness** (multiplayer.md §14A
-     D-1/D-2, *proposed owner decisions — pending approval*; D-2 **updated
-     in place by Stage 2.6**): the
-     `CancelGame` command and the `CommandAccepted` / lifecycle `GameEvent`
-     variants land here **only if the owner approves them**, together with
-     the Stage 2.6 ack-contract fields — every ack carries `command_id` +
-     post-transition `version`; `GameCreated`/`DrawClaimResult` gain both
-     fields and `MoveApplied`'s payload `version` is reserved; the outer
-     `GameEvent` envelope carries `game_id` + `version`, payloads carry
-     actor/transition fields only (additive 1.0 → 1.1 minor bump); otherwise
-     the
-     round-22 interpretations (Resign-like cancellation, named-set-only
-     events) stand for P3-M2.
-- **Dependencies:** P3-M1; ADR-0009 rev. 2 approval still **Proposed**
-  (this milestone's gate). ADR-0003 rev. 3 / ADR-0006 rev. 4 were
-  **Approved 2026-12-14** (carried from P3-M1). The real auth provider is
-  **not** required at this milestone (§9.5, owner-approved decision #1).
-  No Redis or other persistence mechanism is introduced at this milestone.
+      **Command-surface and event-set completeness** (multiplayer.md §14A
+      D-1/D-2, **owner-approved 2026-12-15**; D-2 **updated in place by
+      Stage 2.6**): the `CancelGame` command and the `CommandAccepted` /
+      lifecycle `GameEvent` variants land here, together with the Stage 2.6
+      ack-contract fields — every ack carries `command_id` + post-transition
+      `version`; `GameCreated`/`DrawClaimResult` gain both fields and
+      `MoveApplied`'s payload `version` is reserved; the outer `GameEvent`
+      envelope carries `game_id` + `version`, payloads carry actor/transition
+      fields only (additive 1.0 → 1.1 minor bump).
+- **Dependencies:** P3-M1; **ADR-0009 rev. 2 approved 2026-12-15** (commit
+  ref `0a3ddab`; this milestone's gate is now closed) and §14A D-1/D-2/D-4/D-5
+  **approved 2026-12-15** (same commit ref; D-3 remains proposed). ADR-0003
+  rev. 3 / ADR-0006 rev. 4 were **Approved 2026-12-14** (carried from P3-M1).
+  The real auth provider is **not** required at this milestone (§9.5,
+  owner-approved decision #1). No Redis or other persistence mechanism is
+  introduced at this milestone.
 - **Acceptance:** unit matrix green (§12 rows 2, 4, 5): command-pipeline
   rejection matrix (membership/lifecycle/turn/version/idempotency), every
   invalid draw-offer transition, claim granted/inadmissible + automatic

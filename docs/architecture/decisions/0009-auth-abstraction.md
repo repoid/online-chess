@@ -1,10 +1,10 @@
 # ADR-0009 — Authentication Abstraction: `SessionVerifier`/`AuthProvider`; Real Provider Deferred
 
-- **Status:** **Proposed** (rev. 2 — the deferral boundary and the
-  dev/test guest-session scope are recorded as **owner-approved
-  decisions** (`multiplayer.md` §14 #1/#6, approved 2026-12-14), but the
-  ADR revision itself has not received separate approval; the P3-M2
-  architecture-decision gate is still open)
+- **Status:** **Approved** (rev. 2 — owner-approved 2026-12-15, commit ref
+  `0a3ddab`; the P3-M2 architecture-decision gate is now closed. The
+  deferral boundary and the dev/test guest-session scope were already
+  owner-approved decisions (`multiplayer.md` §14 #1/#6, approved
+  2026-12-14).)
 - **Date:** 2026-12-13 (rev. 2: 2026-12-14)
 - **Companion:** [multiplayer.md](../multiplayer.md) rev. 8 §9 (normative),
   §14 (owner decisions, approved 2026-12-14), §14A (Stage 2.5 proposals,
@@ -194,3 +194,8 @@ know which was used.
   identity comes only from the verified principal). The
   `SessionVerifier`/`AuthProvider` abstraction is unchanged. No technical
   content changed; no revision bump. Recorded in review-notes round 28.
+- **Approved (2026-12-15, Stage P3-M2):** owner approval of rev. 2 recorded
+  (commit ref `0a3ddab`); the P3-M2 architecture-decision gate is closed.
+  The `SessionVerifier`/`AuthProvider` abstraction, upgrade-time binding, and
+  in-memory dev/test implementation are approved as written. No technical
+  content changed; no revision bump. Recorded in review-notes round 29.

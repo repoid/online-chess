@@ -109,6 +109,14 @@ message Resign {
   uint64 expected_version = 3;
 }
 
+// CancelGame (§14A D-1): the creator may cancel a game that has not yet
+// started (lifecycle WaitingForPlayers or Ready).
+message CancelGame {
+  string game_id = 1;
+  string command_id = 2;
+  uint64 expected_version = 3;
+}
+
 message RequestSync {
   string game_id = 1;
   uint64 since_version = 2;
@@ -135,6 +143,7 @@ message ClientMessage {
     Resign resign = 11;
     RequestSync request_sync = 12;
     Ping ping = 13;
+    CancelGame cancel_game = 14;
   }
 }
 
@@ -228,6 +237,10 @@ message GameCreated {
   // Delivered exactly once to the creator (§9.6); never appears in
   // snapshots, GameEvents, or lobby listings.
   string invitation_token = 2;
+  // §4.4: every accepted command's ack carries its command_id and the
+  // authoritative resulting version.
+  string command_id = 3;
+  uint64 version = 4;
 }
 
 message MoveAccepted {
@@ -243,6 +256,17 @@ message DrawClaimResult {
   // Stable reason string mapped from the server-side claim-admissibility
   // evaluation (§5.6).
   string reason = 2;
+  // §4.4: every accepted command's ack carries its command_id and the
+  // authoritative resulting version.
+  string command_id = 3;
+  uint64 version = 4;
+}
+
+// Generic ack for accepted commands whose domain result carries no extra
+// payload (§4.4).
+message CommandAccepted {
+  string command_id = 1;
+  uint64 version = 2;
 }
 
 message CommandAck {
@@ -250,22 +274,74 @@ message CommandAck {
     GameCreated game_created = 1;
     MoveAccepted move_accepted = 2;
     DrawClaimResult draw_claim_result = 3;
+    CommandAccepted command_accepted = 4;
   }
 }
 
+// Lifecycle event envelope (§4.4, §14A D-2): game_id and version live only
+// in the outer envelope; payload variants never repeat them.
 message GameEvent {
   uint64 version = 1;
+  string game_id = 3;
   oneof event {
     MoveApplied move_applied = 2;
+    GameCreatedEvent game_created = 4;
+    GameJoinedEvent game_joined = 5;
+    GameStartedEvent game_started = 6;
+    GameCancelledEvent game_cancelled = 7;
+    GameResignedEvent game_resigned = 8;
+    DrawOfferedEvent draw_offered = 9;
+    DrawOfferCancelledEvent draw_offer_cancelled = 10;
+    DrawOfferRespondedEvent draw_offer_responded = 11;
+    DrawClaimGrantedEvent draw_claim_granted = 12;
   }
 }
 
 message MoveApplied {
   string command_id = 1;
-  uint64 version = 2;
+  // §4.4: version moved to the GameEvent envelope; field number never
+  // reused.
+  reserved 2;
   string uci = 3;
   string san = 4;
   string fen = 5;
+}
+
+message GameCreatedEvent {
+  string creator_player_id = 1;
+  Color color = 2;
+}
+
+message GameJoinedEvent {
+  string player_id = 1;
+  Color color = 2;
+}
+
+message GameStartedEvent {}
+
+message GameCancelledEvent {
+  string cancelled_by = 1;
+}
+
+message GameResignedEvent {
+  string resigned_by = 1;
+  GameResult result = 2;
+}
+
+message DrawOfferedEvent {
+  string offerer_player_id = 1;
+}
+
+message DrawOfferCancelledEvent {
+  string offerer_player_id = 1;
+}
+
+message DrawOfferRespondedEvent {
+  bool accepted = 1;
+}
+
+message DrawClaimGrantedEvent {
+  DrawRule rule = 1;
 }
 
 message Pong {}

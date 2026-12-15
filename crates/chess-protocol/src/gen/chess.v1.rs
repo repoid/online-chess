@@ -93,6 +93,17 @@ pub struct Resign {
     #[prost(uint64, tag = "3")]
     pub expected_version: u64,
 }
+/// CancelGame (§14A D-1): the creator may cancel a game that has not yet
+/// started (lifecycle WaitingForPlayers or Ready).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CancelGame {
+    #[prost(string, tag = "1")]
+    pub game_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub command_id: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "3")]
+    pub expected_version: u64,
+}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestSync {
     #[prost(string, tag = "1")]
@@ -110,7 +121,7 @@ pub struct ClientMessage {
     pub request_id: ::prost::alloc::string::String,
     #[prost(
         oneof = "client_message::Command",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14"
     )]
     pub command: ::core::option::Option<client_message::Command>,
 }
@@ -140,6 +151,8 @@ pub mod client_message {
         RequestSync(super::RequestSync),
         #[prost(message, tag = "13")]
         Ping(super::Ping),
+        #[prost(message, tag = "14")]
+        CancelGame(super::CancelGame),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -230,6 +243,12 @@ pub struct GameCreated {
     /// snapshots, GameEvents, or lobby listings.
     #[prost(string, tag = "2")]
     pub invitation_token: ::prost::alloc::string::String,
+    /// §4.4: every accepted command's ack carries its command_id and the
+    /// authoritative resulting version.
+    #[prost(string, tag = "3")]
+    pub command_id: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "4")]
+    pub version: u64,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct MoveAccepted {
@@ -252,10 +271,25 @@ pub struct DrawClaimResult {
     /// evaluation (§5.6).
     #[prost(string, tag = "2")]
     pub reason: ::prost::alloc::string::String,
+    /// §4.4: every accepted command's ack carries its command_id and the
+    /// authoritative resulting version.
+    #[prost(string, tag = "3")]
+    pub command_id: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "4")]
+    pub version: u64,
+}
+/// Generic ack for accepted commands whose domain result carries no extra
+/// payload (§4.4).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CommandAccepted {
+    #[prost(string, tag = "1")]
+    pub command_id: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub version: u64,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CommandAck {
-    #[prost(oneof = "command_ack::Ack", tags = "1, 2, 3")]
+    #[prost(oneof = "command_ack::Ack", tags = "1, 2, 3, 4")]
     pub ack: ::core::option::Option<command_ack::Ack>,
 }
 /// Nested message and enum types in `CommandAck`.
@@ -268,13 +302,19 @@ pub mod command_ack {
         MoveAccepted(super::MoveAccepted),
         #[prost(message, tag = "3")]
         DrawClaimResult(super::DrawClaimResult),
+        #[prost(message, tag = "4")]
+        CommandAccepted(super::CommandAccepted),
     }
 }
+/// Lifecycle event envelope (§4.4, §14A D-2): game_id and version live only
+/// in the outer envelope; payload variants never repeat them.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GameEvent {
     #[prost(uint64, tag = "1")]
     pub version: u64,
-    #[prost(oneof = "game_event::Event", tags = "2")]
+    #[prost(string, tag = "3")]
+    pub game_id: ::prost::alloc::string::String,
+    #[prost(oneof = "game_event::Event", tags = "2, 4, 5, 6, 7, 8, 9, 10, 11, 12")]
     pub event: ::core::option::Option<game_event::Event>,
 }
 /// Nested message and enum types in `GameEvent`.
@@ -283,20 +323,84 @@ pub mod game_event {
     pub enum Event {
         #[prost(message, tag = "2")]
         MoveApplied(super::MoveApplied),
+        #[prost(message, tag = "4")]
+        GameCreated(super::GameCreatedEvent),
+        #[prost(message, tag = "5")]
+        GameJoined(super::GameJoinedEvent),
+        #[prost(message, tag = "6")]
+        GameStarted(super::GameStartedEvent),
+        #[prost(message, tag = "7")]
+        GameCancelled(super::GameCancelledEvent),
+        #[prost(message, tag = "8")]
+        GameResigned(super::GameResignedEvent),
+        #[prost(message, tag = "9")]
+        DrawOffered(super::DrawOfferedEvent),
+        #[prost(message, tag = "10")]
+        DrawOfferCancelled(super::DrawOfferCancelledEvent),
+        #[prost(message, tag = "11")]
+        DrawOfferResponded(super::DrawOfferRespondedEvent),
+        #[prost(message, tag = "12")]
+        DrawClaimGranted(super::DrawClaimGrantedEvent),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct MoveApplied {
     #[prost(string, tag = "1")]
     pub command_id: ::prost::alloc::string::String,
-    #[prost(uint64, tag = "2")]
-    pub version: u64,
     #[prost(string, tag = "3")]
     pub uci: ::prost::alloc::string::String,
     #[prost(string, tag = "4")]
     pub san: ::prost::alloc::string::String,
     #[prost(string, tag = "5")]
     pub fen: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GameCreatedEvent {
+    #[prost(string, tag = "1")]
+    pub creator_player_id: ::prost::alloc::string::String,
+    #[prost(enumeration = "Color", tag = "2")]
+    pub color: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GameJoinedEvent {
+    #[prost(string, tag = "1")]
+    pub player_id: ::prost::alloc::string::String,
+    #[prost(enumeration = "Color", tag = "2")]
+    pub color: i32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GameStartedEvent {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GameCancelledEvent {
+    #[prost(string, tag = "1")]
+    pub cancelled_by: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GameResignedEvent {
+    #[prost(string, tag = "1")]
+    pub resigned_by: ::prost::alloc::string::String,
+    #[prost(enumeration = "GameResult", tag = "2")]
+    pub result: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DrawOfferedEvent {
+    #[prost(string, tag = "1")]
+    pub offerer_player_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DrawOfferCancelledEvent {
+    #[prost(string, tag = "1")]
+    pub offerer_player_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DrawOfferRespondedEvent {
+    #[prost(bool, tag = "1")]
+    pub accepted: bool,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DrawClaimGrantedEvent {
+    #[prost(enumeration = "DrawRule", tag = "1")]
+    pub rule: i32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Pong {}

@@ -2189,15 +2189,16 @@ documentation contradictions.
 
 ---
 
-## 14A. Proposed owner decisions (Stage 2.5 — awaiting owner review)
+## 14A. Owner decisions (Stage 2.5 proposals — approved 2026-12-15)
 
 Added by the Stage 2.5 documentation reconciliation. These resolve the
 outstanding protocol design gaps identified between the rev. 4 contract and
-the P3-M1 implementation. **None is owner-approved yet** — each carries a
-recommendation and an approval status. They complement §14 (the seven
-2026-12-14 owner-approved decisions); approving them does not approve this
-document or any ADR as a whole, and approving them does not by itself
-authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
+the P3-M1 implementation. **D-1, D-2, D-4, and D-5 are owner-approved
+(2026-12-15, commit ref `0a3ddab`); D-3 remains proposed.** They complement
+§14 (the seven 2026-12-14 owner-approved decisions); approving them does not
+approve this document or any ADR as a whole, and approving them does not by
+itself authorize P3-M2 implementation (the roadmap P3-M2 entry remains the
+gate).
 
 ### D-1. Cancellation command (`CancelGame`)
 
@@ -2225,13 +2226,11 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   §5.1/§5.3 (lifecycle note), §10 (`cancelled` subcode usage), ADR-0006
   D-1 (message set, at its next revision), roadmap P3-M2 (command surface +
   tests).
-- **Approval status:** **proposed** — no prior owner decision covers it
-  (round 22 documented the Resign-like interpretation as an implementation
-  note, not an approved decision). **Recommendation: adopt.** The lifecycle
-  documentation, outcome table, error subcode, and `GameResult.CANCELLED`
-  already assume cancellation exists; a real command is the minimal
-  consistent resolution and avoids overloading `Resign` (whose ack/event
-  semantics differ).
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (commit ref `0a3ddab`). The lifecycle documentation, outcome table, error
+  subcode, and `GameResult.CANCELLED` already assumed cancellation exists;
+  adopting the real command is the minimal consistent resolution and avoids
+  overloading `Resign` (whose ack/event semantics differ).
 
 ### D-2. Command acknowledgements and game-event completeness
 
@@ -2294,13 +2293,12 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   table), §4.4 (ack contract + envelope), §6.1/§6.4 (event set, fan-out),
   roadmap P3-M2 (event set + ack-shape tests + client-state tests),
   ADR-0006 D-1 at its next revision.
-- **Approval status:** **proposed** — the named-set-only interpretation was
-  a round-22 implementation note. **Recommendation: adopt both.** Acks
-  without a generic variant leave six accepted commands with no
-  distinguishable ack, and acks without `command_id`/`version` leave the
-  client unable to correlate an ack or trust its version (§4.4); events
-  without the variants above leave subscribers unable to react to any
-  outcome except a move.
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (commit ref `0a3ddab`). Acks without a generic variant leave six accepted
+  commands with no distinguishable ack, and acks without `command_id`/
+  `version` leave the client unable to correlate an ack or trust its version
+  (§4.4); events without the variants above leave subscribers unable to react
+  to any outcome except a move.
 
 ### D-3. Deferred domain types (`GameSummary`, `GameRecord`, `ConnectionId`)
 
@@ -2371,9 +2369,8 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
 - **Affected documents / criteria:** this doc §4.5 (rules 6–7), roadmap
   P3-M2 (version check + close behavior tests, incl. the undecodable-frame
   and absent-version cases), ADR-0006 D-1 at its next revision.
-- **Approval status:** **proposed** (pins existing wire-format behavior;
-  §4.5 rules 6–7 state the same ordering normatively as of Stage 2.6).
-  **Recommendation: adopt** — pinning major 1 / minor 0 and the
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (commit ref `0a3ddab`). Pinning major 1 / minor 0 and the
   post-authentication, per-frame check closes the last unspecified protocol
   behavior without new wire format.
 
@@ -2458,12 +2455,10 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   wording reconciliation + §8.8 recovery-column amendment), roadmap P3-M2
   (scope + acceptance criteria + test matrix), ADR-0005 §persistence-
   boundary note at P3-M3.
-- **Approval status:** **partially approved** — the token's *shape and
-  existence* are owner-approved (§14 decision #5, 2026-12-14); the
-  P3-M2 *scope* items above (bearer binding, hashing contract, test
-  matrix) are **proposed**. **Recommendation: adopt all**
-  — they close every gap the directive listed without touching the wire
-  format or adding persistence.
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (commit ref `0a3ddab`). The token's *shape and existence* are owner-approved
+  (§14 decision #5, 2026-12-14); the P3-M2 *scope* items (bearer binding,
+  hashing contract, test matrix) are now also approved.
 
 ---
 

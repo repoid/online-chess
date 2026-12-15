@@ -49,12 +49,12 @@
 //!   abbreviated the same way). Joining is mutating — §8.2 steps 2 and 11
 //!   key idempotency and seat insertion on `(game_id, player_id,
 //!   command_id)` — so [Command::JoinGame] carries both fields.
-//! - **No `CancelGame` command.** §5.1's allowed-commands column and §5.3's
-//!   cancellation row reference cancellation, but §4.2/§4.3 enumerate
-//!   exactly eleven commands without one, and §5.1 models cancellation as a
-//!   Resign-like outcome mapping to `Finished` / `result = cancelled`. The
-//!   eleven commands of §4.2 are implemented as-is; the documentation
-//!   inconsistency is flagged for P3-M2.
+//! - **`CancelGame` (§14A D-1, implemented in P3-M2).** §4.2/§4.3 of the
+//!   rev. 8 contract enumerate twelve commands including `CancelGame`
+//!   (owner-approved 2026-12-15): the creator cancels a game in
+//!   `WaitingForPlayers` or `Ready`, which ends `Finished` with
+//!   `result = cancelled`. [Command::CancelGame] carries
+//!   `command_id` + `expected_version` like every other mutating command.
 
 //! # Invitation-token serialization safety (§9.6)
 //!
@@ -89,7 +89,7 @@ mod invitation;
 
 pub use command::{Command, DrawRule};
 pub use error::{ErrorClassification, ErrorCode, GameError};
-pub use event::{GameEvent, MoveAcceptance};
+pub use event::{GameEvent, GameEventEnvelope, MoveAcceptance};
 pub use game::{
     ClaimableDraws, Color, GameResult, GameSnapshot, LifecycleState, PendingDrawOffer, PlayerSeat,
 };

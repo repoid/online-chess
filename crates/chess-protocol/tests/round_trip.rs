@@ -23,8 +23,8 @@ fn round_trip<M: Message + PartialEq + Default>(msg: &M) -> M {
 #[test]
 fn version_representation() {
     let v = version();
-    assert_eq!(v.major, 1);
-    assert_eq!(v.minor, 0);
+    assert_eq!(v.major, chess_protocol::PROTOCOL_MAJOR);
+    assert_eq!(v.minor, chess_protocol::PROTOCOL_MINOR);
     assert_eq!(round_trip(&v), v);
 }
 
@@ -152,6 +152,15 @@ fn every_client_message_variant_round_trips() {
             request_id: cid.into(),
             command: Some(client_message::Command::Ping(Ping {})),
         },
+        ClientMessage {
+            protocol_version: Some(version()),
+            request_id: cid.into(),
+            command: Some(client_message::Command::CancelGame(CancelGame {
+                game_id: gid.into(),
+                command_id: cid.into(),
+                expected_version: 1,
+            })),
+        },
     ];
 
     for msg in &cases {
@@ -162,7 +171,11 @@ fn every_client_message_variant_round_trips() {
             msg.request_id
         );
     }
-    assert_eq!(cases.len(), 11, "§4.2 defines exactly eleven commands");
+    assert_eq!(
+        cases.len(),
+        12,
+        "§4.2 plus §14A D-1 define exactly twelve commands"
+    );
 }
 
 #[test]
@@ -205,6 +218,8 @@ fn every_server_message_variant_round_trips() {
                 ack: Some(command_ack::Ack::GameCreated(GameCreated {
                     game_id: "g".into(),
                     invitation_token: "tok".into(),
+                    command_id: "c1".into(),
+                    version: 0,
                 })),
             })),
         },
@@ -227,7 +242,19 @@ fn every_server_message_variant_round_trips() {
             message: Some(server_message::Message::CommandAck(CommandAck {
                 ack: Some(command_ack::Ack::DrawClaimResult(DrawClaimResult {
                     granted: false,
-                    reason: "no_repetition".into(),
+                    reason: "not_claimable".into(),
+                    command_id: "c3".into(),
+                    version: 9,
+                })),
+            })),
+        },
+        ServerMessage {
+            protocol_version: Some(version()),
+            request_id: "c3b".into(),
+            message: Some(server_message::Message::CommandAck(CommandAck {
+                ack: Some(command_ack::Ack::CommandAccepted(CommandAccepted {
+                    command_id: "c3b".into(),
+                    version: 2,
                 })),
             })),
         },
@@ -236,12 +263,36 @@ fn every_server_message_variant_round_trips() {
             request_id: String::new(),
             message: Some(server_message::Message::GameEvent(GameEvent {
                 version: 5,
+                game_id: "g".into(),
                 event: Some(game_event::Event::MoveApplied(MoveApplied {
                     command_id: "c2".into(),
-                    version: 5,
                     uci: "e2e4".into(),
                     san: "e4".into(),
                     fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1".into(),
+                })),
+            })),
+        },
+        ServerMessage {
+            protocol_version: Some(version()),
+            request_id: String::new(),
+            message: Some(server_message::Message::GameEvent(GameEvent {
+                version: 0,
+                game_id: "g".into(),
+                event: Some(game_event::Event::GameCreated(GameCreatedEvent {
+                    creator_player_id: "p1".into(),
+                    color: Color::White as i32,
+                })),
+            })),
+        },
+        ServerMessage {
+            protocol_version: Some(version()),
+            request_id: String::new(),
+            message: Some(server_message::Message::GameEvent(GameEvent {
+                version: 4,
+                game_id: "g".into(),
+                event: Some(game_event::Event::GameResigned(GameResignedEvent {
+                    resigned_by: "p2".into(),
+                    result: GameResult::WhiteWin as i32,
                 })),
             })),
         },

@@ -2708,3 +2708,275 @@ approval**; no implementation authorized; P3-M2 not started.
 
 **Stage 2.9 complete. Remaining owner decisions unchanged (§14A
 D-1…D-5 + ADR-0009); awaiting owner review before any milestone.**
+
+---
+
+## 34. P3-M2 gate — owner approval of ADR-0009 rev. 2 and §14A D-1/D-2/D-4/D-5 (round 29)
+
+**Scope:** owner approval recorded for the P3-M2 architecture-decision gate
+and the four outstanding §14A protocol decisions, then **P3-M2
+implementation** (application foundation / `game-server`, in-memory). This
+round records the approvals first; the implementation itself is recorded in
+the following round.
+
+**Approved (2026-12-15, commit ref `0a3ddab`):**
+
+- **ADR-0009 rev. 2** — the `SessionVerifier`/`AuthProvider` abstraction,
+  upgrade-time binding, and in-memory dev/test implementation are approved
+  as written. The P3-M2 architecture-decision gate is **closed**. ADR-0009
+  status: Proposed → **Approved** (rev. 2; no technical content changed, no
+  revision bump).
+- **§14A D-1 — `CancelGame` command** — the twelfth mutating command
+  (`CancelGame { game_id, command_id, expected_version }`) is approved.
+  Authorization: either seated player; lifecycle-valid only while
+  `WaitingForPlayers` or `Ready`; success transitions the game to `Finished`
+  with `result = cancelled`, version increments by one, and a `GameCancelled`
+  event is published.
+- **§14A D-2 — command acknowledgements and game-event completeness** —
+  the generic `CommandAccepted { command_id, version }` ack variant and the
+  lifecycle/state `GameEvent` variants are approved, together with the
+  Stage 2.6 ack-contract fields (every ack carries `command_id` +
+  post-transition `version`; `GameCreated`/`DrawClaimResult` gain both
+  fields; `MoveApplied`'s payload `version` is reserved; `game_id` +
+  `version` live only in the outer `GameEvent` envelope).
+- **§14A D-4 — protocol-version negotiation** — pin major 1 / minor 0,
+  per-frame check after upgrade authentication and before any command
+  processing; undecodable first frame ⇒ close with no `Error`; absent
+  version ⇒ major 0; `PROTOCOL_VERSION_UNSUPPORTED` + close on major
+  mismatch; minor mismatch accepted with an informational log.
+- **§14A D-5 — P3-M2 invitation-token scope** — bearer binding (game +
+  free seat), SHA-256 hashing contract (32 random bytes / 256 bits, URL-safe
+  base64 without padding, domain-separation prefix
+  `"chess.invitation-token.v1"`, constant-time compare, hash-only storage),
+  atomic consumption with successful seat assignment, lifecycle-bound
+  expiry (no independent TTL), no plaintext exposure, and the full test
+  matrix are approved.
+
+**Remain proposed:** **§14A D-3** (deferred domain types `GameSummary`,
+`GameRecord`, `ConnectionId`) — not part of the P3-M2 gate; unchanged.
+
+**Not approved (scope discipline):** ADR-0001, ADR-0004, ADR-0005, and
+ADR-0008 are **not** approved by this round; the approval is limited to
+ADR-0009 rev. 2 and §14A D-1/D-2/D-4/D-5. Approving these does not approve
+multiplayer.md or any ADR as a whole.
+
+**Cross-document updates:** multiplayer.md (§14A header + D-1/D-2/D-4/D-5
+approval statuses); ADR-0009 (status → Approved rev. 2 + revision-history
+note); implementation-roadmap.md (P3-M2 dependencies line + command-surface
+wording).
+
+**Round 29 complete. P3-M2 gate closed; implementation proceeds in the
+following round.**
+
+## 35. P3-M2 implementation — application foundation (`crates/game-server`, in-memory) (round 30)
+
+**Scope:** the P3-M2 milestone (`implementation-roadmap.md`,
+`### P3-M2`) against the round-29 gate (`## 34.`; ADR-0009 rev. 2 + §14A
+D-1/D-2/D-4/D-5, approved 2026-12-15, commit ref `0a3ddab`). In-rev
+implementation record — no revision bumps, no multiplayer.md changes.
+D-3 remains proposed; ADR-0001/0004/0005/0008 remain unapproved and
+untouched.
+
+### Landed
+
+**New crate `crates/game-server`** (modules: `conv`, `error`, `security`,
+`session`, `time`, `version`, `registry`, `tokens`):
+
+- **`GameRegistry`** applying the §8.2 pipeline in the normative order:
+  idempotency lookup → per-game keyed-mutex lock → post-lock idempotency
+  re-lookup → membership → lifecycle → turn/legality/app-state →
+  `expected_version` → transition → commit → publish after commit. The
+  §8.2 step-4 serialization point is the per-game keyed mutex (the
+  §8.6/§8.7 process-local mechanism); the lock order is always game lock →
+  registry mutex. No SQL, no durable persistence (P3-M3).
+- **Version bookkeeping (§6.1):** `CreateGame` → 0; `JoinGame` 0 → 1;
+  `StartGame` 1 → 2; move *k* uses `expected_version = 2 + i` and lands at
+  `2 + k`; exact-equality check (`STALE_VERSION` carries
+  `current_version`, classification `RequiresSync`); the Fool's-mate
+  scenario ends at version 6.
+- **D-5 invitation tokens (§9.6):** 32-byte CSPRNG issuance on
+  `CreateGame`, URL-safe base64 without padding; SHA-256 over the raw
+  decoded bytes under the domain-separation prefix
+  `"chess.invitation-token.v1"` (the hash-only storage-boundary shape);
+  verification + single-use consumption on `JoinGame`, atomic with
+  successful seat assignment; failed validation or failed seat assignment
+  does not consume a valid token; the raw value never leaves the
+  `GameCreated` ack (wire-audited by
+  `invitation_token_only_leaks_in_the_game_created_ack`).
+- **D-4 version negotiation (§4.5 rules 6–7):** major 1 pin
+  (`PROTOCOL_MAJOR = 1`); `PROTOCOL_MINOR = 1` after the additive D-1/D-2
+  bump; minor skew accepted; major mismatch ⇒
+  `PROTOCOL_VERSION_UNSUPPORTED` + close before any command processing;
+  absent version ⇒ major 0; undecodable first frame ⇒ close with no
+  `Error`.
+- **D-1 `CancelGame`:** the twelfth mutating command; either seated
+  player; lifecycle-valid while `WaitingForPlayers`/`Ready`; success
+  transitions to `Finished` with `result = cancelled`, version +1, and
+  `GameCancelled` published.
+- **D-2 ack/event surface:** the `CommandAccepted` ack variant and the ten
+  lifecycle/state `GameEvent` variants (`MoveApplied`, `GameCreated`,
+  `GameJoined`, `GameStarted`, `GameCancelled`, `GameResigned`,
+  `DrawOffered`, `DrawOfferCancelled`, `DrawOfferResponded`,
+  `DrawClaimGranted`); every ack carries `command_id` + post-transition
+  `version`; terminal moves publish `MoveApplied` followed by an
+  authoritative `Snapshot` at the same version; creation (version 0)
+  publishes events only.
+- **ADR-0009 auth:** the `SessionVerifier` abstraction with upgrade-time
+  identity binding (`upgrade_binds_the_principal_identity`); the
+  in-memory seeded-player implementation lives behind the `dev-auth`
+  Cargo feature and is never compiled into production builds (real
+  provider is P5, owner decision #1).
+- **§10 error taxonomy:** all fourteen `ErrorCode` variants mapped to wire
+  error shapes with subcodes and classifications; `ClaimDraw`
+  inadmissible ⇒ `DrawClaimResult` ack (a processed command, not an
+  `Error`).
+- **CreateGame idempotency (§8.8):** in-memory `create_requests` map
+  keyed by `(player_id, command_id)`; a same-command retry replays a
+  semantically identical `GameCreated` ack (original `game_id` + original
+  token value, no re-issuance); a different payload ⇒
+  `DUPLICATE_COMMAND`; concurrent identical creates serialize on the key
+  and the loser replays the stored ack.
+
+**Protocol/model surface (additive, minor 0 → 1):** `chess.proto` gains
+`CancelGame`, `CommandAccepted`, and the lifecycle `GameEvent` variants;
+`chess-models` gains `Command::CancelGame`, the ten-variant `GameEvent`,
+and `GameEventEnvelope`; the generated code was regenerated with the
+pinned protoc 37.0 and committed (regeneration is idempotent against the
+committed tree); the compatibility and round-trip tests were updated for
+the 1.0 → 1.1 additive bump.
+
+### Acceptance matrix (roadmap P3-M2)
+
+- Command-pipeline rejection matrix (membership/lifecycle/turn/version/
+  idempotency): `tests/errors.rs` (8 tests), `tests/lifecycle.rs` (9),
+  `tests/idempotency_concurrency.rs` (5).
+- Draw-offer transitions incl. decline-clears-offer +1 (§5.5 rule 9),
+  claim granted/inadmissible + automatic draws (§5.6), and both the
+  resignation and checkmate terminal paths: `tests/lifecycle.rs`.
+- Ack contract (§4.4): exactly one ack per accepted command with
+  `command_id` + post-transition `version`; stored-ack replay; terminal
+  `Snapshot` at the same version: `tests/protocol.rs`,
+  `tests/idempotency_concurrency.rs`.
+- Invitation-token matrix (§9.6): unknown/invalid, lifecycle-expired,
+  replayed, wrong-game, wrong-seat (bearer semantics), failed-assignment
+  non-consumption, concurrent-consumption, and no raw-token leakage:
+  `tests/protocol.rs`, `tests/idempotency_concurrency.rs`.
+- Protocol-version check (§4.5): undecodable first frame ⇒ silent close,
+  absent version ⇒ major 0, first-frame major mismatch terminal, minor
+  skew accepted, pre-`ConnectionReady` frame processed normally:
+  `tests/protocol.rs`.
+- `dev-auth` verifier gating: `dev_verifier_gates_on_seeded_credentials`
+  (feature-gated).
+
+### Quality gates
+
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` —
+  zero warnings (including the `dev-auth` feature path).
+- `cargo test --workspace` — all suites green (default features, the CI
+  Test-job invocation).
+- `cargo test -p game-server --features dev-auth` — green (lib 18,
+  errors 8, idempotency/concurrency 5, lifecycle 9, protocol 13).
+- The committed generated protobuf code matches the pinned protoc 37.0
+  output (regeneration produces no diff).
+- Environment note: `cargo test --workspace --all-features` cannot *link*
+  the Dioxus `desktop`/`web`/`mobile`/`api`/`ui` test binaries in this
+  development environment — the `desktop`/`web` features pull in
+  `dioxus-desktop` → `global-hotkey` → `libxdo-sys`, and the system
+  library `libxdo` is not installed here. This is a pre-existing
+  environmental limitation unrelated to this milestone (no `packages/*`
+  changes; the CI Test job runs `cargo test --workspace`, and the CI
+  Clippy job's `--all-features` invocation does not link).
+
+### Out-of-scope changes required by the clippy gate (rust 1.100 / clippy 0.1.100)
+
+Minimal, behavior-preserving lint fixes to previously committed code that
+the `-D warnings` gate flags under the newer toolchain:
+
+- `crates/chess-core/src/san.rs` — `head_body.iter().any(|c| *c == 'x')`
+  → `head_body.contains(&'x')` (`clippy::manual_contains`).
+- `packages/ui/src/echo.rs` — `use_signal(|| String::new())` →
+  `use_signal(String::new)` (`clippy::redundant_closure`).
+- `crates/game-server/src/conv.rs` — single-byte-array SHA-256 updates
+  (`hasher.update([b'c'])` style) → `hasher.update(*b"c")`
+  (`clippy::byte_char_slices`); byte-identical, so the canonical
+  `payload_hash` encoding is unchanged.
+- `crates/game-server/src/security/dev.rs` — the `dev-auth`-gated module
+  had never been compiled before the gate run; its latent `Future`/`Ready`
+  import was corrected and the `AuthMethod` import scoped to the test
+  module.
+- `crates/game-server/tests/errors.rs` — an `ErrorCase` type alias for the
+  error-matrix tuple (`clippy::type_complexity`).
+
+Cargo's unused-workspace-dependency notices for `axum`, `tokio`, `tower`,
+and `game-server` in the root manifest are cargo notices, not clippy
+lints; the dependencies are consumed by later milestones (P3-M3/M4) and
+were left as-is.
+
+### Interpretations recorded for owner review
+
+- **(a)** `sha2`, `rand`, and `base64` are not in the multiplayer.md §2
+  allow-list; they are required by the approved §9.6 token contract
+  (CSPRNG bytes, SHA-256, URL-safe base64) and are used only inside
+  `game-server` (server-side), never in the shared models. Added as
+  workspace dependencies.
+- **(b)** `UpgradeRequest`/`AuthError` are minimal projections of the §9.2
+  upgrade handshake; the full §9.2 surface is deferred.
+- **(c)** `AuthProvider` (the real provider) is deferred to P5 per §9.5 /
+  owner decision #1; only the `SessionVerifier` abstraction + the
+  in-memory dev/test implementation land here.
+- **(d)** `DrawClaimResult.reason` is a free-form string carried in the
+  ack (a processed command, not an `Error`).
+- **(e)** The `GAME_NOT_ACTIVE/cancelled` subcode is defined in the §10
+  taxonomy but is not emitted by the P3-M2 pipeline (`not_started` /
+  `already_finished` / `None` are used instead); it is reserved for later
+  milestones.
+- **(f)** `initial_fen` is derived from `ChessGame::new().to_fen()` rather
+  than a hardcoded string.
+- **(g)** The snapshot's `claimable_draws` is populated only while the
+  game is `Active`.
+- **(h)** The roadmap's "in-memory repository implementation for tests" is
+  satisfied by the registry's state maps; a separate `GameRepository`
+  trait lands in P3-M3.
+- **(i)** The roadmap's "per-game session task" is implemented as the
+  per-game keyed-mutex critical section; there is no per-connection OS
+  task at this milestone (transport is P3-M4).
+- **(j)** Per-connection fan-out is deferred to P3-M4; the publisher
+  records events/snapshots for tests.
+- **(k)** A presenter whose token names a seat they already hold receives
+  `SEAT_TAKEN`/`same_player_both_seats` (bearer semantics, §9.6).
+- **(l)** The §4.5 minor-skew informational log is deferred to P3-M4 (no
+  logging infrastructure at this milestone); the accept decision itself is
+  implemented and tested.
+- **(m)** The canonical `payload_hash` encoding (tag bytes + field order)
+  is an internal idempotency detail; wire payloads are not hashed.
+- **(n)** CreateGame semantic replay is served from an in-memory response
+  cache holding the original token for replay; the encrypted recovery
+  column lands in P3-M3.
+- **(o)** Under the implemented §8.2 check order, `GAME_FULL` is
+  unreachable on the `JoinGame` path (the seat rules take precedence); the
+  variant remains in the taxonomy.
+- **(p)** A `Snapshot` is published iff the post-transition lifecycle is
+  `Finished` (terminal delivery, §4.4/§6.2).
+- **(q)** In `OfferDraw`, the pending-offer check
+  (`DRAW_OFFER_NOT_PENDING`) runs before the `expected_version` check.
+- **(r)** `PendingDrawOffer.created_at_version` records the version at
+  offer time (pre-increment).
+- **(s)** `ILLEGAL_MOVE/game_already_over` is intentionally unreachable
+  through the pipeline (the lifecycle check fires first); the subcode is
+  kept for taxonomy completeness.
+- **(t)** `RequestSync.since_version` is ignored in P3-M2 (a full snapshot
+  is returned); delta/resume semantics are deferred.
+- **(u)** `ConnectionSession::push` is `pub(crate)`, so integration tests
+  cannot queue a `ConnectionReady` frame ahead of the first command; the
+  `ConnectionReady` wire shape is covered by a direct conversion
+  assertion (`connection_ready_wire_shape`) instead.
+- **(v)** The `dev-auth` feature gate guarantees the in-memory verifier
+  cannot be compiled into a production build; production must inject a
+  real `SessionVerifier` (P5).
+- **(w)** The out-of-scope lint fixes listed above were required to
+  satisfy the clippy gate under rust 1.100 / clippy 0.1.100 and are
+  behavior-preserving (the `conv.rs` change is byte-identical).
+
+**Round 30 complete. P3-M2 implementation landed; stopping before P3-M3
+pending owner review.**

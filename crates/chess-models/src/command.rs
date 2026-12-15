@@ -16,7 +16,8 @@ pub enum DrawRule {
     FiftyMove,
 }
 
-/// The eleven client commands of §4.2.
+/// The client commands of §4.2 (twelve with the §14A D-1 `CancelGame`
+/// addition).
 ///
 /// The **wire** representation is the Protobuf `ClientMessage` in
 /// `chess-protocol`; conversions live in `game-server`. Serde is
@@ -93,6 +94,16 @@ pub enum Command {
     },
     /// Resigns; the game ends `Finished` with the opponent's win (§5.3).
     Resign {
+        game_id: GameId,
+        command_id: CommandId,
+        expected_version: GameVersion,
+    },
+    /// Cancels a game that has not yet started (§14A D-1, §5.1:
+    /// `WaitingForPlayers` or `Ready`); the game ends `Finished` with
+    /// `result = cancelled`. The creator is the intended caller, but
+    /// cancellation is not seat-restricted beyond the seat-membership
+    /// check of §8.2 step 6.
+    CancelGame {
         game_id: GameId,
         command_id: CommandId,
         expected_version: GameVersion,

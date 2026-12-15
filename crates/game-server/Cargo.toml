@@ -1,0 +1,25 @@
+[package]
+name = "game-server"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Authoritative multiplayer game server foundation: in-memory registry, command pipeline, invitation tokens, protocol-version validation"
+
+[features]
+default = []
+# In-memory session verifier with seeded test players (§9.3). Dev/test
+# only — never enabled in production builds.
+dev-auth = []
+
+[dependencies]
+chess-core = { workspace = true }
+chess-models = { workspace = true }
+chess-protocol = { workspace = true }
+prost = { workspace = true }
+uuid = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+base64 = { workspace = true }
+
+[dev-dependencies]
+futures = { workspace = true }

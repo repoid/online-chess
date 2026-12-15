@@ -58,7 +58,10 @@ fn minor_version_skew_tolerated() {
 
 #[test]
 fn version_constants_match_the_wire_envelope() {
-    let v = Version { major: 1, minor: 0 };
+    let v = Version {
+        major: chess_protocol::PROTOCOL_MAJOR,
+        minor: chess_protocol::PROTOCOL_MINOR,
+    };
     let msg = ClientMessage {
         protocol_version: Some(v),
         request_id: String::new(),

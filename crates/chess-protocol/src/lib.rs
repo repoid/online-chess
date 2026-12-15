@@ -8,7 +8,7 @@
 //!
 //! ```
 //! assert_eq!(chess_protocol::PROTOCOL_MAJOR, 1);
-//! assert_eq!(chess_protocol::PROTOCOL_MINOR, 0);
+//! assert_eq!(chess_protocol::PROTOCOL_MINOR, 1);
 //! ```
 //!
 //! # Regeneration
@@ -37,4 +37,8 @@ pub const PROTOCOL_MAJOR: u32 = 1;
 /// Protocol minor version (§4.6). A minor mismatch is informational:
 /// older minor accepts newer minor features; newer minor accepts older
 /// minor as a strict subset.
-pub const PROTOCOL_MINOR: u32 = 0;
+///
+/// 1: P3-M2 additions — `CancelGame`, `CommandAccepted` ack, ack
+/// `command_id`/`version` fields, lifecycle `GameEvent` envelope +
+/// variants.
+pub const PROTOCOL_MINOR: u32 = 1;

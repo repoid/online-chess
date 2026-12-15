@@ -327,7 +327,7 @@ impl ChessBoard {
         } else {
             head
         };
-        if head_body.iter().any(|c| *c == 'x') {
+        if head_body.contains(&'x') {
             return Err(invalid(format!("misplaced 'x' in `{san}`")));
         }
 
