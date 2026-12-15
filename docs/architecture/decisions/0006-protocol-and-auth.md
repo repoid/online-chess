@@ -11,9 +11,10 @@
   per-session ack cache, and concrete auth mechanisms (Argon2id, session
   cookies, JWT discussion); rev. 3 (2026-12-13): Protobuf mandated for
   Phase 2. Neither is authoritative; rev. 4 is.
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 7 §4 (protocol),
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 8 §4 (protocol),
   §6 (sync), §8 (idempotency), §9 (auth), §10 (errors) — the authoritative
-  contract (rev. 7: Stage 2.7 CreateGame idempotency and
+  contract (rev. 8: Stage 2.8 invitation-recovery cryptography + Stage 2.9
+  in-rev. 8 corrections; rev. 7: Stage 2.7 CreateGame idempotency and
   state-transition consistency; rev. 6: Stage 2.6 protocol-contract
   consistency review; rev. 5: Stage 2.5 documentation reconciliation;
   rev. 4's owner-approved decisions preserved). [ADR-0009](0009-auth-abstraction.md) rev. 2 for the auth
@@ -25,7 +26,7 @@
 Two entry paths reach game state: Dioxus server functions and the game
 WebSocket. rev. 2 resolved the ticket-auth contradiction and pinned sequence
 semantics on a JSON envelope model. Phase 2 consolidation
-(`multiplayer.md` rev. 7; introduced at rev. 4) replaces that model:
+(`multiplayer.md` rev. 8; introduced at rev. 4) replaces that model:
 
 - **Wire format:** binary **Protobuf** (`ClientMessage`/`ServerMessage` oneofs),
   not JSON envelopes.
@@ -243,3 +244,9 @@ semantics on a JSON envelope model. Phase 2 consolidation
     §5.5 decline transition reuses the existing `CommandAccepted` /
     `DrawOfferResponded` shapes. No status change — **Approved at
     rev. 4**. Recorded in review-notes round 26.
+- **Rev. 4 note (2026-12-15, Stage 2.9):** the `multiplayer.md`
+    companion reference was updated to rev. 8 (Stage 2.8 cryptography
+    finalization + Stage 2.9 in-rev. 8 corrections — AAD creator-identity
+    reconstruction §8.8, retention coordination §7.3/§8.8; no wire-format
+    change). No status change — **Approved at rev. 4**. Recorded in
+    review-notes round 28.

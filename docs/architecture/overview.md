@@ -3,12 +3,12 @@
 > Status: **Proposed — rev. 4** (Phase 2 consolidation; awaiting owner
 > approval of the documents and the remaining ADRs — ADR-0003 rev. 3 and
 > ADR-0006 rev. 4 approved 2026-12-14; the contract documents have since
-> been reconciled to multiplayer.md rev. 7 / roadmap rev. 7 — Stages 2.5,
-> 2.6, and 2.7, see §10 approval status)
+> been reconciled to multiplayer.md rev. 8 / roadmap rev. 8 — Stages 2.5
+> through 2.9, see §10 approval status)
 > Date: 2026-12-13 (rev. 4: 2026-12-14 — records the owner-approved
 > Phase 2 decisions of multiplayer.md §14) · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
-> Companions: [multiplayer.md](multiplayer.md) rev. 7,
-> [implementation-roadmap.md](implementation-roadmap.md) rev. 7,
+> Companions: [multiplayer.md](multiplayer.md) rev. 8,
+> [implementation-roadmap.md](implementation-roadmap.md) rev. 8,
 > [platform-support.md](platform-support.md), [decisions/](decisions/),
 > [review-notes.md](review-notes.md) (corrections, open items, approvals)
 
@@ -30,7 +30,7 @@ note in §1); nothing below claims otherwise.
 **Document status convention.** Documents in this repository fall into five
 classes; where they appear to conflict, the earlier class wins:
 
-1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 7 controls the
+1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 8 controls the
    Phase 2 server contract (protocol, sync, persistence, errors,
    deployment); rev. 4 was the authoritative revision through Stage 2.0,
    rev. 5 through Stage 2.5, and its owner-approved decisions are
@@ -285,7 +285,7 @@ option analysis: ADR-0002.
 ## 4. Domain model
 
 Core concepts (wire shapes live in `chess-protocol`; DTOs in
-`chess-models`; authoritative contract: multiplayer.md rev. 7 §5–§7):
+`chess-models`; authoritative contract: multiplayer.md rev. 8 §5–§7):
 
 | Concept | Description |
 |---|---|
@@ -609,7 +609,13 @@ CreateGame idempotency path (§8.8: `create_requests` + recovery-only
 encrypted token column), the draw-decline transition (§5.5 rule 9),
 terminal-move result delivery via the authoritative snapshot (§4.4), the
 §9.6 bearer-wording reconciliation and domain-separation wording
-correction — with §14A D-5 amended in place; none of §14A's entries is
-owner-approved, and §14A approval does not approve the documents, any ADR,
-or P3-M2.
-See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21, 24–26).
+correction — with §14A D-5 amended in place; **Stage 2.8** (round 27)
+updated them to `multiplayer.md` rev. 8 / `implementation-roadmap.md`
+rev. 8 — the §8.8 AES-256-GCM encryption envelope + key lifecycle and
+the pinned `invitation_token_hash` representation; **Stage 2.9** (round
+28) applied in-rev. 8 corrections — AAD creator-identity reconstruction
+from `create_requests.player_id` (§8.8), encrypted-token/idempotency
+retention coordination (§7.3/§7.8/§8.8), and stale-reference +
+`BYTEA(32)` notation fixes — with none of §14A's entries owner-approved,
+and §14A approval does not approve the documents, any ADR, or P3-M2.
+See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21, 24–28).

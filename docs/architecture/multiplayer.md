@@ -5,7 +5,7 @@
 > architecture as a whole; the seven §14 owner decisions were **approved
 > 2026-12-14**; ADR-0003 rev. 3 and ADR-0006 rev. 4 were **approved
 > 2026-12-14**; **no implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; Stage 2.9 amendments within rev. 8: 2026-12-15)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -73,6 +73,19 @@ with the outer `request_id` reflecting the current request (§4.2/§4.4/
 §8.8). No `.proto` file, generated type, manifest, or application source
 changes; §14A proposals and ADR-0009 keep their existing statuses.
 
+Stage 2.9 applies corrections **within rev. 8** (documentation only): the
+**AAD creator-identity reconstruction** is pinned to the matched
+`create_requests` row's authenticated `player_id` with fail-closed
+consistency checks (§8.8 — `game_players` carries no creator marker, so
+the creator seat alone cannot identify the creator once both seats are
+occupied); the **encrypted-token retention** is coordinated with the
+`create_requests` idempotency record and the semantic-replay guarantee
+(§7.3/§7.8/§8.8 — the ciphertext is not nulled while replay is promised,
+and redemption validity is kept distinct from recovery retention); and
+stale live revision references and `BYTEA(32)` notation are corrected
+across the architecture documents. No `.proto` file, generated type,
+manifest, or application source changes.
+
 Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
 §8 transactions & idempotency · §9 auth · §10 errors · §11 deployment ·
@@ -96,7 +109,7 @@ protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence 
 | Persistence schema, invariants, retention | ADR-0005 rev. 2 + this doc §7 |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
-| Milestone sequencing & owner gates | implementation-roadmap.md rev. 7 (Stage 2.7: reference updated from rev. 6) |
+| Milestone sequencing & owner gates | implementation-roadmap.md rev. 8 (Stage 2.9: reference updated from rev. 7) |
 | Chess rules (legality, draws, reconstruction) | `chess-core` (ADR-0002) — never re-implemented here |
 
 ### 1.2 Statements superseded by this revision
@@ -984,10 +997,27 @@ the rev. 7 "byte-for-byte" wording). The plaintext token is **never**
 stored in plaintext: verification always uses `invitation_token_hash`
 (§9.6 hashing contract); the ciphertext column is decrypted only on the
 §8.8 create-replay path, never for join verification, and never logged.
-Once a game leaves `WaitingForPlayers` and the create-replay window is no
-longer operationally relevant, the ciphertext column **may** be nulled (a
-future cleanup, not required by the initial release). Key rotation
-(re-encrypting the column) is deferred; the §8.8 envelope carries a
+**Retention (normative — Stage 2.9, coordinated with §8.8):**
+`invitation_token_encrypted` is retained **at least as long as the
+corresponding `create_requests` idempotency record** (§7.6/§7.8:
+records are retained with the game; finished games are retained
+indefinitely). The ciphertext is **not nulled while semantic
+`CreateGame` replay is still promised** (§8.8): the replay path
+decrypts this column, so nulling it while the `create_requests` row
+remains would make the promised replay unrecoverable. In the initial
+release the ciphertext is retained for the life of the record and is
+**never nulled** (a cleanup job is deferred, not required); any future
+policy that introduces bounded idempotency retention must expire the
+`create_requests` record, the encrypted recovery material, **and** the
+semantic replay guarantee **together** (one coordinated expiry — §8.8
+retention). Token **redemption** validity (§9.6: lifecycle-bound — the
+token becomes invalid for joining once the game leaves
+`WaitingForPlayers`) is **distinct** from acknowledgement-**recovery**
+retention: lifecycle invalidation does not expire the `create_requests`
+record or the ciphertext, and a future ciphertext expiry does not imply
+idempotency-record expiry — the two retentions are coordinated
+explicitly, never conflated. Key rotation (re-encrypting the column) is
+deferred; the §8.8 envelope carries a
 key-version byte precisely so future rotation does not require a schema
 change — rotating the data key requires re-encrypting every non-nulled
 row.
@@ -1076,7 +1106,12 @@ row.
 
 Finished games are retained **indefinitely** — owner-approved decision #3
 (§14, 2026-12-14): **no automatic archival or deletion**; manual archival
-only later if operational evidence justifies it. Archival
+only later if operational evidence justifies it. Associated
+`create_requests` records and the recovery-only
+`games.invitation_token_encrypted` ciphertext are retained with the game
+on the same terms (Stage 2.9): no cleanup nulls the ciphertext while its
+idempotency record is retained, and the semantic `CreateGame` replay
+guarantee (§8.8) survives for the life of the record (§7.3 retention). Archival
 (`Finished → Archived`) is an operational transition that exists in the
 lifecycle but is **not automated** in the initial release; when automation is
 added it must respect §7.6 (no pruning within the retry window) and the
@@ -1377,10 +1412,34 @@ Total stored length: **61 bytes**. Rules:
   key_version_byte` (UUIDs in canonical lowercase-hyphenated form; `0x1F`
   = ASCII unit separator, which cannot appear in any of the three
   values). The AAD is **not stored** in the envelope — it is
-  reconstructed at decryption time from the `games` row (`game_id`,
-  creator seat from `game_players`) and the matching `create_requests`
-  row (`command_id`), and passed to GCM as additional authenticated data.
-  A tag-verification failure therefore also detects metadata substitution.
+  reconstructed at decryption time (creator-identity source and
+  consistency checks: next bullet, Stage 2.9) and passed to GCM as
+  additional authenticated data. A tag-verification failure therefore
+  also detects metadata substitution.
+- **AAD creator-identity reconstruction (normative — Stage 2.9):** the
+  `creator_player_id` field is reconstructed from the **matched
+  `create_requests` row's `player_id`** — the authenticated principal
+  recorded at creation time (key and storage shape, above) — **not** from
+  `game_players`: the `game_players` schema carries **no creator marker**,
+  so once both seats are occupied the creator cannot be reliably
+  identified from that table alone. Before decrypting, the recovery path
+  must verify, and **fail closed** (recovery error, never re-issuance —
+  tag-rule above) on any violation:
+  1. `create_requests.game_id` equals the `games.id` of the row whose
+     envelope is being decrypted;
+  2. the matched `create_requests` row's `command_id` is the replayed
+     request's idempotency key (the AAD's `command_id` field is this
+     stored value);
+  3. `create_requests.player_id` matches a `game_players` membership for
+     the referenced game (the creator holds a seat there);
+  4. the envelope has the exact 61-byte layout and its key-version byte
+     selects a provisioned key.
+  Missing or inconsistent metadata ⇒ recovery fails closed. The
+  reconstructed AAD must be **byte-for-byte identical** to the AAD used
+  at encryption time (same field order, canonical lowercase-hyphenated
+  UUID form, `0x1F` separators, key-version byte); any deviation fails
+  tag verification. No creator marker or new column is added to
+  `game_players` for this purpose.
 - **Key identifier:** the envelope carries a **1-byte key version** as its
   first byte (no separate key-ID field). The version selects which
   provisioned key decrypts the envelope; the initial release has exactly
@@ -1494,6 +1553,24 @@ re-derived from the hash (a hash cannot reconstruct a token). No
 creation value 0. Same-payload / different-payload idempotency behavior is
 unchanged: same-payload retry ⇒ this replay; different payload under the
 same `(player_id, command_id)` ⇒ `DUPLICATE_COMMAND` (§10).
+
+**Retention coordination (normative — Stage 2.9).** The semantic replay
+guarantee and its recovery material live and die together:
+`games.invitation_token_encrypted` is retained **at least as long as the
+corresponding `create_requests` record** (§7.3 retention) and is **never
+nulled while this section's replay is still promised** — nulling the
+ciphertext while the idempotency record remains would break the
+semantic-replay contract above (the replay path decrypts this column).
+In the initial release neither is expired: `create_requests` records and
+the ciphertext are retained with the game, and finished games are
+retained indefinitely (§7.6/§7.8; owner-approved decision #3). Token
+**redemption** invalidation when the game leaves `WaitingForPlayers`
+(§9.6) does **not** expire the `create_requests` record or the
+ciphertext — redemption validity and acknowledgement-recovery retention
+are distinct concepts and must not be conflated. Any future policy that
+introduces bounded idempotency retention must expire the
+`create_requests` record, the encrypted recovery material, **and** this
+replay guarantee **together** (§7.3).
 
 **Why not the alternatives (evaluated, not adopted):**
 
@@ -2515,3 +2592,12 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   acceptance, revision history); ADR-0005 reference note updated.
   **Proposed — pending owner approval; no implementation authorized.**
   Round history: review-notes.md rounds 3–27.
+  *(**Stage 2.9 amendments, 2026-12-15 — within rev. 8:** AAD
+  creator-identity reconstruction pinned to `create_requests.player_id`
+  with fail-closed consistency checks and a byte-for-byte AAD-identity
+  requirement (§8.8); encrypted-token retention coordinated with the
+  `create_requests` idempotency record and the semantic-replay
+  guarantee, redemption validity distinguished from recovery
+  retention (§7.3/§7.8/§8.8, roadmap P3-M3 scope/acceptance); stale
+  live rev. 7 references updated to rev. 8 and `BYTEA(32)` notation
+  corrected. Round history: review-notes.md round 28.)*

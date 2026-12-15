@@ -6,10 +6,18 @@
 > 96-bit CSPRNG nonce + ciphertext + 128-bit tag, AAD-bound to `game_id` +
 > creator + `command_id`), the key lifecycle rules (externally provisioned,
 > restart-stable, fail-closed, rotation deferred but envelope-ready), and
-> the `invitation_token_hash BYTEA(32)` representation; the "byte-for-byte"
+> the `invitation_token_hash` representation — `BYTEA NOT NULL CHECK
+> (octet_length(invitation_token_hash) = 32)`, the normative §7.3 DDL
+> (`BYTEA(32)` is not valid PostgreSQL type notation); the "byte-for-byte"
 > ack-replay wording is replaced everywhere by the **semantic replay**
 > contract (multiplayer.md §8.8); builds on rev. 7, which recorded the
-> Stage 2.7 CreateGame idempotency and state-transition consistency review)
+> Stage 2.7 CreateGame idempotency and state-transition consistency review;
+> **Stage 2.9 amendments within rev. 8** (2026-12-15): AAD
+> creator-identity reconstruction pinned to `create_requests.player_id`
+> with fail-closed consistency checks (§8.8), encrypted-token retention
+> coordinated with the idempotency record and semantic replay
+> (§7.3/§8.8 — P3-M3 scope/acceptance), and stale rev. 7 live references
+> updated to rev. 8)
 > — **P3-M1 complete (2026-12-14); P3-M2…M4 not
 > started.** The authoritative server contract is
 > [multiplayer.md](multiplayer.md) rev. 8; this roadmap sequences it. Rules:
@@ -200,9 +208,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 ## P3 — Game-server foundation (headless) — milestones M1–M4
 
-> Contract: [multiplayer.md](multiplayer.md) **rev. 6** (authoritative;
-> Stage 2.6 protocol-contract consistency review — rev. 4's owner-approved
-> decisions are preserved in its §14/§15; §14A proposals updated in place). Milestone IDs `P3-M1…P3-M4` are the
+> Contract: [multiplayer.md](multiplayer.md) **rev. 8** (authoritative;
+> Stages 2.6–2.9 protocol-contract, cryptography, and recovery-identity
+> finalization — rev. 4's owner-approved decisions are preserved in its
+> §14/§15; §14A proposals updated in place). Milestone IDs `P3-M1…P3-M4` are the
 > canonical server-milestone labels already referenced by multiplayer.md
 > (§4.6, §9.5, §12.1) and by ADR-0005 rev. 2 / ADR-0009; see
 > [Milestone mapping](#milestone-mapping-rev-2--rev-3) for how the rev. 2
@@ -470,7 +479,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     **AES-256-GCM envelope** of multiplayer.md §8.8 (Stage 2.8): 61-byte
     `BYTEA` = 1-byte key version || 12-byte CSPRNG nonce (96 bits) ||
     32-byte ciphertext || 16-byte tag, with AAD binding the ciphertext to
-    `game_id` + creator `player_id` + `command_id` + key-version byte;
+    `game_id` + creator `player_id` + `command_id` + key-version byte —
+    the AAD's creator identity is reconstructed from the matched
+    `create_requests` row's authenticated `player_id` (never from
+    `game_players`, which carries no creator marker), with fail-closed
+    consistency checks (multiplayer.md §8.8, Stage 2.9);
     one server-managed data key from server configuration — externally
     provisioned, stable across restarts, never silently replaced at
     startup, fail-closed on missing/invalid key when durable recovery is
@@ -485,7 +498,14 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     encrypted column, returning the original `game_id` and token without
     re-issuance; retention rules
    §7.6/§7.8 (finished games retained indefinitely — no automatic
-   archival or deletion, owner-approved decision #3, 2026-12-14); PG test
+   archival or deletion, owner-approved decision #3, 2026-12-14)
+   **coordinated with the encrypted-token retention** (Stage 2.9,
+   multiplayer.md §7.3/§8.8): `invitation_token_encrypted` is retained
+   at least as long as the corresponding `create_requests` record and is
+   never nulled while semantic `CreateGame` replay is promised; §9.6
+   lifecycle-bound token invalidation does **not** expire the idempotency
+   record or the ciphertext — redemption validity and recovery retention
+   are distinct; PG test
    policy §12.1.
 - **Dependencies:** P3-M2; ADR-0005 rev. 2 approval (still **Proposed**).
 - **Acceptance:** §12 rows 3, 6 green: transaction atomicity (any
@@ -509,7 +529,12 @@ game online from two browsers, with reconnect. P5–P8 extend it.
    and after a server restart — replays a **semantically identical ack**
    (Stage 2.8: same `command_id`, `version = 0`, `game_id`, and original
    token value; the outer `request_id` reflects the current request), with
-   no second game and no second token; concurrent identical creates ⇒
+   no second game and no second token; the AAD creator identity is
+   reconstructed from `create_requests.player_id` and the §8.8
+   consistency checks are tested (mismatched or missing `game_id` /
+   `command_id` / creator-seat metadata, or a non-61-byte envelope ⇒
+   recovery error, never a fallback to re-issuance — Stage 2.9);
+   concurrent identical creates ⇒
    exactly one committed game (`create_requests` UNIQUE backstop, §8.4
    recovery); **encryption-envelope tests** (Stage 2.8, multiplayer.md
    §8.8): envelope layout (key-version || nonce || ciphertext || tag)
@@ -609,7 +634,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 ## P5 — Real authentication provider and accounts
 
 > PostgreSQL moved **earlier**: the PG adapter, migrations, and the §8.2
-> transaction sequence land in **P3-M3** (multiplayer.md rev. 6 §7.1/§11.1
+> transaction sequence land in **P3-M3** (multiplayer.md rev. 8 §7.1/§11.1
 > make PostgreSQL authoritative from the first production deployment).
 > P5 is now the **auth-provider** phase only.
 
@@ -797,4 +822,4 @@ already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
 | 5 | 2026-12-14 | Stage 2.5 — documentation reconciliation (multiplayer.md rev. 5): P3-M2 scope/acceptance bounded per multiplayer.md §14A D-5 (256-bit recommendation with ≥128-bit CSPRNG floor, URL-safe representation, hash-only storage boundary shape with durable persistence deferred to P3-M3, lifecycle-bound expiry with no independent TTL, failed-assignment non-consumption, full token test matrix, no production-readiness promise); version-negotiation pinning (major 1 / minor 0, §14A D-4) added to P3-M2 scope; command-surface/event-set completeness (§14A D-1/D-2 — `CancelGame`, `CommandAccepted`, lifecycle events) noted as proposed owner decisions that land in P3-M2 only if approved; P3-M3 scope notes that the hash-only boundary shape lands durably here (`games.invitation_token_hash`); the "hash-only persistence" vs "no persistence" contradiction in P3-M2 resolved (boundary shape now, durable store P3-M3); contract references updated to multiplayer.md rev. 5; P3 status line fixed (P3-M1 complete). Status unchanged: Proposed / pending owner approval. |
 | 6 | 2026-12-14 | Stage 2.6 — protocol-contract consistency review (multiplayer.md rev. 6): P3-M2 scope/acceptance updated with the unified ack contract (every accepted command acks exactly once with `command_id` + post-transition `version`; `GameCreated`/`DrawClaimResult` gain both fields, `MoveApplied` payload `version` reserved; rejection ⇒ `Error`; replay ⇒ stored ack — §4.4), the `GameEvent` envelope identity (outer `game_id` + `version`; payloads carry actor/transition fields only; fan-out assembles the envelope — §4.2/§6.4), bearer invitation redemption + hashing contract (32 random bytes, URL-safe base64 without padding, SHA-256 over the raw decoded bytes with the `"chess.invitation-token.v1"` prefix, no slow password hash — §9.6/§14A D-5), and the first-frame validation sequence (undecodable frame ⇒ close with no `Error`; absent version ⇒ major 0; major mismatch terminal; minor mismatch accepted; pre-`ConnectionReady` frame processed — §4.5 rules 6–7/§14A D-4); §14A D-2/D-4/D-5 updated in place in multiplayer.md — all still proposed; contract references updated to multiplayer.md rev. 6; P3-M1 gate note extended. Status unchanged: Proposed / pending owner approval. |
 | 7 | 2026-12-15 | Stage 2.7 — CreateGame idempotency and state-transition consistency review (multiplayer.md rev. 7): P3-M2 scope/acceptance add the CreateGame idempotency path (in-memory `create_requests` map keyed by `(player_id, command_id)`, recovery-only encrypted token element, byte-for-byte ack replay without re-issuance — multiplayer.md §8.8), the draw-decline transition (decline clears `pending_draw_offer`, version +1, `DrawOfferResponded { accepted: false }`, stored-ack retry — §5.5 rule 9), and terminal-move delivery (`MoveApplied` followed by the authoritative `Snapshot` at the same version; snapshot is the sole authoritative source of `result`; no client-side finalization — §4.4/§6.2/§6.4); P3-M3 scope/acceptance add the `create_requests` table, the `invitation_token_hash` + recovery-only `invitation_token_encrypted` columns (AES-256-GCM, server-managed data key, never plaintext), and create-replay recovery testing incl. after restart (§7.3/§8.8); §9.6 bearer-wording residue (rev. 5 "not the one being seated" clause) marked superseded and the domain-separation wording corrected (cross-domain-confusion resistance; collision resistance remains a SHA-256 property); §14A D-5 amended in place (recovery column), still proposed; stale `§8.2 steps 3, 6` references corrected to steps 3, 5; contract references updated to multiplayer.md rev. 7. Status unchanged: Proposed / pending owner approval. |
-| 8 | 2026-12-15 | Stage 2.8 — invitation-recovery cryptography and idempotency-contract finalization (multiplayer.md rev. 8): P3-M3 scope/acceptance pin the AES-256-GCM encryption envelope for `games.invitation_token_encrypted` (61-byte `BYTEA` = 1-byte key version ‖ 12-byte CSPRNG nonce (96 bits) ‖ 32-byte ciphertext ‖ 16-byte tag; AAD binds the ciphertext to `game_id` + creator `player_id` + `command_id` + key-version byte, reconstructed at decryption, not stored) and the key lifecycle (externally provisioned via config/secret store, stable across restarts, never silently replaced at startup, fail-closed on missing/invalid key when durable recovery is enabled, never in the database or logs, backup/recovery an operator responsibility, rotation deferred but envelope-ready; honest boundary — AES-GCM does not protect against compromise of both the database and the key; single-instance deployment); the `invitation_token_hash` representation pinned as PostgreSQL `BYTEA NOT NULL CHECK (octet_length = 32)` (raw SHA-256 output at rest) with the explicit §9.6 verification procedure (decode URL-safe base64 → 32-byte length check → prefixed SHA-256 → constant-time fixed-size compare → raw token never stored/logged); the rev. 7 "byte-for-byte" ack-replay wording replaced everywhere by the **semantic replay** contract (identical `command_id`, creation `version = 0`, `game_id`, and original `invitation_token` value; serialized bytes not guaranteed; outer `request_id` reflects the current request) — wire-byte replay evaluated and rejected (multiplayer.md §8.8 alternative 4); new P3-M3 acceptance item: encryption-envelope tests (layout round-trip, tag/AAD failure ⇒ recovery error not re-issuance, fail-closed key config). P3-M2 remains in-memory; P3-M3 owns durable encrypted-token recovery and the PostgreSQL schema — milestone boundaries unchanged. Contract references updated to multiplayer.md rev. 8. Status unchanged: Proposed / pending owner approval. |
+| 8 | 2026-12-15 | Stage 2.8 — invitation-recovery cryptography and idempotency-contract finalization (multiplayer.md rev. 8): P3-M3 scope/acceptance pin the AES-256-GCM encryption envelope for `games.invitation_token_encrypted` (61-byte `BYTEA` = 1-byte key version ‖ 12-byte CSPRNG nonce (96 bits) ‖ 32-byte ciphertext ‖ 16-byte tag; AAD binds the ciphertext to `game_id` + creator `player_id` + `command_id` + key-version byte, reconstructed at decryption, not stored) and the key lifecycle (externally provisioned via config/secret store, stable across restarts, never silently replaced at startup, fail-closed on missing/invalid key when durable recovery is enabled, never in the database or logs, backup/recovery an operator responsibility, rotation deferred but envelope-ready; honest boundary — AES-GCM does not protect against compromise of both the database and the key; single-instance deployment); the `invitation_token_hash` representation pinned as PostgreSQL `BYTEA NOT NULL CHECK (octet_length = 32)` (raw SHA-256 output at rest) with the explicit §9.6 verification procedure (decode URL-safe base64 → 32-byte length check → prefixed SHA-256 → constant-time fixed-size compare → raw token never stored/logged); the rev. 7 "byte-for-byte" ack-replay wording replaced everywhere by the **semantic replay** contract (identical `command_id`, creation `version = 0`, `game_id`, and original `invitation_token` value; serialized bytes not guaranteed; outer `request_id` reflects the current request) — wire-byte replay evaluated and rejected (multiplayer.md §8.8 alternative 4); new P3-M3 acceptance item: encryption-envelope tests (layout round-trip, tag/AAD failure ⇒ recovery error not re-issuance, fail-closed key config). P3-M2 remains in-memory; P3-M3 owns durable encrypted-token recovery and the PostgreSQL schema — milestone boundaries unchanged. Contract references updated to multiplayer.md rev. 8. Status unchanged: Proposed / pending owner approval. *(**Stage 2.9 amendments, 2026-12-15 — within rev. 8:** AAD creator-identity reconstruction pinned to `create_requests.player_id` with fail-closed consistency checks and a byte-for-byte AAD-identity requirement (multiplayer.md §8.8; P3-M3 scope/acceptance); encrypted-token retention coordinated with the `create_requests` idempotency record and the semantic-replay guarantee, redemption validity distinguished from recovery retention (multiplayer.md §7.3/§7.8/§8.8; P3-M3 scope/acceptance); `BYTEA(32)` notation corrected to the normative §7.3 DDL reference; stale rev. 7 live references updated to rev. 8. Documents remain at rev. 8; status unchanged. Round history: review-notes.md round 28.)* |

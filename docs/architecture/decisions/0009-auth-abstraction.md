@@ -6,7 +6,7 @@
   ADR revision itself has not received separate approval; the P3-M2
   architecture-decision gate is still open)
 - **Date:** 2026-12-13 (rev. 2: 2026-12-14)
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 7 §9 (normative),
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 8 §9 (normative),
   §14 (owner decisions, approved 2026-12-14), §14A (Stage 2.5 proposals,
   updated in place by Stages 2.6/2.7 — *not* owner-approved); [ADR-0006](0006-protocol-and-auth.md) rev. 4
   D-2/D-3/D-5 (protocol-side consequences, **Approved 2026-12-14**).
@@ -186,3 +186,11 @@ know which was used.
   place — still proposed). The `SessionVerifier`/`AuthProvider`
   abstraction is unchanged. No technical content changed; no revision
   bump. Recorded in review-notes round 26.
+- **Rev. 2 note (2026-12-15, Stage 2.9):** companion ref updated to
+  `multiplayer.md` rev. 8 (Stage 2.8 cryptography finalization + Stage 2.9
+  in-rev. 8 corrections — AAD creator-identity reconstruction from
+  `create_requests.player_id`, retention coordination; the §8.8
+  principal-derived keying continues to reinforce this ADR's rule that
+  identity comes only from the verified principal). The
+  `SessionVerifier`/`AuthProvider` abstraction is unchanged. No technical
+  content changed; no revision bump. Recorded in review-notes round 28.

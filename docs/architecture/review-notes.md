@@ -2637,3 +2637,74 @@ approval**; no implementation authorized.
 plus owner decisions on §14A D-1…D-5; the §8.8 envelope/key-lifecycle
 contract becomes binding at P3-M2/P3-M3 only through the milestone
 gates.**
+
+---
+
+## 33. Stage 2.9 — CreateGame recovery identity and retention consistency: AAD creator-identity reconstruction, ciphertext/idempotency retention coordination, notation + reference fixes (round 28)
+
+**Scope:** documentation-only resolution of three inconsistencies found
+within multiplayer.md rev. 8 / roadmap rev. 8: (1) the §8.8 AAD
+reconstruction wording sourced the creator identity from the
+`game_players` creator seat, but the `game_players` schema carries no
+creator marker — after both seats are occupied the creator cannot be
+reliably identified from that table; (2) §7.3 allowed nulling
+`invitation_token_encrypted` once the game left `WaitingForPlayers`
+while §8.8 promises semantic replay for same-payload `CreateGame`
+retries — the two retentions were not coordinated; (3) the roadmap
+header used `BYTEA(32)` (not valid PostgreSQL type notation) and several
+live references still pointed at rev. 7. No production code, `.proto`,
+generated code, or manifest changed; both contract documents remain at
+**rev. 8** (Stage 2.9 amendments recorded within the rev. 8 history
+entries).
+
+**Issue 1 — AAD creator identity (multiplayer.md §8.8, normative):**
+the AAD's `creator_player_id` is reconstructed from the **matched
+`create_requests` row's `player_id`** — the authenticated principal
+recorded at creation time — never from `game_players`. Fail-closed
+consistency checks before decryption: `create_requests.game_id` = the
+decrypted row's `games.id`; the matched row's `command_id` is the
+replayed request's idempotency key; `create_requests.player_id` matches
+a `game_players` membership for the referenced game; the envelope has the
+exact 61-byte layout with a provisioned key-version byte. Any missing or
+inconsistent metadata ⇒ recovery error, never re-issuance. The
+reconstructed AAD must be **byte-for-byte identical** to the
+encryption-time AAD (field order, canonical UUID form, `0x1F`
+separators, key-version byte). No creator marker or new column added.
+
+**Issue 2 — retention coordination (multiplayer.md §7.3/§7.8/§8.8,
+roadmap P3-M3 scope/acceptance):** `invitation_token_encrypted` is
+retained **at least as long as the corresponding `create_requests`
+idempotency record** and is **never nulled while semantic `CreateGame`
+replay is still promised** — nulling it while the idempotency row remains
+would make the promised replay unrecoverable. Initial-release policy
+unchanged (retain for the life of the record; finished games retained
+indefinitely, decision #3); any future bounded-retention policy must
+expire the `create_requests` record, the encrypted recovery material, and
+the replay guarantee **together**. Token **redemption** validity (§9.6
+lifecycle-bound) is kept explicitly **distinct** from
+acknowledgement-recovery retention: lifecycle invalidation does not
+expire the idempotency record or the ciphertext. The rev. 8 §7.3 "may be
+nulled after `WaitingForPlayers`" sentence is replaced.
+
+**Issue 3 — notation + references:** roadmap header `BYTEA(32)` replaced
+by the normative §7.3 DDL reference (`BYTEA NOT NULL CHECK
+(octet_length(invitation_token_hash) = 32)`); stale **live** rev. 7
+references updated to rev. 8 (multiplayer.md §1.1 authority map,
+overview.md header/status/§4, roadmap P5 note updated from rev. 6);
+historical revision-history and superseded-stage references preserved
+unchanged. Authority map ↔ roadmap now point to each other's current
+revisions (both rev. 8) consistently.
+
+**Cross-document updates:** multiplayer.md (Stage 2.9 amendments within
+rev. 8 — header, §1.1, §7.3, §7.8, §8.8 AAD bullet + new reconstruction
+bullet + retention paragraph, §15 history note); implementation-roadmap.md
+(rev. 8 header, P3-M3 scope + acceptance, P5 note, history row 8 note);
+overview.md (live rev. 7 → rev. 8 references; Stage 2.8/2.9 recorded in
+the §10 approval-status paragraph).
+
+**Approval-status discipline:** no status changed. §14A D-1…D-5,
+ADR-0009, and both contract documents remain **Proposed — pending owner
+approval**; no implementation authorized; P3-M2 not started.
+
+**Stage 2.9 complete. Remaining owner decisions unchanged (§14A
+D-1…D-5 + ADR-0009); awaiting owner review before any milestone.**
