@@ -2539,3 +2539,101 @@ milestone gates.
 **Stage 2.7 complete. P3-M2 remains gated on ADR-0009 rev. 2 approval
 plus owner decisions on §14A D-1…D-5 (D-2, D-4, D-5 as amended by
 Stages 2.6/2.7).**
+
+## 32. Stage 2.8 — Invitation-recovery cryptography and idempotency-contract finalization: AES-256-GCM envelope + key lifecycle, BYTEA digest representation, semantic-replay contract (round 27)
+
+**Scope:** documentation-only resolution of three precision issues left
+by the independent review of commit `8dd20ef`/`7d81a69` (Stage 2.7):
+(1) the AES-256-GCM encrypted token storage format was named but not
+specified; (2) the fixed 32-byte digest contract was not reconciled with
+the `invitation_token_hash TEXT` schema sketch; (3) the "byte-for-byte"
+CreateGame ack-replay wording was imprecise — the design stores the
+`game_id` + encrypted token and *reconstructs* the ack, and the outer
+`ServerMessage.request_id` differs per request anyway. No production
+code, `.proto`, generated code, or manifest changed.
+
+**Issue 1 — encryption envelope (multiplayer.md §8.8, normative):**
+`games.invitation_token_encrypted` is a single 61-byte `BYTEA` envelope:
+`key_version (1 byte) || nonce (12 bytes = 96 bits, fresh per encryption
+from a CSPRNG, never reused under the same key) || ciphertext (32 bytes,
+AES-256-GCM stream output over the raw token) || tag (16 bytes = 128-bit
+GCM authentication tag)`. AAD binds the ciphertext to stable metadata —
+UTF-8 `game_id ‖ 0x1F ‖ creator_player_id ‖ 0x1F ‖ command_id ‖ 0x1F ‖
+key_version_byte` — reconstructed at decryption from the `games`/
+`game_players`/`create_requests` rows, never stored in the envelope, so
+tag verification also detects metadata substitution. The 1-byte key
+version is the key identifier; the initial release has one key (0x01) and
+rotation becomes re-encryption + version bump, not a schema change.
+
+**Key lifecycle (normative):** externally provisioned through server
+configuration or a secret-management facility; the same key must remain
+available across restarts; the server never silently generates a
+replacement key at startup; missing/invalid key configuration with durable
+recovery enabled fails closed (P3-M2 in-memory needs no key — the
+requirement attaches with P3-M3); the key is never in the application
+database or logs; backup/recovery is an operator responsibility recorded
+at P3-M3 deployment; rotation deferred but envelope-ready. The honest
+boundary is stated explicitly: AES-GCM protects at rest against a
+database-only leak but does **not** protect against compromise of both
+the database and the configured key; deployment context is single-instance
+at the P3-M2/P3-M3 boundary.
+
+**Issue 2 — digest representation (multiplayer.md §7.3/§9.6, normative):**
+`invitation_token_hash` is PostgreSQL `BYTEA NOT NULL CHECK
+(octet_length(...) = 32)` — the raw SHA-256 output at rest, no textual
+encoding; the in-memory dev/test store keeps the same raw 32-byte value.
+The raw-token verification procedure is now stated explicitly in §9.6:
+decode URL-safe base64 without padding → reject anything that is not
+exactly 32 decoded bytes with the same `invalid_invitation` error (no
+oracle) → SHA-256 over the `"chess.invitation-token.v1"` prefix + raw
+bytes → fixed-size constant-time comparison against the stored digest →
+raw token never stored, logged, or echoed. The generation/encoding/digest
+contract itself is unchanged.
+
+**Issue 3 — replay terminology (multiplayer.md §4.2/§4.3/§4.4/§8.8/§9.6/
+§14A D-5):** the rev. 7 "byte-for-byte" wording is **replaced by the
+semantic replay contract**: a same-`(player_id, command_id)` + same-payload
+retry returns an ack with identical `command_id`, `version = 0`,
+`game_id`, and `invitation_token` *value* (the original token, recovered
+by decryption — never regenerated or rotated); identical serialized
+Protobuf bytes are neither required nor guaranteed; the outer
+`request_id` reflects the **current** request (§4.1). Same-payload /
+different-payload idempotency behavior is unchanged (replay vs
+`DUPLICATE_COMMAND`). **Wire-byte replay was evaluated and rejected**
+(§8.8 alternative 4): storing the serialized ack would store the plaintext
+token a second time (or duplicate the encryption layer), and Protobuf
+serialization is not byte-stable across builds. All remaining
+"byte-for-byte" occurrences in the docs are the file-corruption retention
+policy (§7.7/§10.4 — unrelated) or historical revision-history text.
+
+**Cross-document updates:** multiplayer.md → **rev. 8** (header, rev. 8
+summary paragraph, §4.2/§4.3/§4.4, §7.3 schema + description, §8.8
+envelope + key lifecycle + acknowledgement behavior + alternative 4, §9.6
+representation + verification procedure + persistence, §14A D-5 wording,
+§15 history); implementation-roadmap.md → **rev. 8** (header, P3-M2
+scope/acceptance, P3-M3 scope/acceptance incl. the new encryption-envelope
+test item, cross-phase gate, history row 8); ADR-0005 reference-only
+update (header + Context → rev. 8, new Rev. 2 note (Stage 2.8) recording
+the pinned representations; status unchanged **Proposed**).
+
+**Invariants verified against the updated text:** the hash-only
+verification contract is unchanged (BYTEA digest, constant-time compare);
+plaintext is never stored (envelope is ciphertext under an out-of-band
+key; AAD carries no secret); a token is issued exactly once (replays
+reconstruct, never re-issue); nonce uniqueness is guaranteed by fresh
+CSPRNG per encryption; key compromise alone or database compromise alone
+does not expose tokens — only both together do (stated, not oversold);
+fail-closed key handling prevents silent undecryptable-state creation;
+milestone boundaries unchanged — **P3-M2 stays in-memory** (no key
+required), **P3-M3 owns durable encrypted-token recovery and the
+PostgreSQL schema**.
+
+**Approval-status discipline:** no status changed. §14A D-1…D-5 and
+ADR-0009 remain in their existing states (proposed/partially approved);
+multiplayer.md and the roadmap remain **Proposed — pending owner
+approval**; no implementation authorized.
+
+**Stage 2.8 complete. P3-M2 remains gated on ADR-0009 rev. 2 approval
+plus owner decisions on §14A D-1…D-5; the §8.8 envelope/key-lifecycle
+contract becomes binding at P3-M2/P3-M3 only through the milestone
+gates.**

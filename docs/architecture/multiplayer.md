@@ -1,11 +1,11 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
-> Status: **Proposed — rev. 7 (Stage 2.7 CreateGame idempotency and
-> state-transition consistency)** (awaiting owner approval of the
+> Status: **Proposed — rev. 8 (Stage 2.8 invitation-recovery cryptography
+> and idempotency-contract finalization)** (awaiting owner approval of the
 > architecture as a whole; the seven §14 owner decisions were **approved
 > 2026-12-14**; ADR-0003 rev. 3 and ADR-0006 rev. 4 were **approved
 > 2026-12-14**; **no implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -42,10 +42,11 @@ manifest, or application source changes.
 
 Rev. 7 is a **documentation-only state-transition consistency review**
 (Stage 2.7): it specifies the **CreateGame idempotency path** — a separate
-`create_requests` record keyed by `(player_id, command_id)` plus an
+ `create_requests` record keyed by `(player_id, command_id)` plus an
 encrypted invitation-token recovery column, §7.3/§8.8 — so creation retries
-replay the original ack (including the token) byte-for-byte before *and*
-after a restart; fixes the **draw-decline transition** (decline clears the
+replay the original ack (including the token) before *and* after a restart
+*(Stage 2.8: the rev. 7 "byte-for-byte" wording is replaced by the precise
+**semantic replay** contract — §8.8)*; fixes the **draw-decline transition** (decline clears the
 pending offer and increments the version by exactly 1, §5.5/§6.1); pins
 **terminal move outcome delivery** (the authoritative `Snapshot` at the
 terminal `MoveApplied`'s version is the sole source of `result`, §4.4/§6.2/
@@ -56,6 +57,21 @@ amends §14A **D-5 in place** (recovery-only encrypted column); and fixes
 stale `§8.2 step` cross-references. §14A proposals keep their *proposed*
 status; no `.proto` file, generated type, manifest, or application source
 changes.
+
+Rev. 8 is a **documentation-only cryptography and idempotency-contract
+finalization** (Stage 2.8): it specifies the complete **AES-256-GCM
+encryption envelope** for `games.invitation_token_encrypted` (binary
+layout, 96-bit CSPRNG nonce, 128-bit tag, AAD binding the ciphertext to
+`game_id` + creator `player_id` + `command_id`, key-version byte) and the
+**key lifecycle** rules (§8.8); pins the **digest representation** —
+`invitation_token_hash` is PostgreSQL `BYTEA` holding exactly 32 digest
+bytes, with the raw-token verification procedure stated explicitly
+(§7.3/§9.6); and replaces the rev. 7 "byte-for-byte" ack-replay wording
+with the precise **semantic replay** contract — identical `command_id`,
+creation `version`, `game_id`, and original `invitation_token` *value*,
+with the outer `request_id` reflecting the current request (§4.2/§4.4/
+§8.8). No `.proto` file, generated type, manifest, or application source
+changes; §14A proposals and ADR-0009 keep their existing statuses.
 
 Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
@@ -255,10 +271,12 @@ Rules:
   default** — owner-approved decision #4, §14). Its `CommandAck::GameCreated`
   returns the new `game_id` **and** the single-use `invitation_token` (§9.6) —
   delivered exactly once to the creator, never included in snapshots,
-  `GameEvent`s, or logs. The ack is **replayable byte-for-byte** on
+  `GameEvent`s, or logs. The ack is **semantically replayable** on
   same-payload retry (including after a server restart) via the §8.8
-  recovery path — the server re-issues the stored ack from durable state
-  without re-issuing a second token.
+  recovery path — the server reconstructs the ack from durable state
+  without re-issuing a token: identical `command_id`, `version = 0`,
+  `game_id`, and `invitation_token` *value*; the outer `request_id`
+  reflects the current request (§8.8, Stage 2.8).
 - `JoinGame` requires a valid bearer `invitation_token` for the target
   `game_id`; invalid, consumed, or wrong-game tokens all fail identically with
   `NOT_AUTHORIZED` / `invalid_invitation` (§9.6, §10). The `game_id` alone is
@@ -282,7 +300,7 @@ Rules:
 
 | Operation | Mutating? | Requires seat? | Notes |
 |---|---|---|---|
-| `CreateGame` | yes (new game) | creator | Creator chooses color (White/Black, **White default** — owner-approved decision #4, §14); ack carries `game_id` + single-use `invitation_token` (§9.6); game → `WaitingForPlayers`. Idempotency: separate `create_requests` key (§8.8), replay returns the original ack byte-for-byte |
+| `CreateGame` | yes (new game) | creator | Creator chooses color (White/Black, **White default** — owner-approved decision #4, §14); ack carries `game_id` + single-use `invitation_token` (§9.6); game → `WaitingForPlayers`. Idempotency: separate `create_requests` key (§8.8), replay returns a semantically identical ack (§8.8, Stage 2.8) |
 | `JoinGame` | yes | joiner must be unseated | Requires valid `invitation_token` (§9.6; invalid/consumed ⇒ `NOT_AUTHORIZED`/`invalid_invitation`). Fills remaining seat; 2 seats → `Ready`; full/taken → `GAME_FULL` / `SEAT_TAKEN` |
 | `StartGame` | yes | both seated | `Ready` → `Active`; either seated player may start |
 | `MakeMove` | yes | mover's color to move | UCI; legality via chess-core; may end the game |
@@ -308,7 +326,7 @@ payload variant adds whatever the command's result needs and nothing more.
 
 | Command | `CommandAck` variant | Payload beyond `command_id` + `version` |
 |---|---|---|
-| `CreateGame` | `GameCreated` | `game_id`, `invitation_token` (creator only, §9.6; `version = 0`; replayable byte-for-byte via §8.8) |
+| `CreateGame` | `GameCreated` | `game_id`, `invitation_token` (creator only, §9.6; `version = 0`; semantic replay via §8.8, Stage 2.8) |
 | `JoinGame` | `CommandAccepted` | — |
 | `StartGame` | `CommandAccepted` | — |
 | `MakeMove` | `MoveAccepted` | `uci`, `san`, `fen` (§4.4) |
@@ -335,8 +353,14 @@ ack is replayed unchanged (§8.2 steps 2, 5).
 - **Exactly one `CommandAck` per accepted command**, delivered to the issuing
   connection. Rejection ⇒ `Error` (§10), never an ack.
 - **Every ack identifies the command** it answers (`command_id`) — including
-  idempotent replay, which returns the stored ack byte-for-byte (§8.2; for
-  `CreateGame`, via the §8.8 `create_requests` recovery path).
+  idempotent replay, which returns a **semantically identical** ack: the
+  same `command_id`, `version`, and payload values as the original;
+  identical *serialized bytes* are **not** guaranteed (Protobuf
+  serialization is not required to be byte-stable, and the outer
+  `request_id` reflects the current request — §8.8, Stage 2.8). For
+  ordinary per-game commands the stored result is reconstructed from
+  `game_commands` (§8.2); for `CreateGame`, via the §8.8 `create_requests`
+  recovery path.
 - **Every ack exposes the authoritative resulting game version** (§6.1) — the
   post-transition version, so the issuing client can reconcile its optimistic
   view without a resync.
@@ -895,8 +919,9 @@ games(
   updated_at      TIMESTAMPTZ NOT NULL,
   finished_at     TIMESTAMPTZ NULL,
   archived_at     TIMESTAMPTZ NULL,
-  invitation_token_hash         TEXT NOT NULL,   -- SHA-256 digest (§9.6); the verification value
-  invitation_token_encrypted    BYTEA NULL,      -- AES-256-GCM ciphertext of the raw token; recovery-only, §8.8 (Stage 2.7)
+  invitation_token_hash         BYTEA NOT NULL CHECK (octet_length(invitation_token_hash) = 32),
+                                                   -- SHA-256 digest, exactly 32 bytes (§9.6); the verification value (Stage 2.8)
+  invitation_token_encrypted    BYTEA NULL,      -- AES-256-GCM envelope of the raw token; recovery-only, §8.8 (Stage 2.7; envelope §8.8, Stage 2.8)
   CHECK ((lifecycle_state = 'finished') = (result IS NOT NULL))
 )
 
@@ -940,20 +965,32 @@ create_requests(
 )
 ```
 
+`games.invitation_token_hash` is **PostgreSQL `BYTEA NOT NULL` holding
+exactly 32 digest bytes** (Stage 2.8) — the raw SHA-256 output of the §9.6
+hashing contract, enforced by the `octet_length(...) = 32` `CHECK`. No
+textual (hex/base64) encoding is used at rest; the in-memory dev/test store
+keeps the same raw 32-byte value, and comparisons are fixed-size
+constant-time comparisons of the two 32-byte digests (§9.6 verification
+procedure).
+
 `games.invitation_token_encrypted` is **recovery-only** (Stage 2.7, §8.8):
-it stores the AES-256-GCM ciphertext of the raw token under a single
-server-managed data key held in server configuration (never in the
-database, never in logs). It exists solely so a lost `CreateGame` ack — or
-a retry after a server restart — can be answered with the original ack
-**byte-for-byte**. The plaintext token is **never** stored in plaintext:
-verification always uses `invitation_token_hash` (§9.6 hashing contract);
-the ciphertext column is decrypted only on the §8.8 create-replay path,
-never for join verification, and never logged. Once a game leaves
-`WaitingForPlayers` and the create-replay window is no longer operationally
-relevant, the ciphertext column **may** be nulled (a future cleanup, not
-required by the initial release). Key rotation (re-encrypting the column)
-is deferred; rotating the data key requires re-encrypting every
-non-nulled row.
+it stores the **AES-256-GCM encryption envelope** of the raw token under a
+single server-managed data key held in server configuration (never in the
+database, never in logs) — exact binary layout, nonce, tag, AAD, and
+key-version rules are normative in **§8.8** (Stage 2.8). It exists solely
+so a lost `CreateGame` ack — or a retry after a server restart — can be
+answered with a **semantically identical ack** (§8.8; Stage 2.8 replaced
+the rev. 7 "byte-for-byte" wording). The plaintext token is **never**
+stored in plaintext: verification always uses `invitation_token_hash`
+(§9.6 hashing contract); the ciphertext column is decrypted only on the
+§8.8 create-replay path, never for join verification, and never logged.
+Once a game leaves `WaitingForPlayers` and the create-replay window is no
+longer operationally relevant, the ciphertext column **may** be nulled (a
+future cleanup, not required by the initial release). Key rotation
+(re-encrypting the column) is deferred; the §8.8 envelope carries a
+key-version byte precisely so future rotation does not require a schema
+change — rotating the data key requires re-encrypting every non-nulled
+row.
 
 ### 7.4 Invariants and how they are enforced
 
@@ -1285,13 +1322,14 @@ Both implementations must satisfy the same observable command, version,
 idempotency, and durable-before-publish semantics appropriate to their
 persistence guarantees (§12 Concurrency row).
 
-### 8.8 CreateGame idempotency and ack recovery (normative — Stage 2.7)
+### 8.8 CreateGame idempotency and ack recovery (normative — Stage 2.7; envelope + key lifecycle + semantic replay: Stage 2.8)
 
 `CreateGame` is the one mutating command that cannot use the §8.2
 sequence: it generates the `game_id` itself, so no `game_commands` row or
 game row exists to look up, lock, or compare versions against — yet the
-§4.4 ack contract still requires that a same-command retry replay the
-original ack **byte-for-byte**, including the plaintext `invitation_token`
+§4.4 ack contract still requires that a same-command retry replay an ack
+**semantically identical** to the original (Stage 2.8: replacing the
+rev. 7 "byte-for-byte" wording), including the plaintext `invitation_token`
 that only exists in the ack. This section specifies the complete path.
 
 **Key and storage shape.** The idempotency key is
@@ -1300,10 +1338,10 @@ record (§7.3): `player_id` comes from the authenticated principal (§9.4 —
 never from the command payload), `command_id` from the client. The record
 stores the canonical `payload_hash`, the generated `game_id`, and a
 timestamp. Token recovery uses the second storage element,
-**`games.invitation_token_encrypted`** (§7.3): an AES-256-GCM ciphertext
-of the raw token under a **single server-managed data key** held in server
-configuration (environment/secret store — never in the database, never in
-logs, never derived from game state). The **hash-only verification
+**`games.invitation_token_encrypted`** (§7.3): an AES-256-GCM encryption
+envelope of the raw token under a **single server-managed data key** held
+in server configuration (environment/secret store — never in the database,
+never in logs, never derived from game state). The **hash-only verification
 contract is unchanged**: `JoinGame` verification and every security
 comparison use `invitation_token_hash` only (§9.6); the ciphertext column
 is *recovery-only* — decrypted exclusively on this section's replay path,
@@ -1311,16 +1349,97 @@ never for join verification, never logged, never included in any
 snapshot/event. Plaintext is never stored; a ciphertext under a key the
 database does not hold is not a plaintext store.
 
+**Encryption envelope (normative — Stage 2.8).** `invitation_token_encrypted`
+is a single `BYTEA` value with the exact binary layout, in order:
+
+```text
+byte  0        : key_version   (1 byte,  uint8)  — selects the data key (§8.8 key lifecycle; 0x01 for the initial single key)
+bytes 1..12    : nonce         (12 bytes = 96 bits) — fresh per encryption, from a CSPRNG; never reused under the same key
+bytes 13..44   : ciphertext    (32 bytes)        — AES-256-GCM output over the raw 32 token bytes (GCM is a stream mode: ciphertext length = plaintext length)
+bytes 45..60   : tag           (16 bytes = 128 bits) — the GCM authentication tag, appended last
+```
+
+Total stored length: **61 bytes**. Rules:
+
+- **Cipher:** AES-256-GCM with a **256-bit** key (the configured data key).
+- **Nonce:** **96 bits**, generated per encryption by a cryptographically
+  secure random generator; the (key, nonce) pair is **never reused** —
+  GCM nonce reuse is a catastrophic failure mode, and a fresh CSPRNG
+  nonce per create makes reuse infeasible at this scale.
+- **Tag:** the **128-bit** GCM authentication tag, stored in the envelope
+  (not truncated, not omitted); decryption **must** verify it and fail
+  closed on mismatch (treated as a recovery error, never as a fallback to
+  re-issuance).
+- **AAD (associated authenticated data):** the encryption is bound to
+  stable row metadata so a ciphertext cannot be moved between rows or
+  replayed under swapped identifiers. The AAD is the UTF-8 serialization
+  `game_id || 0x1F || creator_player_id || 0x1F || command_id || 0x1F ||
+  key_version_byte` (UUIDs in canonical lowercase-hyphenated form; `0x1F`
+  = ASCII unit separator, which cannot appear in any of the three
+  values). The AAD is **not stored** in the envelope — it is
+  reconstructed at decryption time from the `games` row (`game_id`,
+  creator seat from `game_players`) and the matching `create_requests`
+  row (`command_id`), and passed to GCM as additional authenticated data.
+  A tag-verification failure therefore also detects metadata substitution.
+- **Key identifier:** the envelope carries a **1-byte key version** as its
+  first byte (no separate key-ID field). The version selects which
+  provisioned key decrypts the envelope; the initial release has exactly
+  one key, version `0x01`. This is what makes future key rotation a
+  re-encryption + version-bump operation rather than a schema change.
+
+**Key lifecycle (normative — Stage 2.8).**
+
+- **Provisioning:** the data key is **externally provisioned** through
+  server configuration or a secret-management facility. It is never
+  derived from game state, never generated by the application from
+  request data, and never stored in the application database or logs.
+- **Restart stability:** the **same key must remain available across
+  process restarts** so durable ack recovery works. The server **never
+  silently generates a replacement key at startup** — a fresh key would
+  make every existing envelope undecryptable while appearing to work.
+- **Fail closed:** when the durable recovery feature is enabled and the
+  key configuration is **missing or invalid** (wrong length, unreadable
+  secret), the server **fails closed**: `CreateGame` and the §8.8 replay
+  path refuse to run (configuration error), rather than proceeding with a
+  substitute key or degrading to a non-recoverable mode silently. At
+  P3-M2 (in-memory, no durable recovery) no key is required; the key
+  requirement attaches with P3-M3's durable store.
+- **Backup and recovery:** the key is an operational secret with the same
+  handling class as the §9.2 signing material: it must be backed up
+  through the secret-management facility (or an equivalent controlled
+  backup), and its loss has a bounded, documented consequence — unreplayed
+  create acks become unrecoverable (the games themselves, their hashes,
+  and join verification are unaffected). Backup/restore procedures are an
+  operator responsibility recorded at P3-M3 deployment, not an application
+  feature.
+- **Rotation:** deferred (the initial release has one key). The envelope
+  does **not** make rotation impossible: the key-version byte plus
+  re-encryption of non-nulled rows is the documented rotation path
+  (§7.3). Rotation is a future operational task, not a P3-M2/P3-M3
+  requirement.
+- **Honest security boundary:** AES-GCM protects the token **at rest in
+  the database** against a database-only leak. It does **not** claim to
+  protect against compromise of **both** the database **and** the
+  configured key — an attacker holding both can decrypt every envelope.
+  The blast radius remains bounded by the token's own properties
+  (single-use, lifecycle-bound, revocable by cancelling the game, §9.6);
+  this limit is stated so the design is not oversold. Deployment context:
+  **single-instance** at the P3-M2/P3-M3 boundary (one server process,
+  one key file/secret) — multi-instance key distribution is out of scope
+  and would not change the envelope.
+
 **Transaction sequence (P3-M3 form; P3-M2 mirrors it in memory):**
 
 ```text
  1. BEGIN transaction
  2. Idempotency lookup: SELECT create_requests WHERE (player_id, command_id)
- 3.   ├─ found, same payload_hash ⇒
- 3.   │    load the game row by create_requests.game_id;
- 3.   │    decrypt games.invitation_token_encrypted;
- 3.   │    return the STORED ack GameCreated { command_id, version = 0,
- 3.   │    game_id, invitation_token } — the original bytes; COMMIT; stop
+  3.   ├─ found, same payload_hash ⇒
+  3.   │    load the game row by create_requests.game_id;
+  3.   │    decrypt games.invitation_token_encrypted (verify tag + AAD);
+  3.   │    return the reconstructed ack GameCreated { command_id,
+  3.   │    version = 0, game_id, invitation_token } — semantically
+  3.   │    identical to the original (§8.8 acknowledgement behavior);
+  3.   │    COMMIT; stop
  3.   └─ found, different payload_hash ⇒ reject DUPLICATE_COMMAND; COMMIT; stop
  4. (no game-row lock exists yet — create_requests is the serialization
      point; the UNIQUE (player_id, command_id) constraint serializes
@@ -1359,31 +1478,52 @@ P3-M3/durable-store property, tested per roadmap P3-M3), returns the
 **original `game_id`**, and recovers the **original token** by decrypting
 the ciphertext column.
 
-**Acknowledgement behavior.** The replayed ack is byte-for-byte identical
-to the original: same `command_id`, `version = 0`, same `game_id`, same
-`invitation_token` string. The ack is *not* re-derived from the hash (a
-hash cannot reconstruct a token) and *not* regenerated (that would be a
-second issuance). No `expected_version` check applies; the ack's `version`
-is always the stored creation value 0.
+**Acknowledgement behavior — semantic replay (normative — Stage 2.8).**
+The replayed ack is **semantically identical** to the original: same
+`command_id`, same `version = 0` (the creation version), same `game_id`,
+and the same `invitation_token` **value** (the original token string,
+recovered by decryption — never regenerated, never rotated on retry).
+This is **not** a wire-byte guarantee: the ack is *reconstructed* from
+durable state (`create_requests` + `games`), not stored as serialized
+Protobuf, so identical serialized bytes are neither required nor
+guaranteed (Protobuf serialization is not byte-stable across runs, and
+the outer `ServerMessage.request_id` **must reflect the current request's**
+correlation ID — §4.1 — not the original request's). The ack is *not*
+re-derived from the hash (a hash cannot reconstruct a token). No
+`expected_version` check applies; the ack's `version` is always the stored
+creation value 0. Same-payload / different-payload idempotency behavior is
+unchanged: same-payload retry ⇒ this replay; different payload under the
+same `(player_id, command_id)` ⇒ `DUPLICATE_COMMAND` (§10).
 
 **Why not the alternatives (evaluated, not adopted):**
 
 1. **Explicit token rotation/reissuance after creation** (issue a new token
    when the original ack cannot be delivered): preserves the original
    `game_id` but returns a *different* token than the original ack — it
-   breaks byte-for-byte replay, contradicts "issued once" (§9.6), and
-   requires invalidating the original token atomically with the new one or
-   two tokens stay valid. Rejected: it changes the ack contract and the
-   token lifecycle to solve a delivery problem the ciphertext column
-   solves directly.
+   breaks semantic replay (§8.8 acknowledgement behavior), contradicts
+   "issued once" (§9.6), and requires invalidating the original token
+   atomically with the new one or two tokens stay valid. Rejected: it
+   changes the ack contract and the token lifecycle to solve a delivery
+   problem the ciphertext column solves directly.
 2. **Record-only idempotency** (store `game_id` + ack shape, no token):
-   the replay cannot carry the original token, so the retry either gets a
-   `game_id` with no join secret (invite unrecoverable — the creator must
-   recreate the game) or a modified ack variant (`token_recovered: false`
-   — a wire change). Rejected: it fails the §4.4 byte-for-byte replay
-   guarantee for the one field the creator actually needs.
+    the replay cannot carry the original token, so the retry either gets a
+    `game_id` with no join secret (invite unrecoverable — the creator must
+    recreate the game) or a modified ack variant (`token_recovered: false`
+    — a wire change). Rejected: it fails the §8.8 semantic-replay
+    guarantee for the one field the creator actually needs.
 3. **Plaintext token column**: trivially recoverable but violates the
-   §9.6 hash-only storage contract and the §14A D-5 boundary. Rejected.
+    §9.6 hash-only storage contract and the §14A D-5 boundary. Rejected.
+4. **Wire-byte replay** (store the exact original serialized `GameCreated`
+    ack and replay those bytes): evaluated and rejected (Stage 2.8). Storing
+    the serialized ack would store the **plaintext token** a second time —
+    either directly (violating §9.6/§14A D-5) or behind a second encryption
+    layer duplicating the §8.8 envelope. Protobuf serialization is not
+    guaranteed byte-stable across library versions, so a wire-byte contract
+    would also pin the implementation to one serializer build. Operational
+    cost (a second secret-bearing column, dual-decrypt paths, version-pinned
+    bytes) buys nothing the semantic contract does not: no client may depend
+    on serialized-byte identity, and the outer `request_id` differs per
+    request anyway (§4.1). Rejected.
 
 **Operational trade-offs (accepted).** The design adds one table, one
 nullable column, and one server-managed data key. The data key is a new
@@ -1519,9 +1659,9 @@ not by the `game_id`:
   creator only. It is never included in snapshots, `GameEvent`s, lobby
   listings, or logs (log redaction applies, same hygiene as the §9.2
   tickets). A lost ack is recoverable **without re-issuance**: the §8.8
-  create-replay path returns the stored ack (recovered from the encrypted
-  column, §7.3) byte-for-byte, so "issued once" and byte-for-byte replay
-  both hold.
+  create-replay path reconstructs the ack (recovered from the encrypted
+  column, §7.3) as a **semantically identical** ack (§8.8, Stage 2.8), so
+  "issued once" and semantic replay both hold.
 - **Bearer redemption (normative — Stage 2.6):** the token is a
   **bearer credential bound to its `game_id` and the remaining seat** —
   *possession* authorizes an otherwise eligible authenticated **unseated**
@@ -1566,7 +1706,21 @@ not by the `game_id`:
     transport representation of the same value, not a second token.
   - **Stored/compared value:** **SHA-256** over the **raw 32 token bytes**
     (the decoded value — *not* the base64 string, so encoding choices never
-    change the digest), stored as a fixed 32-byte digest.
+    change the digest), stored as a fixed 32-byte digest. **Representation
+    (normative — Stage 2.8):** the durable store keeps the digest as
+    PostgreSQL **`BYTEA` holding exactly 32 bytes** (`invitation_token_hash
+    BYTEA NOT NULL CHECK (octet_length(...) = 32)`, §7.3) — the raw SHA-256
+    output, no textual encoding at rest; the in-memory dev/test store keeps
+    the same raw 32-byte value.
+  - **Verification procedure (normative — Stage 2.8):** on `JoinGame`, the
+    server (1) decodes the wire token string as **URL-safe base64 without
+    padding**; (2) rejects any value that does not decode to **exactly 32
+    bytes** with the same `invalid_invitation` error as any other failure
+    (no oracle); (3) computes SHA-256 over the fixed domain-separation
+    prefix concatenated with the decoded raw bytes; (4) compares the
+    computed digest against the stored 32-byte digest with a **fixed-size
+    constant-time comparison**; (5) never stores, logs, or echoes the raw
+    token at any step.
   - **Domain separation:** the digest input is the UTF-8 prefix
     `"chess.invitation-token.v1"` concatenated with the raw 32 bytes. The
     prefix makes token digests **cross-domain-confusion-resistant**: a
@@ -1618,8 +1772,9 @@ not by the `game_id`:
   (§7.8; roadmap P3-M3). P3-M2 introduces no persistence mechanism of its
   own and no Redis.
 - **Persistence (P3-M3):** tokens are stored **hashed only** per the
-  hashing contract above (SHA-256, domain-separated, 32-byte digest); the
-  exact storage shape is an additive P3-M3 schema detail. *Stage 2.7:* the
+  hashing contract above (SHA-256, domain-separated, 32-byte digest stored
+  as `BYTEA` — §7.3, Stage 2.8); the exact storage shape is an additive
+  P3-M3 schema detail. *Stage 2.7:* the
   durable shape includes `games.invitation_token_hash` (verification) and
   `games.invitation_token_encrypted` (recovery-only, §8.8), plus the
   `create_requests` record.
@@ -2169,8 +2324,9 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
     logs or errors. The in-memory dev/test store keeps hashes only.
     **Stage 2.7 amendment (§8.8):** the boundary admits exactly one
     recovery-only element — an encrypted token column (ciphertext under a
-    server-managed data key) so a lost `CreateGame` ack is replayable
-    byte-for-byte, including after a restart; plaintext is still never
+    server-managed data key) so a lost `CreateGame` ack is replayable as a
+    **semantically identical ack** (§8.8, Stage 2.8), including after a
+    restart; plaintext is still never
     stored and join verification remains hash-only. **Durable** hash-only
     persistence (migration + repository) is **P3-M3**;
     P3-M2 adds no persistence mechanism and no Redis. A slow password hash
@@ -2330,3 +2486,32 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   (P3-M2/M3 scope + acceptance, cross-phase rules, revision history).
   **Proposed — pending owner approval; no implementation authorized.**
   Round history: review-notes.md rounds 3–26.
+- **rev. 8** (this document, 2026-12-15) — **Stage 2.8 invitation-recovery
+  cryptography and idempotency-contract finalization (documentation only;
+  proposals).** No production code, `.proto`, generated protocol code, or
+  manifest changed. Changes: **§8.8 encryption envelope pinned** —
+  `games.invitation_token_encrypted` is a 61-byte `BYTEA` envelope
+  `key_version (1) || nonce (12, CSPRNG, 96-bit) || ciphertext (32) ||
+  tag (16)`, AES-256-GCM, with AAD binding the ciphertext to `game_id` +
+  creator `player_id` + `command_id` + key-version byte (reconstructed at
+  decryption, not stored); **key lifecycle normative** — externally
+  provisioned, stable across restarts, never silently replaced at startup,
+  fail-closed on missing/invalid key when durable recovery is enabled,
+  never in the database or logs, backup/recovery an operator
+  responsibility, rotation deferred but enabled by the key-version byte,
+  and the honest boundary stated (AES-GCM does not protect against
+  compromise of both the database and the key; single-instance
+  deployment); **digest representation pinned** —
+  `invitation_token_hash` is `BYTEA NOT NULL CHECK (octet_length = 32)`
+  (§7.3), raw SHA-256 output at rest, with the explicit §9.6 verification
+  procedure (decode → 32-byte length check → prefixed SHA-256 →
+  constant-time fixed-size compare → raw token never stored/logged);
+  **"byte-for-byte" replay wording replaced by the semantic replay
+  contract** — identical `command_id`, creation `version = 0`, `game_id`,
+  and `invitation_token` *value*; serialized bytes not guaranteed; outer
+  `request_id` reflects the current request (§4.1/§4.2/§4.3/§4.4/§7.3/
+  §8.8/§9.6/§14A D-5); wire-byte replay evaluated and rejected (§8.8
+  alternative 4). Roadmap → rev. 8 in lockstep (P3-M2/M3 scope +
+  acceptance, revision history); ADR-0005 reference note updated.
+  **Proposed — pending owner approval; no implementation authorized.**
+  Round history: review-notes.md rounds 3–27.

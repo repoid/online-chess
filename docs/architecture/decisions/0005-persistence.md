@@ -5,17 +5,20 @@
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 7 §7
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 8 §7
   (persistence), §8 (transactions/idempotency), §13 (exclusions). Where this
   ADR and `multiplayer.md` disagree, `multiplayer.md` wins. (Stage 2.5:
   the header previously cited rev. 4 while the Context below cited rev. 3;
   both now cite the current contract rev. 5; Stage 2.6: rev. 5 → rev. 6;
-  Stage 2.7: rev. 6 → rev. 7. No technical content changed — but note that
+  Stage 2.7: rev. 6 → rev. 7; Stage 2.8: rev. 7 → rev. 8. No technical
+  content changed — but note that
   Stage 2.7 adds schema elements this ADR's durable store will carry: the
   `create_requests` table and the `games.invitation_token_hash` /
   `games.invitation_token_encrypted` columns (multiplayer.md §7.3/§8.8,
-  P3-M3 scope); folding them into this ADR's normative text happens at its
-  next revision, if the owner approves it.)
+  P3-M3 scope), and Stage 2.8 pins their representations (`invitation_token_hash`
+  is `BYTEA` of exactly 32 digest bytes; `invitation_token_encrypted` is the
+  §8.8 AES-256-GCM envelope); folding them into this ADR's normative text
+  happens at its next revision, if the owner approves it.)
 
 ## Context
 
@@ -24,7 +27,7 @@ ordered move history, and command records (idempotency). Verified: sqlx 0.9
 workspace dependency. The project brief requires provider switching to never
 silently destroy or overwrite data.
 
-Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 7;
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 8;
 consolidation landed at rev. 3) supersedes the rev. 1 model:
 
 - The **append-only operation-envelope log** (`events.jsonl`, `game_events`
@@ -247,3 +250,16 @@ the exact DDL, constraints, and invariant-enforcement table in
   superseded by `multiplayer.md` §7.3/§8.8 where they differ. No technical
   content changed in this ADR; no revision bump — the fold-in happens at
   this ADR's next revision if approved. Recorded in review-notes round 26.
+- **Rev. 2 note (2026-12-15, Stage 2.8):** authoritative-contract reference
+  updated (`multiplayer.md` rev. 7 → rev. 8). Stage 2.8 pinned two schema
+  representations this ADR's durable store will carry:
+  `games.invitation_token_hash` is PostgreSQL `BYTEA NOT NULL` holding
+  exactly 32 digest bytes (raw SHA-256 output, no textual encoding), and
+  `games.invitation_token_encrypted` is the §8.8 AES-256-GCM envelope
+  (61-byte `BYTEA`: key-version ‖ 96-bit CSPRNG nonce ‖ ciphertext ‖
+  128-bit tag, AAD-bound to `game_id` + creator + `command_id`). The rev. 7
+  "byte-for-byte" ack-replay wording is replaced by the semantic replay
+  contract. This ADR's schema sketch predates these elements and remains
+  superseded by `multiplayer.md` §7.3/§8.8 where they differ. No technical
+  content changed in this ADR; no revision bump — the fold-in happens at
+  this ADR's next revision if approved. Recorded in review-notes round 27.
