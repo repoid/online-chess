@@ -1,6 +1,8 @@
 //! P3-M2 idempotency and concurrency acceptance (§8.2): the same command
 //! replayed concurrently returns the identical ack exactly once, and racing
-//! transitions commit exactly one winner under the per-game lock.
+//! transitions commit exactly one winner under the per-game lock. Also pins
+//! the create-replay cache's durability boundary (§8.8): in-memory only,
+//! nothing survives a restart.
 
 mod common;
 
@@ -230,4 +232,40 @@ fn concurrent_create_replays_the_identical_ack() {
     let snapshot = sync(&h, white, *game_id);
     assert_eq!(snapshot.version.0, 0);
     assert_eq!(snapshot.seats.len(), 1);
+}
+
+/// §8.8 create-replay is backed by the in-memory response cache only: a
+/// fresh registry — standing in for a restarted process — holds no games
+/// and no replay records. This pins the P3-M2 boundary; restart *recovery*
+/// of create replays is a P3-M3 durable-store property (multiplayer.md
+/// §8.8), deliberately not claimed here.
+#[test]
+fn create_replay_does_not_survive_a_restart() {
+    let h = Harness::new();
+    let created = create(&h, player(1), chess_models::Color::White, 950);
+
+    // A different seed keeps the restarted process from re-issuing the same
+    // token, so the old secret is genuinely stale against the new game.
+    let restarted = Harness::with_seed(43);
+
+    // The old game is gone.
+    let error = expect_err(
+        restarted
+            .registry
+            .submit(player(1), &request_sync_cmd(created.game_id)),
+    );
+    assert_error(&error, ErrorCode::GameNotFound, None);
+
+    // The replay record is gone too: the same command_id mints a brand-new
+    // game instead of re-delivering the original ack.
+    let again = create(&restarted, player(1), chess_models::Color::White, 950);
+    assert_ne!(again.game_id, created.game_id);
+
+    // The original invitation token is invalid against the new game.
+    let error = expect_err(
+        restarted
+            .registry
+            .submit(player(2), &join_cmd(again.game_id, &created.token, 951, 0)),
+    );
+    assert_error(&error, ErrorCode::NotAuthorized, Some("invalid_invitation"));
 }

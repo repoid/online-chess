@@ -120,4 +120,17 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"ab"));
         assert!(constant_time_eq(b"", b""));
     }
+
+    #[test]
+    fn issuance_uses_256_bits_of_entropy() {
+        // §9.6: exactly 32 CSPRNG bytes (256 bits) per token, encoded as
+        // URL-safe Base64 without padding — 43 characters.
+        assert_eq!(TOKEN_BYTE_LEN, 32);
+        let mut rng = rng();
+        let token = generate(&mut rng);
+        assert_eq!(token.wire.len(), 43);
+        let raw = parse_wire(&token.wire).expect("generated token must parse");
+        assert_eq!(raw.len(), TOKEN_BYTE_LEN);
+        assert_eq!(digest_of(&raw), token.digest);
+    }
 }

@@ -2980,3 +2980,85 @@ were left as-is.
 
 **Round 30 complete. P3-M2 implementation landed; stopping before P3-M3
 pending owner review.**
+
+## 36. P3-M2 spec re-audit — response-cache redaction, ConnectionReady ordering, proto field numbers, boundary tests (round 31)
+
+### Scope
+
+The owner reissued the P3-M2 acceptance spec with four tightened
+requirements before the final report: (1) the CreateGame idempotency
+response cache must be separate and narrowly scoped, with its secret
+protected by the existing `InvitationToken` abstraction against leakage
+through formatting, serialization, logging, or errors; (2) a valid
+pre-`ConnectionReady` application frame may be processed, but
+`ConnectionReady` must precede its ack on the wire; (3) Protobuf field
+numbers must be preserved, additions must take fresh numbers, and reserved
+fields must never be reused; (4) extra acceptance rows: issuance format +
+256-bit entropy source, the in-memory restart boundary, invalid/missing
+credential rejection, and invitation tokens unusable as WebSocket
+credentials. This round audits the landed implementation (`e6a4b0d`)
+against each requirement and closes the test gaps found.
+
+### Findings — no production-code change required
+
+- **Response cache (§8.8):** `create_requests` is a dedicated
+  `HashMap<(PlayerId, CommandId), RecordedCommand>` — separate from token
+  verification, which stays hash-only on the game aggregate
+  (`token_digest` + `token_consumed`). The cached ack is the domain
+  `CommandAck`, whose `GameCreated` variant holds the secret as
+  `InvitationToken`: private inner value, redacted `Debug`/`Display`
+  (`InvitationToken(<redacted>)`), no `Serialize`/`Deserialize`.
+  `game-server` contains no logging/tracing, `CommandAck` has no Serde
+  impl, and no error carries a token (`invalid_invitation` is a bare
+  subcode). The only read path is `InvitationToken::as_str()` at the
+  transport boundary (`conv`). Requirement met; no blocker to report.
+- **ConnectionReady ordering (§4.5 rules 6–7, D-4):** the registry never
+  queues `ConnectionReady` — `connection_ready_wire_shape` asserts the
+  outbox stays empty after the pure conversion — and every protocol test
+  drives frames on a fresh session that never saw a `ConnectionReady`,
+  with `only_message` asserting the ack is the sole queued message.
+  "Queued as the first `ServerMessage`" is the transport's guarantee
+  (P3-M4) per the approved D-4 record; the registry-level contract
+  (pre-`ConnectionReady` frames processed normally, nothing else injected)
+  is exactly what the tests pin.
+- **Protobuf field numbers:** diffed `0a3ddab..e6a4b0d` on `chess.proto`
+  — every pre-existing field number is preserved; the only removal
+  (`MoveApplied.version`, moved to the `GameEvent` envelope per D-2) is
+  `reserved 2` and never reused; all additions take fresh numbers
+  (`CancelGame` 1–3, `ClientMessage.cancel_game = 14`, `GameCreated`
+  3–4, `DrawClaimResult` 3–4, new `CommandAccepted` message +
+  `CommandAck` oneof 4, `GameEvent.game_id = 3` + oneof 4–12).
+- **Credential rows:** missing → `MissingCredential` and unknown →
+  `InvalidCredential` are covered by the `security::dev` unit tests and
+  by `upgrade_binds_the_principal_identity`; an invitation token presented
+  as a `Ticket` credential is rejected with `InvalidCredential` (§9.6: an
+  invitation token is never a transport credential).
+
+### Landed
+
+- `tokens::tests::issuance_uses_256_bits_of_entropy` — pins the 32-byte
+  (256-bit) issuance width, the 43-character URL-safe Base64 no-pad wire
+  form, canonical parse, and the wire→digest binding.
+- `idempotency_concurrency::create_replay_does_not_survive_a_restart` —
+  the restart boundary: a fresh registry (different RNG seed, so the stale
+  secret is genuinely stale) loses the old game (`GAME_NOT_FOUND`), mints
+  a brand-new game for the same `command_id` instead of replaying the ack,
+  and rejects the original token
+  (`NOT_AUTHORIZED/invalid_invitation`). No restart-recovery claim — that
+  is P3-M3 durable-store scope.
+
+### Quality gates (re-run after the additions)
+
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` —
+  zero warnings (the four cargo manifest notices are unchanged).
+- `cargo test --workspace` — all suites ok; game-server lib 15 passed,
+  idempotency_concurrency 6, lifecycle 9, protocol 12, errors 8.
+- `cargo test -p game-server --features dev-auth` — all ok; lib 19
+  passed, protocol 13.
+- Protoc regeneration with the pinned 37.0 binary: `git diff` on
+  `crates/chess-protocol/src/gen` is empty — the generated code matches
+  the pinned toolchain.
+
+**Round 31 complete. P3-M2 remains complete and stopped before P3-M3
+pending owner review.**
