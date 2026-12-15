@@ -1,11 +1,11 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
-> Status: **Proposed — rev. 6 (Stage 2.6 protocol-contract consistency
-> review)** (awaiting owner approval of the architecture as a whole; the
-> seven §14 owner decisions were **approved 2026-12-14**; ADR-0003 rev. 3
-> and ADR-0006 rev. 4 were **approved 2026-12-14**; **no implementation
-> authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14)
+> Status: **Proposed — rev. 7 (Stage 2.7 CreateGame idempotency and
+> state-transition consistency)** (awaiting owner approval of the
+> architecture as a whole; the seven §14 owner decisions were **approved
+> 2026-12-14**; ADR-0003 rev. 3 and ADR-0006 rev. 4 were **approved
+> 2026-12-14**; **no implementation authorized by this document**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -37,8 +37,25 @@ command, every ack carrying `command_id` + authoritative `version`; §4.2–
 (§4.2, §6), specifies the **bearer** invitation-redemption model and the
 token **hashing contract** (§9.6), and pins the first-frame protocol-
 version validation sequence (§4.5). §14A proposals D-2/D-4/D-5 are updated
-**in place** and remain *proposed*; no `.proto` file, generated type,
+**  in place** and remain *proposed*; no `.proto` file, generated type,
 manifest, or application source changes.
+
+Rev. 7 is a **documentation-only state-transition consistency review**
+(Stage 2.7): it specifies the **CreateGame idempotency path** — a separate
+`create_requests` record keyed by `(player_id, command_id)` plus an
+encrypted invitation-token recovery column, §7.3/§8.8 — so creation retries
+replay the original ack (including the token) byte-for-byte before *and*
+after a restart; fixes the **draw-decline transition** (decline clears the
+pending offer and increments the version by exactly 1, §5.5/§6.1); pins
+**terminal move outcome delivery** (the authoritative `Snapshot` at the
+terminal `MoveApplied`'s version is the sole source of `result`, §4.4/§6.2/
+§6.4); reconciles the §9.6 **rev. 5 bearer-wording residue** with the rev. 6
+bearer model; corrects the **domain-separation wording** (cross-domain
+confusion prevention — collision resistance remains a SHA-256 property);
+amends §14A **D-5 in place** (recovery-only encrypted column); and fixes
+stale `§8.2 step` cross-references. §14A proposals keep their *proposed*
+status; no `.proto` file, generated type, manifest, or application source
+changes.
 
 Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
@@ -63,7 +80,7 @@ protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence 
 | Persistence schema, invariants, retention | ADR-0005 rev. 2 + this doc §7 |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
-| Milestone sequencing & owner gates | implementation-roadmap.md rev. 6 (Stage 2.6: reference updated from rev. 5) |
+| Milestone sequencing & owner gates | implementation-roadmap.md rev. 7 (Stage 2.7: reference updated from rev. 6) |
 | Chess rules (legality, draws, reconstruction) | `chess-core` (ADR-0002) — never re-implemented here |
 
 ### 1.2 Statements superseded by this revision
@@ -94,7 +111,12 @@ protocol-contract consistency review: it unifies the `CommandAck` contract,
 normalizes the `GameEvent` envelope, specifies the bearer invitation-
 redemption model and the token hashing contract, and pins the first-frame
 version-check sequence — the §14A D-2/D-4/D-5 proposals are updated **in
-place** and stay proposals until the owner approves them.
+place** and stay proposals until the owner approves them. Rev. 7 (Stage
+2.7) adds the CreateGame idempotency path (§7.3/§8.8), the draw-decline
+transition, terminal move outcome delivery, the §9.6 bearer-wording
+reconciliation and the domain-separation wording correction — the §14A
+D-5 proposal is updated **in place** and stays proposed until the owner
+approves it.
 
 ---
 
@@ -225,12 +247,18 @@ Rules:
   unique per player per game) and `expected_version`. `CreateGame` carries
   `command_id` but no `expected_version` — creation is the sole exception
   because no game exists yet; its ack reports `version = 0` (the creation
-  version, §6.1).
+  version, §6.1). `CreateGame` follows a **separate idempotency path**
+  (§8.8 — a `create_requests` record keyed by `(player_id, command_id)`),
+  not the per-game `game_commands` key, because no `game_id` exists when
+  the command is first received.
 - `CreateGame` accepts the creator's `color` (White | Black; **White
   default** — owner-approved decision #4, §14). Its `CommandAck::GameCreated`
   returns the new `game_id` **and** the single-use `invitation_token` (§9.6) —
   delivered exactly once to the creator, never included in snapshots,
-  `GameEvent`s, or logs.
+  `GameEvent`s, or logs. The ack is **replayable byte-for-byte** on
+  same-payload retry (including after a server restart) via the §8.8
+  recovery path — the server re-issues the stored ack from durable state
+  without re-issuing a second token.
 - `JoinGame` requires a valid bearer `invitation_token` for the target
   `game_id`; invalid, consumed, or wrong-game tokens all fail identically with
   `NOT_AUTHORIZED` / `invalid_invitation` (§9.6, §10). The `game_id` alone is
@@ -254,14 +282,14 @@ Rules:
 
 | Operation | Mutating? | Requires seat? | Notes |
 |---|---|---|---|
-| `CreateGame` | yes (new game) | creator | Creator chooses color (White/Black, **White default** — owner-approved decision #4, §14); ack carries `game_id` + single-use `invitation_token` (§9.6); game → `WaitingForPlayers` |
+| `CreateGame` | yes (new game) | creator | Creator chooses color (White/Black, **White default** — owner-approved decision #4, §14); ack carries `game_id` + single-use `invitation_token` (§9.6); game → `WaitingForPlayers`. Idempotency: separate `create_requests` key (§8.8), replay returns the original ack byte-for-byte |
 | `JoinGame` | yes | joiner must be unseated | Requires valid `invitation_token` (§9.6; invalid/consumed ⇒ `NOT_AUTHORIZED`/`invalid_invitation`). Fills remaining seat; 2 seats → `Ready`; full/taken → `GAME_FULL` / `SEAT_TAKEN` |
 | `StartGame` | yes | both seated | `Ready` → `Active`; either seated player may start |
 | `MakeMove` | yes | mover's color to move | UCI; legality via chess-core; may end the game |
 | `ClaimDraw` | yes (if granted) | player to move | Threefold/fifty-move; evaluated by chess-core (§5.6) |
 | `OfferDraw` | yes | either seated player | Creates pending offer (§5.5) |
 | `CancelDrawOffer` | yes | offeror only | Cancels own pending offer |
-| `RespondDrawOffer` | yes | opponent only | Accept → draw (§5.5); decline → no state change beyond event |
+| `RespondDrawOffer` | yes | opponent only | Accept → draw (§5.5); decline → clears the pending offer, `version` +1 (Stage 2.7; §5.5 rule 9) |
 | `Resign` | yes | either seated player | Opponent wins; clears pending offer |
 | `RequestSync` | no | membership required | Snapshot at current version (§6) |
 | `Ping` | no | no | Keepalive; server replies `Pong` |
@@ -280,7 +308,7 @@ payload variant adds whatever the command's result needs and nothing more.
 
 | Command | `CommandAck` variant | Payload beyond `command_id` + `version` |
 |---|---|---|
-| `CreateGame` | `GameCreated` | `game_id`, `invitation_token` (creator only, §9.6; `version = 0`) |
+| `CreateGame` | `GameCreated` | `game_id`, `invitation_token` (creator only, §9.6; `version = 0`; replayable byte-for-byte via §8.8) |
 | `JoinGame` | `CommandAccepted` | — |
 | `StartGame` | `CommandAccepted` | — |
 | `MakeMove` | `MoveAccepted` | `uci`, `san`, `fen` (§4.4) |
@@ -289,7 +317,7 @@ payload variant adds whatever the command's result needs and nothing more.
 | `OfferDraw` | `CommandAccepted` | — |
 | `CancelDrawOffer` | `CommandAccepted` | — |
 | `RespondDrawOffer` (accept) | `CommandAccepted` | game → `Finished(draw)`; `version` +1 |
-| `RespondDrawOffer` (decline) | `CommandAccepted` | offer cleared; no version bump beyond the accepted transition (§5.5) |
+| `RespondDrawOffer` (decline) | `CommandAccepted` | offer cleared; `version` +1 — an accepted state-changing transition (§5.5 rule 9, §6.1) |
 | `Resign` | `CommandAccepted` | `version` +1 |
 | `CancelGame` (§14A D-1, if approved) | `CommandAccepted` | `version` +1; game → `Finished(cancelled)` |
 | `RequestSync` | *none* | answered by `Snapshot` (§6.2) |
@@ -307,7 +335,8 @@ ack is replayed unchanged (§8.2 steps 2, 5).
 - **Exactly one `CommandAck` per accepted command**, delivered to the issuing
   connection. Rejection ⇒ `Error` (§10), never an ack.
 - **Every ack identifies the command** it answers (`command_id`) — including
-  idempotent replay, which returns the stored ack byte-for-byte (§8.2).
+  idempotent replay, which returns the stored ack byte-for-byte (§8.2; for
+  `CreateGame`, via the §8.8 `create_requests` recovery path).
 - **Every ack exposes the authoritative resulting game version** (§6.1) — the
   post-transition version, so the issuing client can reconcile its optimistic
   view without a resync.
@@ -345,7 +374,7 @@ rule 3):
 
 | Variant | Actor fields | Published when |
 |---|---|---|
-| `MoveApplied` | `command_id`, `uci`, `san`, `fen` (§4.4 move record) | accepted move applied (incl. chess-rule terminal transitions; the `result` is read from the subsequent snapshot) |
+| `MoveApplied` | `command_id`, `uci`, `san`, `fen` (§4.4 move record) | accepted move applied; for a **terminal** move the authoritative `result` is delivered by the `Snapshot` that immediately follows (§4.4 terminal-result delivery rule, Stage 2.7) |
 | `GameCreated` | `creator_player_id`, `color` | creator takes the first seat |
 | `GameJoined` | `player_id`, `color` | second seat filled; `WaitingForPlayers` → `Ready` |
 | `GameStarted` | — | `Ready` → `Active` |
@@ -362,6 +391,37 @@ above already carries (or implies) its outcome, and the authoritative
 `GameCreated` as an event does not duplicate `CommandAck::GameCreated` — the
 ack is the creator's private result (it carries the invitation token); the
 event is the broadcast seat transition (it carries **no** invitation token).
+
+**Terminal move result delivery (normative — Stage 2.7).** A move that ends
+the game (checkmate, stalemate, automatic fivefold repetition, automatic
+75-move rule, automatic dead position — §5.1, §5.6) commits exactly like any
+other move: **one** version increment, **one** `MoveApplied` event. No
+terminal-result field is added to `MoveApplied` or to the ack — the
+authoritative result reaches subscribers via the **snapshot**:
+
+- **Server ordering:** when a move's transaction commits with a terminal
+  `result`, the server publishes the `MoveApplied` event **and then an
+  authoritative `Snapshot` at the same `version` N** (the post-move version)
+  to every subscription of that game (§6.3/§6.4). No extra version
+  increment is issued for the snapshot; the snapshot is a read of the same
+  committed state, not a second transition. For **non-terminal** moves no
+  snapshot is pushed — the event alone carries the transition.
+- **Client behavior:** after applying a `MoveApplied` whose envelope
+  `version` is `last_applied + 1`, a client whose local chess-core evaluation
+  says the game is terminal marks its result as *pending* and **must not
+  finalize any result locally** (a local inference can disagree with the
+  server — e.g. a claimed vs automatic draw distinction). The following
+  `Snapshot` at that same `version` **is** the sole authoritative source of
+  `result`; applying it finalizes the outcome. A client that misses the
+  snapshot (disconnect, gap) resyncs per §6.2 and still converges on the
+  authoritative result.
+- **Rationale (rejected alternative):** adding an optional terminal `result`
+  field to `MoveApplied` (or to `MoveAccepted`) would duplicate
+  authoritative data already carried by the snapshot, creating a second
+  place for the result to be defined and a wire change for a delivery
+  concern; the snapshot-push form keeps the event contract and the `.proto`
+  untouched (no 1.0 → 1.1 field additions beyond D-2) and keeps one
+  authoritative source.
 
 **Move record.** The authoritative record of an accepted move, carried by
 both the `CommandAck::MoveAccepted` (to the issuer) and the
@@ -564,8 +624,21 @@ Draw offers are **application state** in `game-server` — not chess-core.
 8. The snapshot carries `pending_draw_offer { offerer_player_id,
    created_at_version }` — the version at which the offer was created, so a
    resyncing client can tell whether its pending-offer view is current.
-9. Accepting ⇒ game `Finished(draw)` in the same transaction as the
-   response; declining ⇒ no state change beyond the event.
+9. **Responses are state-changing transitions (Stage 2.7):**
+   - **Accept** ⇒ game `Finished(draw)` in the same transaction as the
+     response; `version` +1; `DrawOfferResponded { accepted: true }` is
+     published (§14A D-2).
+   - **Decline** ⇒ the pending offer is **cleared** and `version` +1 — the
+     decline is an accepted state-changing transition like any other (§6.1:
+     every accepted state-changing command increments the version by
+     exactly 1); `DrawOfferResponded { accepted: false }` is published; the
+     post-decline snapshot reports `pending_draw_offer = null`. (Supersedes
+     the rev. 2–6 "declining ⇒ no state change beyond the event" wording,
+     which contradicted §6.1 and the §4.3 ack table.)
+   - **Retry:** a same-`command_id` replay returns the **stored ack**
+     (§8.2 steps 2/5) — the decline is **not** re-evaluated; a *fresh*
+     decline after the first committed would fail `DRAW_OFFER_NOT_PENDING`
+     (the offer is already cleared).
 
 Invalid transitions and their errors:
 
@@ -618,9 +691,12 @@ timeout forfeit, no penalty ledger, no clock recovery. Disconnect ≠ loss
 
 Every game carries **one monotonic `version: u64`**, starting at 0 at
 creation. It increments by **exactly 1** for every accepted state-changing
-command (join, start, move, offer, cancel, respond, claim-granted, resign,
-cancellation, automatic-draw-on-move). Non-mutating commands (`RequestSync`,
-`Ping`) and rejected commands never advance it. This **replaces** the rev. 2
+command (join, start, move, offer, cancel, respond — **accept and decline
+alike** (Stage 2.7, §5.5 rule 9), claim-granted, resign, cancellation,
+automatic-draw-on-move). Non-mutating commands (`RequestSync`,
+`Ping`) and rejected commands never advance it. `CreateGame` does not
+increment — it **starts** the counter at 0, and its ack reports `version =
+0` (§4.2; the §8.8 replay path returns that stored value). This **replaces** the rev. 2
 three-version scheme (`server_seq`/`pos_version`/`game_version`): one
 counter, one meaning, carried on every event, ack, and snapshot.
 
@@ -667,6 +743,12 @@ Client contract (normative):
 - Optimistic moves: the client may apply locally and predict `version+1`;
   `CommandAck::MoveAccepted` confirms/corrects; on rejection the optimistic
   move rolls back to server state.
+- **Terminal moves (Stage 2.7):** when a `MoveApplied` ends the game, the
+  server follows it with an authoritative `Snapshot` at the **same**
+  `version` (§4.4). The client must not finalize a game result from local
+  chess-core inference — the pushed `Snapshot` is the sole authoritative
+  source of `result`; if it is missed, the §6.2 resync path converges on
+  it regardless.
 
 The version compared here is the **`GameEvent` envelope's** `version`
 (§4.4) — payloads never carry a competing version number.
@@ -723,6 +805,12 @@ loses nothing durable — the client resyncs by version gap on reconnect.
   subscription's delivery is one encoded `ServerMessage` wrapping the shared
   `GameEvent` envelope, so no per-connection duplication of `game_id` or
   `version` occurs.
+- **Terminal-move delivery (Stage 2.7):** when a committed move ends the
+  game, the fan-out boundary delivers the `MoveApplied` event **and then an
+  authoritative `Snapshot` at the same `version`** to every subscription of
+  that game, in that order (§4.4 terminal move result delivery). The
+  snapshot is a read of the committed state — it issues no new version and
+  no second event.
 
 ### 6.5 Why no durable `game_events` table initially
 
@@ -807,6 +895,8 @@ games(
   updated_at      TIMESTAMPTZ NOT NULL,
   finished_at     TIMESTAMPTZ NULL,
   archived_at     TIMESTAMPTZ NULL,
+  invitation_token_hash         TEXT NOT NULL,   -- SHA-256 digest (§9.6); the verification value
+  invitation_token_encrypted    BYTEA NULL,      -- AES-256-GCM ciphertext of the raw token; recovery-only, §8.8 (Stage 2.7)
   CHECK ((lifecycle_state = 'finished') = (result IS NOT NULL))
 )
 
@@ -839,7 +929,31 @@ game_commands(
   created_at       TIMESTAMPTZ NOT NULL,
   UNIQUE (game_id, player_id, command_id)   -- idempotency key scope
 )
+
+create_requests(
+  player_id        UUID NOT NULL,
+  command_id       UUID NOT NULL,
+  payload_hash     TEXT NOT NULL,    -- SHA-256 of the canonical CreateGame payload
+  game_id          UUID NOT NULL REFERENCES games(id),
+  created_at       TIMESTAMPTZ NOT NULL,
+  UNIQUE (player_id, command_id)     -- CreateGame idempotency key scope (§8.8, Stage 2.7)
+)
 ```
+
+`games.invitation_token_encrypted` is **recovery-only** (Stage 2.7, §8.8):
+it stores the AES-256-GCM ciphertext of the raw token under a single
+server-managed data key held in server configuration (never in the
+database, never in logs). It exists solely so a lost `CreateGame` ack — or
+a retry after a server restart — can be answered with the original ack
+**byte-for-byte**. The plaintext token is **never** stored in plaintext:
+verification always uses `invitation_token_hash` (§9.6 hashing contract);
+the ciphertext column is decrypted only on the §8.8 create-replay path,
+never for join verification, and never logged. Once a game leaves
+`WaitingForPlayers` and the create-replay window is no longer operationally
+relevant, the ciphertext column **may** be nulled (a future cleanup, not
+required by the initial release). Key rotation (re-encrypting the column)
+is deferred; rotating the data key requires re-encrypting every
+non-nulled row.
 
 ### 7.4 Invariants and how they are enforced
 
@@ -851,6 +965,7 @@ game_commands(
 | Game version monotonic | compare-and-swap `UPDATE ... WHERE current_version = expected` (§8.2 step 11) |
 | Seats unique; a player cannot hold both seats | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
 | Idempotency keys unique per game/player scope | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, required because an app-level lookup alone is vulnerable to concurrent duplicates (§8.4) |
+| CreateGame idempotency unique per creator scope | `create_requests` `UNIQUE (player_id, command_id)` — the creation-time counterpart of the per-game key; the serialization point for concurrent CreateGame retries (§8.8, Stage 2.7) |
 | History ↔ version consistency | every accepted move command has a `game_moves` row and a `game_commands` row sharing the same `resulting_version`, inserted atomically in one transaction (§8.2 step 11) |
 
 ### 7.5 Move history and deterministic reconstruction
@@ -940,10 +1055,16 @@ Every mutating command carries:
 
 - `command_id` (UUID, client-generated, unique per player per game) — the
   **idempotency key**, scoped by `UNIQUE (game_id, player_id, command_id)`.
+  **CreateGame is the exception (Stage 2.7):** no `game_id` exists when the
+  command is first received, so its key scope is
+  `UNIQUE (player_id, command_id)` in the separate `create_requests`
+  record (§7.3, §8.8).
 - `expected_version` — the client's last-known authoritative version.
+  `CreateGame` carries none (§4.2).
 - A canonical **payload hash** (SHA-256) computed server-side from the
-  command's semantic content, stored in `game_commands.payload_hash` for
-  duplicate detection (§8.2 steps 3, 6).
+  command's semantic content, stored in `game_commands.payload_hash`
+  (or `create_requests.payload_hash` for CreateGame) for duplicate
+  detection (§8.2 steps 3, 5; §8.8).
 
 ### 8.2 Transaction sequence (normative — every mutating command)
 
@@ -980,6 +1101,13 @@ Every mutating command carries:
 §8.4 specifies the isolation level, deadlock/serialization retries, and
 unique-constraint recovery. P3-M2 maps step 4 to a process-local
 per-game keyed mutex instead of a PostgreSQL row lock — §8.6/§8.7.)
+
+**CreateGame exception (Stage 2.7):** the sequence above governs commands
+for an *existing* game. `CreateGame` cannot use it — no `game_id` exists
+before creation, so steps 2/5 have no `game_commands` row to look up and
+step 4 has no row to lock. Its idempotency and transaction sequence are
+specified separately in **§8.8**; the ack-contract guarantees (exactly one
+ack, `command_id`, stored-ack replay, §4.4) are identical.
 
 Steps 2–3 make replays idempotent on the fast path — the lookup reads
 `game_commands`, not game state, so it stays ahead of the lock and keeps the
@@ -1157,6 +1285,118 @@ Both implementations must satisfy the same observable command, version,
 idempotency, and durable-before-publish semantics appropriate to their
 persistence guarantees (§12 Concurrency row).
 
+### 8.8 CreateGame idempotency and ack recovery (normative — Stage 2.7)
+
+`CreateGame` is the one mutating command that cannot use the §8.2
+sequence: it generates the `game_id` itself, so no `game_commands` row or
+game row exists to look up, lock, or compare versions against — yet the
+§4.4 ack contract still requires that a same-command retry replay the
+original ack **byte-for-byte**, including the plaintext `invitation_token`
+that only exists in the ack. This section specifies the complete path.
+
+**Key and storage shape.** The idempotency key is
+`UNIQUE (player_id, command_id)` over a dedicated **`create_requests`**
+record (§7.3): `player_id` comes from the authenticated principal (§9.4 —
+never from the command payload), `command_id` from the client. The record
+stores the canonical `payload_hash`, the generated `game_id`, and a
+timestamp. Token recovery uses the second storage element,
+**`games.invitation_token_encrypted`** (§7.3): an AES-256-GCM ciphertext
+of the raw token under a **single server-managed data key** held in server
+configuration (environment/secret store — never in the database, never in
+logs, never derived from game state). The **hash-only verification
+contract is unchanged**: `JoinGame` verification and every security
+comparison use `invitation_token_hash` only (§9.6); the ciphertext column
+is *recovery-only* — decrypted exclusively on this section's replay path,
+never for join verification, never logged, never included in any
+snapshot/event. Plaintext is never stored; a ciphertext under a key the
+database does not hold is not a plaintext store.
+
+**Transaction sequence (P3-M3 form; P3-M2 mirrors it in memory):**
+
+```text
+ 1. BEGIN transaction
+ 2. Idempotency lookup: SELECT create_requests WHERE (player_id, command_id)
+ 3.   ├─ found, same payload_hash ⇒
+ 3.   │    load the game row by create_requests.game_id;
+ 3.   │    decrypt games.invitation_token_encrypted;
+ 3.   │    return the STORED ack GameCreated { command_id, version = 0,
+ 3.   │    game_id, invitation_token } — the original bytes; COMMIT; stop
+ 3.   └─ found, different payload_hash ⇒ reject DUPLICATE_COMMAND; COMMIT; stop
+ 4. (no game-row lock exists yet — create_requests is the serialization
+     point; the UNIQUE (player_id, command_id) constraint serializes
+     concurrent identical creates)
+ 5. Generate game_id; generate the token (32 CSPRNG bytes, §9.6);
+    compute the payload hash, the token digest, and the ciphertext — all
+    in memory, before any write
+ 6. INSERT games (lifecycle_state = 'waiting_for_players',
+    current_version = 0, result NULL, invitation_token_hash,
+    invitation_token_encrypted) + INSERT game_players (creator seat,
+    chosen color) + INSERT create_requests — atomically, one transaction
+ 7. COMMIT
+ 8. ONLY after commit: publish GameCreated (event, §14A D-2) and ack the
+    creator's connection (§4.4; "durable before visible", §8.5)
+```
+
+**Concurrent identical CreateGame.** Two in-flight retries of the same
+`(player_id, command_id)` + payload: one transaction commits; the other
+hits PostgreSQL `23505` on `create_requests` UNIQUE, aborts, and follows
+the §8.4 recovery — rollback + fresh transaction, whose step-2 lookup now
+finds the committed record and **replays the stored ack** (never a second
+game, never a second token). Concurrent *different*-payload requests from
+the same creator with the same `command_id` are rejected
+`DUPLICATE_COMMAND`. The per-game keyed mutex of §8.6 does **not** apply
+here (there is no game yet); the in-memory P3-M2 implementation serializes
+on the `create_requests` map keyed by `(player_id, command_id)` and
+mirrors the same 23505-recovery behavior with a map-insert conflict.
+
+**Token issuance guarantee.** A token is issued **exactly once** per game:
+step 5 runs only on the no-record path, step 6 commits the game and the
+create record atomically, and any later request with the same key takes
+the step-3 replay path. A retry after a **server restart** finds the
+durable `create_requests` + `games` rows (the in-memory dev/test store
+does not survive restarts — restart recovery of create replays is a
+P3-M3/durable-store property, tested per roadmap P3-M3), returns the
+**original `game_id`**, and recovers the **original token** by decrypting
+the ciphertext column.
+
+**Acknowledgement behavior.** The replayed ack is byte-for-byte identical
+to the original: same `command_id`, `version = 0`, same `game_id`, same
+`invitation_token` string. The ack is *not* re-derived from the hash (a
+hash cannot reconstruct a token) and *not* regenerated (that would be a
+second issuance). No `expected_version` check applies; the ack's `version`
+is always the stored creation value 0.
+
+**Why not the alternatives (evaluated, not adopted):**
+
+1. **Explicit token rotation/reissuance after creation** (issue a new token
+   when the original ack cannot be delivered): preserves the original
+   `game_id` but returns a *different* token than the original ack — it
+   breaks byte-for-byte replay, contradicts "issued once" (§9.6), and
+   requires invalidating the original token atomically with the new one or
+   two tokens stay valid. Rejected: it changes the ack contract and the
+   token lifecycle to solve a delivery problem the ciphertext column
+   solves directly.
+2. **Record-only idempotency** (store `game_id` + ack shape, no token):
+   the replay cannot carry the original token, so the retry either gets a
+   `game_id` with no join secret (invite unrecoverable — the creator must
+   recreate the game) or a modified ack variant (`token_recovered: false`
+   — a wire change). Rejected: it fails the §4.4 byte-for-byte replay
+   guarantee for the one field the creator actually needs.
+3. **Plaintext token column**: trivially recoverable but violates the
+   §9.6 hash-only storage contract and the §14A D-5 boundary. Rejected.
+
+**Operational trade-offs (accepted).** The design adds one table, one
+nullable column, and one server-managed data key. The data key is a new
+secret to provision, back up, and rotate: losing it makes unreplayed
+create acks unrecoverable (the game itself and its hash verification are
+unaffected — only ack recovery fails); rotation requires re-encrypting
+every non-nulled row (deferred — the initial release has one key, one
+rotation path is a future operational task). The blast radius is bounded:
+the column protects a secret that is already single-use,
+lifecycle-bound, and revocable by cancelling the game (§9.6 validity
+window); a database-only leak exposes ciphertext, not tokens or hashes'
+preimages.
+
 ---
 
 ## 9. Authentication and authorization
@@ -1278,7 +1518,10 @@ not by the `game_id`:
   `CreateGame` `CommandAck` carries `game_id` + `invitation_token` to the
   creator only. It is never included in snapshots, `GameEvent`s, lobby
   listings, or logs (log redaction applies, same hygiene as the §9.2
-  tickets).
+  tickets). A lost ack is recoverable **without re-issuance**: the §8.8
+  create-replay path returns the stored ack (recovered from the encrypted
+  column, §7.3) byte-for-byte, so "issued once" and byte-for-byte replay
+  both hold.
 - **Bearer redemption (normative — Stage 2.6):** the token is a
   **bearer credential bound to its `game_id` and the remaining seat** —
   *possession* authorizes an otherwise eligible authenticated **unseated**
@@ -1325,10 +1568,18 @@ not by the `game_id`:
     (the decoded value — *not* the base64 string, so encoding choices never
     change the digest), stored as a fixed 32-byte digest.
   - **Domain separation:** the digest input is the UTF-8 prefix
-    `"chess.invitation-token.v1"` concatenated with the raw 32 bytes, so a
-    token digest can never collide with (or be forged from) a digest of
-    another 32-byte secret under the same hash function. The prefix is part
-    of the hashing contract; changing it changes stored digests.
+    `"chess.invitation-token.v1"` concatenated with the raw 32 bytes. The
+    prefix makes token digests **cross-domain-confusion-resistant**: a
+    digest computed under this prefix cannot be mistaken for (or replayed
+    as) a digest of any other 32-byte secret hashed without the prefix,
+    and the fixed, length-delimited-by-construction input prevents an
+    attacker from crafting a *different* secret whose prefixed digest
+    matches a token digest by simple concatenation tricks. It does **not**
+    make hash collisions mathematically impossible — collision
+    resistance remains a property of SHA-256 (256-bit digest, ~2¹²⁸ work
+    for a birthday collision), which is ample for this threat model. The
+    prefix is part of the hashing contract; changing it changes stored
+    digests.
   - **Why not a slow password hash (argon2/bcrypt):** those defend *low-
     entropy human-chosen* secrets against offline guessing. This token is
     256 bits of uniform CSPRNG entropy — infeasible to guess or brute-force
@@ -1338,25 +1589,40 @@ not by the `game_id`:
     attackers down. The same §9.2-ticket hygiene applies: the raw value is
     never persisted, logged, or echoed in errors (redaction audit, §14A
     D-5).
-- **Rev. 5 clarification (P3-M2 scope, §14A proposal D-5):** "expired" means
+- **Rev. 5 clarification (P3-M2 scope, §14A proposal D-5; bearer wording
+  reconciled by Stage 2.7):** "expired" means
   **lifecycle-bound invalidation** — the game left `WaitingForPlayers`
   (joined, cancelled, or finished) — and there is **no independent TTL** at
   P3-M2. A token is therefore invalid when: it is unknown, it is already
-  consumed, its game is not `WaitingForPlayers` (wrong-game or wrong-state),
-  or the presenting player is not the one being seated. An expiry test suite
+  consumed, or its game is not `WaitingForPlayers` (wrong-game or
+  wrong-state). *(Stage 2.7: the rev. 5 clause "or the presenting player is
+  not the one being seated" is **superseded** — it described the pre-bearer
+  recipient-bound model. Under the rev. 6 bearer model the token is bound
+  to `game_id` + the remaining seat, not to a recipient `PlayerId`; an
+  unseated presenter's seat eligibility is an ordinary seat rule, not a
+  token-validity condition.)* An expiry test suite
   exercises the lifecycle-bound invalidation path. An independent TTL/
   revocation mechanism stays a future refinement and does not change the
   protocol shape.
-- **Storage-boundary shape (rev. 5 clarification):** P3-M2 defines and
+- **Storage-boundary shape (rev. 5 clarification; Stage 2.7 amendment):**
+  P3-M2 defines and
   enforces the **storage boundary shape** — the persistence-facing layer
   stores and compares **hashes only**, never plaintext (the in-memory
   dev/test store keeps hashes only, same shape the durable store will use).
+  *Stage 2.7:* the boundary admits exactly one additional,
+  **recovery-only** element — the encrypted token column of §7.3/§8.8
+  (ciphertext under a server-managed data key, never plaintext, decrypted
+  solely to replay a lost `CreateGame` ack; never used for join
+  verification). Everything else about the boundary is unchanged.
   **Durable** hash-only persistence (migration + repository) is P3-M3
   (§7.8; roadmap P3-M3). P3-M2 introduces no persistence mechanism of its
   own and no Redis.
 - **Persistence (P3-M3):** tokens are stored **hashed only** per the
   hashing contract above (SHA-256, domain-separated, 32-byte digest); the
-  exact storage shape is an additive P3-M3 schema detail.
+  exact storage shape is an additive P3-M3 schema detail. *Stage 2.7:* the
+  durable shape includes `games.invitation_token_hash` (verification) and
+  `games.invitation_token_encrypted` (recovery-only, §8.8), plus the
+  `create_requests` record.
 - **Rev. 5 (P3-M2 scope, §14A proposal D-5):** randomness is **256 bits**
   (recommendation; the contract floor stays ≥128 bits), encoded **URL-safe**
   for shareable join links; issuance and verification use the approved
@@ -1393,7 +1659,7 @@ text by clients. `classification` tells the client how to react.
 | `NOT_YOUR_TURN` | Not the player to move | `wrong_color` | terminal; resync if stale |
 | `STALE_VERSION` | `expected_version` ≠ current | `version_mismatch` | **requires sync** (carries `current_version`) |
 | `ILLEGAL_MOVE` | Move rejected by chess-core | `malformed_uci`, `not_a_legal_move`, `game_already_over` | terminal |
-| `DUPLICATE_COMMAND` | Same `command_id`, **different** payload | `conflicting_payload` | terminal (same-payload replay returns the stored result, §8.2 steps 3, 6) |
+| `DUPLICATE_COMMAND` | Same `command_id`, **different** payload | `conflicting_payload` | terminal (same-payload replay returns the stored result, §8.2 steps 3, 5; CreateGame via §8.8) |
 | `DRAW_OFFER_NOT_PENDING` | Draw-offer policy violation (§5.5) | `no_pending_offer`, `not_opponent`, `offer_already_pending` | terminal |
 | `INVALID_COMMAND` | Malformed/unknown command | `unknown_variant`, `missing_required_field`, `bad_payload` | terminal |
 | `PROTOCOL_VERSION_UNSUPPORTED` | Major-version mismatch | `major_mismatch` | terminal (close) |
@@ -1402,7 +1668,7 @@ text by clients. `classification` tells the client how to react.
 Classification semantics:
 
 - **retryable** — the client may resend the *same* `command_id` (idempotent
-  replay, §8.2 steps 3, 6).
+  replay, §8.2 steps 3, 5; CreateGame via §8.8).
 - **requires sync** — the client's view is behind; `RequestSync` for a fresh
   snapshot before retrying with a new `expected_version`.
 - **terminal** — the command will not succeed as stated; the client must
@@ -1621,7 +1887,9 @@ approve this document or any ADR as a whole — that remains a separate gate
   independently.
 - **Consequences:** invitation issuance/verification/single-use consumption
   is added to the create/join application logic (**P3-M2**) and the lobby
-  flow (**P4**); tokens are stored **hashed only** (P3-M3); the token is
+  flow (**P4**); tokens are stored **hashed only** (P3-M3; Stage 2.7 adds
+  the recovery-only encrypted column of §7.3/§8.8, which does not weaken
+  this — plaintext is never stored and verification stays hash-only); the token is
   distinct from the §9.2 WS transport ticket and is never a substitute for
   it.
 - **Decision timing (resolved round 19):** the shape was needed before the
@@ -1899,7 +2167,12 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
     fixed domain-separation prefix `"chess.invitation-token.v1"` (32-byte
     stored digest; §9.6, Stage 2.6); no plaintext column, no plaintext in
     logs or errors. The in-memory dev/test store keeps hashes only.
-    **Durable** hash-only persistence (migration + repository) is **P3-M3**;
+    **Stage 2.7 amendment (§8.8):** the boundary admits exactly one
+    recovery-only element — an encrypted token column (ciphertext under a
+    server-managed data key) so a lost `CreateGame` ack is replayable
+    byte-for-byte, including after a restart; plaintext is still never
+    stored and join verification remains hash-only. **Durable** hash-only
+    persistence (migration + repository) is **P3-M3**;
     P3-M2 adds no persistence mechanism and no Redis. A slow password hash
     (argon2/bcrypt) is **not** used: the input is uniformly random 256-bit
     entropy, not a human-chosen secret, so there is nothing to brute-force
@@ -1948,9 +2221,10 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   invitation_token` string field exists since P3-M1); this bounds the
   server-side application logic.
 - **Affected documents / criteria:** this doc §9.6 (rev. 5 clarifications;
-  rev. 6 bearer-redemption model + hashing contract), roadmap P3-M2 (scope
-  + acceptance criteria + test matrix), ADR-0005 §persistence-boundary note
-  at P3-M3.
+  rev. 6 bearer-redemption model + hashing contract; Stage 2.7 bearer-
+  wording reconciliation + §8.8 recovery-column amendment), roadmap P3-M2
+  (scope + acceptance criteria + test matrix), ADR-0005 §persistence-
+  boundary note at P3-M3.
 - **Approval status:** **partially approved** — the token's *shape and
   existence* are owner-approved (§14 decision #5, 2026-12-14); the
   P3-M2 *scope* items above (bearer binding, hashing contract, test
@@ -2029,3 +2303,30 @@ authorize P3-M2 implementation (the roadmap P3-M2 entry remains the gate).
   lockstep (P3-M2/M3 scope + acceptance, cross-phase rules, revision
   history). **Proposed — pending owner approval; no implementation
   authorized.** Round history: review-notes.md rounds 3–25.
+- **rev. 7** (this document, 2026-12-15) — **Stage 2.7 CreateGame
+  idempotency and state-transition consistency review (documentation
+  only; proposals).** No production code, `.proto`, generated protocol
+  code, or manifest changed. Changes: new **§8.8 — CreateGame idempotency
+  and ack recovery**: a `create_requests` record keyed by
+  `UNIQUE (player_id, command_id)` (§7.3) plus the recovery-only
+  `games.invitation_token_encrypted` column (AES-256-GCM under one
+  server-managed data key) so a same-command retry replays the original
+  `GameCreated` ack — including the plaintext token — **byte-for-byte,
+  before and after a restart**, without weakening the hash-only
+  verification contract (§4.2/§4.3/§7.3/§7.4/§8.1/§8.2/§9.6/§10/§14A D-5);
+  **draw-decline semantics fixed** — decline clears `pending_draw_offer`
+  and increments the version by exactly 1, published as
+  `DrawOfferResponded { accepted: false }`, with stored-ack retries
+  (§4.3/§5.5 rule 9/§6.1); **terminal move result delivery pinned** — the
+  authoritative `Snapshot` at the terminal `MoveApplied`'s version follows
+  it to every subscription, and the snapshot is the sole authoritative
+  source of `result`; no result field is added to `MoveApplied` (§4.4/
+  §6.2/§6.4); **§9.6 bearer-wording residue reconciled** (the rev. 5
+  "presenting player is not the one being seated" clause marked superseded
+  by the rev. 6 bearer model) and the **domain-separation wording
+  corrected** (cross-domain-confusion resistance; collision resistance
+  remains a SHA-256 property); stale `§8.2 steps 3, 6` cross-references
+  corrected to steps 3, 5 (§8.1/§10). Roadmap → rev. 7 in lockstep
+  (P3-M2/M3 scope + acceptance, cross-phase rules, revision history).
+  **Proposed — pending owner approval; no implementation authorized.**
+  Round history: review-notes.md rounds 3–26.

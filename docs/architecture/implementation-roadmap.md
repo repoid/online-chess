@@ -1,14 +1,18 @@
 # Implementation Roadmap
 
-> Status: **Proposed — rev. 6** (Stage 2.6 protocol-contract consistency
-> review, 2026-12-14: P3-M2 scope/acceptance updated with the unified ack
-> contract, `GameEvent` envelope identity, bearer invitation redemption +
-> hashing contract, and first-frame validation sequence — multiplayer.md
-> §14A D-2/D-4/D-5 updated in place, all still proposed; contract references
-> updated to rev. 6; builds on rev. 5, which recorded the Stage 2.5
-> reconciliation) — **P3-M1 complete (2026-12-14); P3-M2…M4 not
+> Status: **Proposed — rev. 7** (Stage 2.7 CreateGame idempotency and
+> state-transition consistency review, 2026-12-15: P3-M2 scope/acceptance
+> gain the CreateGame `create_requests` idempotency path (multiplayer.md
+> §8.8), the draw-decline transition (offer cleared, version +1), and
+> terminal-move result delivery via the authoritative snapshot; P3-M3
+> scope/gain the `create_requests` table, the `invitation_token_hash` +
+> recovery-only `invitation_token_encrypted` columns, and create-replay
+> recovery testing — multiplayer.md §14A D-5 amended in place, still
+> proposed; contract references updated to rev. 7; builds on rev. 6,
+> which recorded the Stage 2.6 protocol-contract consistency review) —
+> **P3-M1 complete (2026-12-14); P3-M2…M4 not
 > started.** The authoritative server contract is
-> [multiplayer.md](multiplayer.md) rev. 6; this roadmap sequences it. Rules:
+> [multiplayer.md](multiplayer.md) rev. 7; this roadmap sequences it. Rules:
 > one phase (or one bounded milestone) at a time
 > (`prompts/02-phase-execution.md`); phases below deliberately separate
 > **chess rules correctness**, **local play**, **server-authoritative
@@ -288,9 +292,11 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   durable persistence at this milestone (those land in P3-M3); lifecycle
   state machine §5.1 (`WaitingForPlayers → Ready → Active → Finished →
   Archived`), seats/participation §5.2 (exactly two seats; disconnect
-  never forfeits), draw-offer application state §5.5 (offers/cancel/accept/
-  decline by seated players only, no expiry, accepted move cancels pending
-  offer), draw-claim evaluation §5.6 (granted/inadmissible; automatic
+   never forfeits), draw-offer application state §5.5 (offers/cancel/accept/
+   decline by seated players only, no expiry, accepted move cancels pending
+   offer; **decline clears the pending offer and increments the version by
+   exactly 1 — Stage 2.7, multiplayer.md §5.5 rule 9**), draw-claim
+   evaluation §5.6 (granted/inadmissible; automatic
   draws), single monotonic game version §6.1, typed error taxonomy §10
   (stable set: `UNAUTHENTICATED`, `NOT_AUTHORIZED`, `GAME_NOT_FOUND`,
   `GAME_FULL`, `SEAT_TAKEN`, `GAME_NOT_ACTIVE`, `NOT_YOUR_TURN`,
@@ -320,10 +326,19 @@ game online from two browsers, with reconnect. P5–P8 extend it.
      consume a valid token; invalid / consumed / lifecycle-expired /
      wrong-game token ⇒ `NOT_AUTHORIZED` / `invalid_invitation` with no
      oracle; raw value never in logs/errors/snapshots/events — runtime
-     redaction audit on top of the P3-M1 compile-time guarantee), and
-     creator-selected color with White default (§4.2/§5.2). The
-     persistence-facing layer stores and compares **SHA-256 token hashes
-     only** — digest over the raw 32 decoded bytes under the
+   redaction audit on top of the P3-M1 compile-time guarantee), and
+      creator-selected color with White default (§4.2/§5.2).
+      **CreateGame idempotency** (Stage 2.7, multiplayer.md §8.8 —
+      proposed): a `create_requests` record keyed by
+      `UNIQUE (player_id, command_id)` (in-memory map at this milestone),
+      with a recovery-only encrypted token element (in-memory at P3-M2;
+      durable columns land in P3-M3), so a same-command `CreateGame` retry
+      replays the original `GameCreated` ack — `game_id` + token —
+      byte-for-byte without re-issuing a token; concurrent identical
+      creates serialize on the key and the loser replays the stored ack.
+      The
+      persistence-facing layer stores and compares **SHA-256 token hashes
+      only** — digest over the raw 32 decoded bytes under the
      domain-separation prefix `"chess.invitation-token.v1"` (§9.6,
      Stage 2.6; no slow password hash — uniformly random 256-bit entropy,
      nothing to brute-force) — the hash-only **storage-boundary shape** is
@@ -369,9 +384,26 @@ game online from two browsers, with reconnect. P5–P8 extend it.
    mutating command acks exactly once with `command_id` + post-transition
    `version`; `ClaimDraw` inadmissible ⇒ `DrawClaimResult { granted =
    false, reason }` (a processed command, **not** an `Error`); rejection ⇒
-   `Error` (§10), never an ack; same-payload replay returns the **stored
-   ack** byte-for-byte;
-   **event-envelope tests** (Stage 2.6, multiplayer.md §4.2/§6.4): every
+    `Error` (§10), never an ack; same-payload replay returns the **stored
+    ack** byte-for-byte;
+    **CreateGame idempotency tests** (Stage 2.7, multiplayer.md §8.8):
+    same-`command_id` + same-payload retry replays the original
+    `GameCreated` ack byte-for-byte (original `game_id` + token, no second
+    issuance); different payload ⇒ `DUPLICATE_COMMAND`; two concurrent
+    identical creates ⇒ exactly one game and one token, the loser replays
+    the stored ack (in-memory `create_requests` map at this milestone);
+    **draw-decline test** (Stage 2.7, multiplayer.md §5.5 rule 9): decline
+    clears `pending_draw_offer`, increments the version by exactly 1,
+    publishes `DrawOfferResponded { accepted: false }`, the post-decline
+    snapshot reports no pending offer, and a same-`command_id` retry
+    replays the stored ack;
+    **terminal-move delivery tests** (Stage 2.7, multiplayer.md §4.4): a
+    game-ending move (checkmate and at least one automatic-draw path)
+    publishes `MoveApplied` followed by an authoritative `Snapshot` at the
+    **same** version carrying the authoritative `result`; no extra version
+    increment; non-terminal moves publish no snapshot; the client never
+    finalizes a result from local inference;
+    **event-envelope tests** (Stage 2.6, multiplayer.md §4.2/§6.4): every
    `GameEvent` carries `game_id` + `version` in the outer envelope;
    fan-out assembles the envelope once per logical subscription without
    per-connection payload duplication;
@@ -403,8 +435,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 - **Scope:** `GameRepository` trait (§7.2); PostgreSQL adapter + SQLx
   migrations for the §7.3 schema (`games`, `game_players`, `game_moves`,
-  `game_commands`) with the §7.4 constraints (unique seats, unique
-  `(game_id, player_id, command_id)`, ply constraint); `commit_transition`
+  `game_commands`, `create_requests`) with the §7.4 constraints (unique
+  seats, unique
+  `(game_id, player_id, command_id)`, unique `(player_id, command_id)` for
+  create requests — Stage 2.7, ply constraint); `commit_transition`
   implementing the full §8.2 transaction sequence (idempotency lookup,
   row lock, post-lock idempotency re-lookup, membership/lifecycle/
   legality/expected-version checks, candidate transition, CAS + atomic
@@ -421,13 +455,23 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   detection, quarantine); deterministic
    reconstruction (§7.5) + restart recovery;
    **invitation-token persistence** (owner-approved decision #5, §9.6):
-   token **hash only** — the raw token is never stored or logged. P3-M2
-   defined and enforced the **hash-only storage-boundary shape** on the
-   in-memory store (Stage 2.5 — multiplayer.md §14A D-5, §9.6); P3-M3
-   carries that same shape into the **durable** store (SQLx migration +
-   repository: `games.invitation_token_hash`, no plaintext column, no
-   plaintext in logs or snapshots — the runtime redaction audit extends
-   from the in-memory server to the persistence path); retention rules
+    token **hash only** for verification — the raw token is never stored
+    in plaintext or logged. P3-M2
+    defined and enforced the **hash-only storage-boundary shape** on the
+    in-memory store (Stage 2.5 — multiplayer.md §14A D-5, §9.6); P3-M3
+    carries that same shape into the **durable** store (SQLx migration +
+    repository: `games.invitation_token_hash`, plus the Stage 2.7
+    recovery-only `games.invitation_token_encrypted` column — AES-256-GCM
+    ciphertext under one server-managed data key from server
+    configuration, never plaintext, decrypted solely on the §8.8
+    create-replay path — and the `create_requests` record; no plaintext
+    column, no
+    plaintext in logs or snapshots — the runtime redaction audit extends
+    from the in-memory server to the persistence path); **CreateGame ack
+    recovery** (Stage 2.7, multiplayer.md §8.8): a lost `CreateGame` ack
+    — including after a server restart — is replayed byte-for-byte from
+    the durable `create_requests` + encrypted column, returning the
+    original `game_id` and token without re-issuance; retention rules
    §7.6/§7.8 (finished games retained indefinitely — no automatic
    archival or deletion, owner-approved decision #3, 2026-12-14); PG test
    policy §12.1.
@@ -447,8 +491,14 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   ⇒ transaction aborted, rolled back, fresh transaction replays the
   stored result or returns `DUPLICATE_COMMAND` (§8.4); deadlock/
   serialization failure ⇒ bounded retry with the original
-  `command_id`/payload, no ack/publish before commit (§8.4); same-payload
-  replay after ack loss is a no-op; file-
+   `command_id`/payload, no ack/publish before commit (§8.4); same-payload
+   replay after ack loss is a no-op; **CreateGame ack recovery**
+   (Stage 2.7, multiplayer.md §8.8): a `CreateGame` retry after ack loss —
+   and after a server restart — replays the original ack byte-for-byte
+   (original `game_id` + token, recovered from the encrypted column), with
+   no second game and no second token; concurrent identical creates ⇒
+   exactly one committed game (`create_requests` UNIQUE backstop, §8.4
+   recovery); file-
   adapter corruption ⇒ quarantine with the file byte-for-byte unchanged
   and no session created; restart reconstructs every non-terminal game
   from durable state (§7.5). Test report states which guarantees were
@@ -661,8 +711,9 @@ acceptance criteria.
   (`prompts/02-phase-execution.md`).
 - **Owner-approval gate (all phases):** no phase or milestone — including
   P2, P4, P7, and P8 — starts without explicit project-owner approval;
-  the rev. 6 architecture documents as a whole remain Proposed / pending
-  owner approval. The seven Phase 2 owner decisions in multiplayer.md §14
+   the rev. 7 architecture documents as a whole remain Proposed / pending
+   owner approval (Stage 2.7 updated the references from rev. 6; no status
+   changed). The seven Phase 2 owner decisions in multiplayer.md §14
   were **approved 2026-12-14** (recorded in this roadmap rev. 4 and the
   ADR revisions below); that approval covers the decisions, **not** the
   ADRs or the documents themselves. Separately, **ADR-0003 rev. 3 and
@@ -670,9 +721,11 @@ acceptance criteria.
    satisfying the P3-M1 architecture-decision gate. The Stage 2.5 proposals
    in multiplayer.md §14A (D-1…D-5) are **not** owner-approved and do not
    gate any milestone — they refine P3-M2 scope and become binding there
-   only with owner approval (Stage 2.6 updated D-2/D-4/D-5 in place with
-   the ack contract, event envelope, first-frame ordering, and bearer
-   token semantics; still proposed).
+    only with owner approval (Stage 2.6 updated D-2/D-4/D-5 in place with
+    the ack contract, event envelope, first-frame ordering, and bearer
+    token semantics; Stage 2.7 amended D-5 in place with the §8.8
+    recovery-column note and reconciled the §9.6 bearer wording; still
+    proposed).
 - Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
   time); **P1** required the ADR-0002 library decision specifically;
   **P3** requires, per milestone: M1 — ADR-0003 rev. 3 + ADR-0006 rev. 4
@@ -726,3 +779,4 @@ already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
 | 4 | 2026-12-14 | Stage 2.0 — record the owner-approved Phase 2 decisions (multiplayer.md §14, approved 2026-12-14): P3-M1 scope notes the resolved invitation-token shapes (§9.6) and the approved protoc-pinning policy (decision #2); P3-M2 scope/acceptance add invitation-token issuance/verification/single-use and creator-selected color (White default, decisions #4/#5); P3-M3 scope adds hash-only token persistence and the approved retention decision #3; P3-M4 scope/gate add the operational limits of decision #7; P4 lobby uses the invitation token; P5 entry gate reworded (deferral approved, provider selection open); cross-phase approval gates and ADR status list updated to ADR-0003 rev. 3 / ADR-0006 rev. 4 / ADR-0009 rev. 2 (all still Proposed); contract references updated to multiplayer.md rev. 4. Status unchanged: Proposed / pending owner approval. |
 | 5 | 2026-12-14 | Stage 2.5 — documentation reconciliation (multiplayer.md rev. 5): P3-M2 scope/acceptance bounded per multiplayer.md §14A D-5 (256-bit recommendation with ≥128-bit CSPRNG floor, URL-safe representation, hash-only storage boundary shape with durable persistence deferred to P3-M3, lifecycle-bound expiry with no independent TTL, failed-assignment non-consumption, full token test matrix, no production-readiness promise); version-negotiation pinning (major 1 / minor 0, §14A D-4) added to P3-M2 scope; command-surface/event-set completeness (§14A D-1/D-2 — `CancelGame`, `CommandAccepted`, lifecycle events) noted as proposed owner decisions that land in P3-M2 only if approved; P3-M3 scope notes that the hash-only boundary shape lands durably here (`games.invitation_token_hash`); the "hash-only persistence" vs "no persistence" contradiction in P3-M2 resolved (boundary shape now, durable store P3-M3); contract references updated to multiplayer.md rev. 5; P3 status line fixed (P3-M1 complete). Status unchanged: Proposed / pending owner approval. |
 | 6 | 2026-12-14 | Stage 2.6 — protocol-contract consistency review (multiplayer.md rev. 6): P3-M2 scope/acceptance updated with the unified ack contract (every accepted command acks exactly once with `command_id` + post-transition `version`; `GameCreated`/`DrawClaimResult` gain both fields, `MoveApplied` payload `version` reserved; rejection ⇒ `Error`; replay ⇒ stored ack — §4.4), the `GameEvent` envelope identity (outer `game_id` + `version`; payloads carry actor/transition fields only; fan-out assembles the envelope — §4.2/§6.4), bearer invitation redemption + hashing contract (32 random bytes, URL-safe base64 without padding, SHA-256 over the raw decoded bytes with the `"chess.invitation-token.v1"` prefix, no slow password hash — §9.6/§14A D-5), and the first-frame validation sequence (undecodable frame ⇒ close with no `Error`; absent version ⇒ major 0; major mismatch terminal; minor mismatch accepted; pre-`ConnectionReady` frame processed — §4.5 rules 6–7/§14A D-4); §14A D-2/D-4/D-5 updated in place in multiplayer.md — all still proposed; contract references updated to multiplayer.md rev. 6; P3-M1 gate note extended. Status unchanged: Proposed / pending owner approval. |
+| 7 | 2026-12-15 | Stage 2.7 — CreateGame idempotency and state-transition consistency review (multiplayer.md rev. 7): P3-M2 scope/acceptance add the CreateGame idempotency path (in-memory `create_requests` map keyed by `(player_id, command_id)`, recovery-only encrypted token element, byte-for-byte ack replay without re-issuance — multiplayer.md §8.8), the draw-decline transition (decline clears `pending_draw_offer`, version +1, `DrawOfferResponded { accepted: false }`, stored-ack retry — §5.5 rule 9), and terminal-move delivery (`MoveApplied` followed by the authoritative `Snapshot` at the same version; snapshot is the sole authoritative source of `result`; no client-side finalization — §4.4/§6.2/§6.4); P3-M3 scope/acceptance add the `create_requests` table, the `invitation_token_hash` + recovery-only `invitation_token_encrypted` columns (AES-256-GCM, server-managed data key, never plaintext), and create-replay recovery testing incl. after restart (§7.3/§8.8); §9.6 bearer-wording residue (rev. 5 "not the one being seated" clause) marked superseded and the domain-separation wording corrected (cross-domain-confusion resistance; collision resistance remains a SHA-256 property); §14A D-5 amended in place (recovery column), still proposed; stale `§8.2 steps 3, 6` references corrected to steps 3, 5; contract references updated to multiplayer.md rev. 7. Status unchanged: Proposed / pending owner approval. |

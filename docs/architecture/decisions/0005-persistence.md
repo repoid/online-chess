@@ -5,12 +5,17 @@
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 6 §7
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 7 §7
   (persistence), §8 (transactions/idempotency), §13 (exclusions). Where this
   ADR and `multiplayer.md` disagree, `multiplayer.md` wins. (Stage 2.5:
   the header previously cited rev. 4 while the Context below cited rev. 3;
-  both now cite the current contract rev. 5; Stage 2.6: rev. 5 → rev. 6.
-  No technical content changed.)
+  both now cite the current contract rev. 5; Stage 2.6: rev. 5 → rev. 6;
+  Stage 2.7: rev. 6 → rev. 7. No technical content changed — but note that
+  Stage 2.7 adds schema elements this ADR's durable store will carry: the
+  `create_requests` table and the `games.invitation_token_hash` /
+  `games.invitation_token_encrypted` columns (multiplayer.md §7.3/§8.8,
+  P3-M3 scope); folding them into this ADR's normative text happens at its
+  next revision, if the owner approves it.)
 
 ## Context
 
@@ -19,7 +24,7 @@ ordered move history, and command records (idempotency). Verified: sqlx 0.9
 workspace dependency. The project brief requires provider switching to never
 silently destroy or overwrite data.
 
-Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 6;
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 7;
 consolidation landed at rev. 3) supersedes the rev. 1 model:
 
 - The **append-only operation-envelope log** (`events.jsonl`, `game_events`
@@ -232,3 +237,13 @@ the exact DDL, constraints, and invariant-enforcement table in
   decoded token bytes, domain-separated; P3-M3 scope already covered it).
   No technical content changed; no revision bump. Recorded in review-notes
   round 25.
+- **Rev. 2 note (2026-12-15, Stage 2.7):** authoritative-contract reference
+  updated (`multiplayer.md` rev. 6 → rev. 7). Stage 2.7 changed §7.3 (the
+  `create_requests` table; `games.invitation_token_hash` +
+  `games.invitation_token_encrypted` columns), §7.4, and §8 (new §8.8 —
+  CreateGame idempotency and ack recovery), which extend this ADR's
+  durable-store scope at P3-M3; the schema sketch and `GameRepository`
+  description in this ADR were written before those additions and are
+  superseded by `multiplayer.md` §7.3/§8.8 where they differ. No technical
+  content changed in this ADR; no revision bump — the fold-in happens at
+  this ADR's next revision if approved. Recorded in review-notes round 26.

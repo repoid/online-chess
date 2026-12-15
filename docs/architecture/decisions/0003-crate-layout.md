@@ -5,11 +5,11 @@
 - **Date:** 2026-12-08 (rev. 3: 2026-12-14; approval recorded 2026-12-14)
 - **Supersedes:** rev. 1 (2026-12-08) — three-crate layout; `chess-models`
   depended on `chess-core` and owned wire types.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 6 §2
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 7 §2
   (crate boundaries) and §4.6 (protocol tooling). Where this ADR and
   `multiplayer.md` disagree, `multiplayer.md` wins. (Stage 2.5: reference
-  updated from rev. 4 to rev. 5; Stage 2.6: rev. 5 → rev. 6 — the crate
-  boundaries themselves are unchanged; §14A D-3 assigns the three deferred
+  updated from rev. 4 to rev. 5; Stage 2.6: rev. 5 → rev. 6; Stage 2.7:
+  rev. 6 → rev. 7 — the crate boundaries themselves are unchanged; §14A D-3 assigns the three deferred
   types (`GameSummary`/`GameRecord` → `chess-models`, `ConnectionId` →
   `game-server`) as a *proposal*, to be folded into this ADR only if
   approved.)
@@ -24,7 +24,7 @@ logical separation (chess core, shared models, UI, frontend, backend,
 infrastructure) and says: *"Adapt these responsibilities to the actual
 generated workspace. Do not create unnecessary crates."*
 
-Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 6; the
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 7; the
 crate-boundary content was fixed at rev. 3 and unchanged since) adds two
 constraints that rev. 1 could not anticipate:
 
@@ -78,7 +78,7 @@ graph TD
 | `crates/chess-protocol` | prost only — **no internal dependencies** | Generated Protobuf types from `proto/*.proto` (`ClientMessage`, `ServerMessage`, `CommandAck`, `GameEvent`, `Snapshot`, `Error` envelope), built by `prost-build` in `build.rs`. Importable by any client crate. |
 | `crates/game-server` | chess-core, chess-models, chess-protocol, axum, tokio, sqlx (feat) | `GameRegistry`, per-game session tasks, command pipeline, `security` module (`SessionVerifier`/`AuthProvider` abstraction, ADR-0009), repository traits + file/PG adapters, WS handler, **all conversions** between core types and protocol/models types. No matchmaker (excluded, multiplayer.md §13). |
 
-Wiring rules (from `multiplayer.md` rev. 6 §2; unchanged since rev. 3):
+Wiring rules (from `multiplayer.md` rev. 7 §2; unchanged since rev. 3):
 
 - `packages/ui` may depend on `chess-core`, `chess-models`, and
   `chess-protocol`. It must **never** depend on `game-server`.
@@ -173,3 +173,10 @@ Wiring rules (from `multiplayer.md` rev. 6 §2; unchanged since rev. 3):
   §6.4, §9.6, and §14A D-2/D-4/D-5, none of which alter the crate
   boundaries). No content change, no revision bump. Recorded in
   review-notes round 25.
+- **Rev. 3 note (2026-12-15, Stage 2.7):** authoritative-contract
+  reference updated again (`multiplayer.md` rev. 6 → rev. 7; §2/§4.6 did
+  not change between revs. 6 and 7 — Stage 2.7 added §8.8 (CreateGame
+  idempotency, implemented inside `game-server` + the §7.3 adapters), the
+  §5.5 draw-decline transition, §4.4/§6 terminal-result delivery, and
+  §9.6 wording fixes, none of which alter the crate boundaries). No
+  content change, no revision bump. Recorded in review-notes round 26.

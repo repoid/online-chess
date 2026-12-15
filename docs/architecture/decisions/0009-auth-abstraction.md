@@ -6,9 +6,9 @@
   ADR revision itself has not received separate approval; the P3-M2
   architecture-decision gate is still open)
 - **Date:** 2026-12-13 (rev. 2: 2026-12-14)
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 6 §9 (normative),
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 7 §9 (normative),
   §14 (owner decisions, approved 2026-12-14), §14A (Stage 2.5 proposals,
-  updated in place by Stage 2.6 — *not* owner-approved); [ADR-0006](0006-protocol-and-auth.md) rev. 4
+  updated in place by Stages 2.6/2.7 — *not* owner-approved); [ADR-0006](0006-protocol-and-auth.md) rev. 4
   D-2/D-3/D-5 (protocol-side consequences, **Approved 2026-12-14**).
 
 ## Context
@@ -177,3 +177,12 @@ know which was used.
   hashing contract in §9.6 is the *token* side (P3-M2 scope), not the
   session/transport side this ADR governs. No technical content changed;
   no revision bump. Recorded in review-notes round 25.
+- **Rev. 2 note (2026-12-15, Stage 2.7):** companion ref updated to
+  `multiplayer.md` rev. 7 (§9.6 bearer-wording reconciliation — the rev. 5
+  "presenting player is not the one being seated" clause marked superseded;
+  domain-separation wording corrected; §8.8 CreateGame idempotency —
+  principal-derived `player_id` keying reinforces this ADR's rule that
+  identity comes only from the verified principal; §14A D-5 amended in
+  place — still proposed). The `SessionVerifier`/`AuthProvider`
+  abstraction is unchanged. No technical content changed; no revision
+  bump. Recorded in review-notes round 26.
