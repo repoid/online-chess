@@ -142,7 +142,8 @@ pub(crate) struct RecordedCommand {
 
 /// The registry's four maps, all behind one mutex. Lock order is strictly
 /// **per-game lock → registry mutex** (never the reverse); the create path
-/// takes only the registry mutex (§8.8).
+/// (§8.8) takes the new game's per-game lock *before* the registry mutex,
+/// so `GameCreated` serializes with every later command for that game.
 ///
 /// `commands` is the §8.2 idempotency store — key `(game_id, player_id,
 /// command_id)`, exactly the key of §8.2 step 2. `create_requests` is the

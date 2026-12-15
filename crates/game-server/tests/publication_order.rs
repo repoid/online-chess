@@ -4,19 +4,30 @@
 //!
 //! The ordering bug (publishing after releasing the per-game lock, and
 //! `create_game` taking no game lock at all) lived in a scheduling window
-//! with no injectable hook, so no test can deterministically fail on the
-//! old code. These tests pin the *invariant* under the strongest
-//! interleaving the harness can force: a gated publisher holds each gated
-//! publication at the `publish` call, in FIFO order, while the test drives
-//! concurrent commands. Under the fixed implementation every assertion
-//! below holds deterministically.
+//! with no injectable hook *inside the publisher*, so a gate at the
+//! `publish` call alone cannot force the bad interleaving. The two race
+//! tests below close the gap with a *presence-window probe*: while the
+//! first publication for a game is held gated, the test asserts that no
+//! second publication for that game can arrive. The fixed implementation
+//! holds the per-game lock across publication, so the second command is
+//! locked out and the probe always times out; the pre-fix implementation
+//! released the lock before publishing, so the second command committed
+//! and reached `publish` within microseconds and the probe reliably
+//! catches it. The window is the only timing element and it is pointed in
+//! the safe direction: it proves absence, never presence.
+//!
+//! All tests use a gated publisher that holds each gated publication at
+//! the `publish` call, in FIFO order, while the test drives concurrent
+//! commands. Under the fixed implementation every assertion below holds
+//! deterministically.
 
 mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use chess_models::{Color, GameId, GameResult, LifecycleState, PlayerId};
 use game_server::{
@@ -26,6 +37,13 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 
 use common::*;
+
+/// How long the presence-window probe waits for an arrival that must not
+/// happen. Only a racing thread that committed and published while the
+/// earlier publication was still gated can produce an arrival here, and
+/// that takes microseconds; the window is generous so the probe is
+/// deterministic in both directions.
+const PRESENCE_WINDOW: Duration = Duration::from_millis(250);
 
 // ---------------------------------------------------------------------------
 // Gated publisher
@@ -235,6 +253,22 @@ fn create_publishes_before_any_later_command_for_the_game() {
         move || registry.submit(white, &cancel_game_cmd(game_id, 200, 0))
     });
 
+    // Presence-window probe: while GameCreated is gated, CancelGame must
+    // not publish. The pre-fix implementation held no game lock across
+    // publication (create_game took no game lock at all), so CancelGame
+    // committed at version 1 and reached the publisher within microseconds,
+    // arriving here while GameCreated was still gated. Under the fixed
+    // implementation CancelGame blocks on the game lock the create thread
+    // holds across publication, so nothing can arrive and the probe times
+    // out.
+    assert!(
+        matches!(
+            rx.recv_timeout(PRESENCE_WINDOW),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        "CancelGame published ahead of the gated GameCreated"
+    );
+
     // Release GameCreated; the create thread finishes, then CancelGame
     // commits at version 1 and its publication arrives.
     publisher.release_next();
@@ -316,6 +350,22 @@ fn consecutive_commands_publish_in_commit_order() {
         let registry = Arc::clone(&registry);
         move || registry.submit(black, &move_cmd(game_id, "e7e5", 301, 3))
     });
+
+    // Presence-window probe: while move 1's publication is gated, move 2
+    // must not publish. The pre-fix implementation released the per-game
+    // lock before publishing, so move 2 committed at version 4 and reached
+    // the publisher within microseconds, arriving here while move 1's
+    // publication was still gated. Under the fixed implementation move 2
+    // blocks on the game lock the first move thread holds across
+    // publication, so nothing can arrive and the probe times out.
+    assert!(
+        matches!(
+            rx.recv_timeout(PRESENCE_WINDOW),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        "move 2 published ahead of the gated move 1"
+    );
+
     publisher.release_next();
     first_move
         .join()

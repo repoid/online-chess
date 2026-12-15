@@ -3192,3 +3192,146 @@ three landed in this round.
 
 **Round 32 complete. P3-M2 remains complete and stopped before P3-M3
 pending owner review.**
+
+## 38. P3-M2 follow-up review — publication-order test discrimination and lock-registry lifecycle (round 33)
+
+Two questions were raised against the round-32 fixes (`e9f278d`): (1)
+does the publication-order implementation *and its tests* genuinely
+prove that per-game events cannot publish out of committed-version
+order; (2) can the per-game lock registry accumulate unused lock
+entries. No registry implementation change was necessary; the changes
+landed are a test-strength improvement and a stale-doc fix.
+
+### Q1 — publication ordering: implementation verified, tests strengthened
+
+**Implementation (verified, unchanged).** All three `publish` call
+sites — `create_game` (`registry/mod.rs:293`), the mutating event
+(`:354`), and the terminal snapshot (`:357`) — run on the submitting
+thread *after* `drop(state)` and *while holding the per-game lock*
+(`_guard` from `:260`/`:313`, dropped at scope end). `game_lock`
+(`:223-226`) clones the `Arc` under the registry mutex and releases
+the mutex *before* the game lock is taken, so no thread ever waits on
+a game lock while holding the registry mutex — no lock-order cycle.
+`create_game` takes the new game's lock (`:259-260`) before the
+commit-path registry-mutex acquisition (`:261`), after the pre-lock
+idempotency lookup (`:238-245`), mirroring `submit_mutating`. The
+`RequestSync`/snapshot path takes only the registry mutex and never
+publishes, and `handle_frame` processes one command per frame with no
+lock held across frames. A second command for a game therefore cannot
+commit — let alone publish — while an earlier publication for that
+game is in flight: per-game publication order equals commit order,
+structurally.
+
+**Test honesty (the round-32 suite did *not* discriminate).** The four
+round-32 tests pinned the invariant but every one of them passed
+against the *old* implementation (`a006f8a`): both race tests received
+the second command's arrival only *after* `release_next()`, and in the
+old code the second thread reached `publish` while the first
+publication was still gated (old `submit_mutating` did
+`drop(state); drop(_guard);` *before* publishing; old `create_game`
+took no game lock at all) — but nothing in the suite asserted the
+*absence* of that early arrival, so the bad interleaving went
+unobserved. The publish-entry gate alone cannot force the window (the
+old code's deschedule point is between lock-drop and publish-entry,
+with no hook there).
+
+**Change — presence-window probes.** The two race tests now assert
+that while the first publication is gated, *no* second publication for
+the game arrives: after spawning the second command and before
+`release_next()`, each test calls `rx.recv_timeout(PRESENCE_WINDOW)`
+(250 ms) and requires `Err(RecvTimeoutError::Timeout)`. On the fixed
+implementation the second command is locked out until the first
+publication completes, so the timeout is *structural*, not
+timing-dependent. On the old implementation the second command commits
+and publishes within microseconds, so the probe reliably receives an
+arrival. The only timing element points in the safe direction: it
+proves absence, never presence.
+
+**Demonstration of discrimination.** With the pre-fix
+`registry/mod.rs` restored from `a006f8a` (test file and everything
+else at `HEAD`), `cargo test -p game-server --test publication_order`
+fails exactly the two race tests —
+`create_publishes_before_any_later_command_for_the_game` ("CancelGame
+published ahead of the gated GameCreated") and
+`consecutive_commands_publish_in_commit_order` ("move 2 published
+ahead of the gated move 1") — while the other two pass (they pin
+properties that hold in both implementations). After restoring
+`HEAD`, all 4 pass. The other two tests cannot be made to discriminate
+by construction: the terminal test publishes event+snapshot
+sequentially from one thread (order preserved in both), and the
+cross-game test asserts independence, which the old code also had;
+they remain invariant/regression guards.
+
+**JoinGame race — not possible.** A second player cannot race
+`GameCreated` publication with `JoinGame`: the invitation token is
+delivered only in the `GameCreated` ack, which `create_game` returns
+*after* publishing. Only the creator can race its own create, and that
+interleaving is what the restructured create test covers.
+
+**Stale-doc fix.** `registry/state.rs:143-145` still claimed "the
+create path takes only the registry mutex (§8.8)" — contradicted by
+the round-32 lock ordering (`create_game` now takes the new game's
+lock first). Corrected to state the actual order; doc-only, no
+behavior change.
+
+### Q2 — lock-registry lifecycle: bounded growth, no cleanup (accepted)
+
+`RegistryState.locks` (`state.rs:154`) is a
+`HashMap<GameId, Arc<Mutex<()>>>`; `game_lock` inserts via
+`entry(game_id).or_default()` and nothing ever removes an entry. So
+yes, the map grows, from exactly three sources:
+
+1. **One entry per created game** — by design. P3-M2 has no game
+   deletion path, so entries live for the process lifetime; each is
+   roughly 100 bytes (id + `Arc<Mutex<()>>` + map overhead).
+2. **Concurrent duplicate `CreateGame`** — each racer generates its
+   own `Uuid::new_v4()` id (`mod.rs:246`) *before* locking; the loser
+   of the post-lock replay (`:262-264`) leaves an orphan entry for an
+   id that never enters `games`. Bounded by the number of lost
+   duplicate-create races.
+3. **Commands for unknown game ids** — `submit_mutating` takes
+   `game_lock` (`:312`) before the `games.get_mut` check (`:320`), so
+   a `GAME_NOT_FOUND` command still leaves an entry. Bounded by client
+   behavior; each entry is small.
+
+Sequential idempotent retries do *not* accumulate entries: they hit
+the pre-lock lookups (`create_requests` at `:238-245`, `commands` at
+`:308-310`) and return before `game_lock` is ever called.
+
+**No cleanup mechanism added — deliberate.** Removing an entry would
+break lock identity: a thread holding a cloned `Arc` would keep
+serializing on the old mutex while a new `game_lock` call for the same
+id would hand out a *different* mutex, splitting the critical section
+in two. Safe removal requires refcounting (remove only when no
+waiters), a speculative abstraction for a bounded, ~100-byte-per-entry
+growth in an in-memory registry that P3-M3 replaces with a durable
+store. Recorded as accepted behavior; no code change.
+
+### Landed
+
+- `crates/game-server/tests/publication_order.rs` — module doc
+  rewritten (presence-window probe rationale); `PRESENCE_WINDOW`
+  constant; probes added to the two race tests; all existing
+  assertions retained.
+- `crates/game-server/src/registry/state.rs` — stale lock-order doc
+  corrected (doc-only).
+- No change to `registry/mod.rs` or any other implementation file.
+
+### Quality gates (re-run)
+
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D
+  warnings` — exit 0 (the four cargo manifest notices unchanged).
+- `cargo test --workspace` — all suites ok; game-server lib 15,
+  publication_order 4, lifecycle 10, idempotency_concurrency 6,
+  protocol 12, errors 8.
+- `cargo test -p game-server --features dev-auth` — all ok; lib 19,
+  protocol 13, publication_order 4, lifecycle 10, idempotency 6,
+  errors 8.
+- `git diff --exit-code -- crates/chess-protocol/src/gen` — clean (no
+  proto changes this round).
+- Discrimination demo: pre-fix `registry/mod.rs` from `a006f8a` →
+  exactly the two race tests fail; restored → 4/4 pass.
+
+**Round 33 complete. P3-M2 remains complete and stopped before P3-M3
+pending owner review.**
