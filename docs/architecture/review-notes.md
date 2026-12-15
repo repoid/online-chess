@@ -3554,3 +3554,133 @@ remain deferred to P3-M3 (not started, not authorized).
 
 **Round 35 complete. P3-M2 remains complete and stopped before P3-M3
 pending owner review and explicit authorization.**
+
+## 41. Stage 3.0 — P3-M3 persistence design finalization (documentation only)
+
+**Date:** 2026-12-15. **Round type:** design-package finalization for the
+P3-M3 persistence milestone — **documentation only**; no production code,
+`.proto`, generated protocol code, manifest, schema/migration file, or
+dependency change. No P3-M3 implementation milestone is started or authorized
+by this round.
+
+**Stage task.** Produce a complete, internally consistent, owner-reviewable
+persistence design package: revise ADR-0005 to rev. 3 (Proposed), update
+multiplayer.md to rev. 9 (authority map + §7/§8 persistence sections + §12.1
+acceptance + §14A decisions + §15), restructure the roadmap P3-M3 entry into
+a gated milestone breakdown, and record the decision register for owner
+review.
+
+**Design decisions taken (all proposed — pending owner approval):**
+
+- **D-6 — durable ack representation.** `game_commands.ack_payload TEXT NOT
+  NULL` holds a versioned-JSON envelope (`{"v": 1, …}`) of the full accepted
+  `CommandAck`; strict decode (unknown `v` ⇒ fail closed, `INTERNAL_ERROR`/
+  `persistence`); the ack's `version` must equal the row's `resulting_version`
+  (now `BIGINT NOT NULL`); accepted no-ops (processed-but-not-granted draw
+  claims) record the **unchanged** version; **`GameCreated` is never stored**
+  — creation acks are reconstructed per §8.8 (normative security invariant +
+  acceptance test that no stored ack payload contains a token).
+- **D-7 — rejected-command policy.** The rev. 8 `outcome`/`error_code`
+  columns are **removed**; every recorded row is an accepted/processed
+  command (P3-M2 parity with the in-memory `RecordedCommand` store); retried
+  ordinary rejections are re-validated against current state. Persisting
+  replayable rejections is a different semantic requiring a new explicit
+  owner decision — not proposed.
+- **D-8 — file-adapter CreateGame idempotency.** Index entry at
+  `<data>/create_requests/<player_id>/<command_id>.json`; per-`(player_id,
+  command_id)` mutex; ordered writes (atomic game document → atomic index
+  entry); ack only after both writes; crash between the writes leaves an
+  unreachable orphan game document that restart recovery quarantines (never
+  repairs); index entries never deleted; UUID path components validated;
+  same §8.8 envelope/AAD/key rules, no plaintext, single-process.
+- **D-9 — repository transaction ownership.** The repository owns the
+  **complete** state-dependent transaction: `commit_transition` runs the full
+  §8.2 sequence (all membership/lifecycle/legality/expected-version checks
+  against the locked row), `create_game` owns the §8.8 transaction;
+  **`record_command_result` removed** (a command result outside its
+  transition transaction breaks §8.4/§8.5 atomicity); **`list_open_games`/
+  `GameSummary` deferred to P4**; `load_active_games` added for restart
+  recovery; `RepoError` maps to §10 (`persistence` subcode); the in-memory
+  registry becomes a post-commit projection/cache.
+- **D-10 — raw payload-hash storage.** Both `payload_hash` columns become
+  `BYTEA NOT NULL CHECK (octet_length = 32)` holding the raw canonical
+  SHA-256 digest — the existing `conv::payload_hash` canonicalization is
+  **unchanged**; file adapter stores lowercase hex (64 chars); equality =
+  exact byte equality; no constant-time requirement (duplicate detection,
+  not a security comparison).
+
+**Token contract:** the §9.6/§8.8 invitation-token contract (32 random
+bytes, URL-safe base64 no padding, `"chess.invitation-token.v1"`-prefixed
+SHA-256 hash-only verification, constant-time compare, 61-byte AES-256-GCM
+envelope + AAD, ciphertext retained while semantic replay is promised, no
+plaintext persistence, stable externally provisioned key, fail closed,
+rotation deferred) is **preserved verbatim**. No architecture-level change
+to the approved token-recovery design is proposed; D-6/D-8 reuse the
+existing envelope and reconstruction path.
+
+**Dependency-selection classification (AGENTS.md rule).** SQL driver/
+tooling (SQLx feature selection), async-trait, the concrete AES-GCM crate,
+and CI PostgreSQL provisioning are **implementation choices** for the
+authorized P3-M3 milestones — **not** owner decisions and not a design
+blocker. The ADR no longer claims any driver is "verified".
+
+**Real-PostgreSQL acceptance requirement (multiplayer.md §12.1).** P3-M3
+must provide a real PostgreSQL environment (CI service container or
+Testcontainers — mechanism is the milestone's implementation choice) and
+pass: concurrent same-key `CreateGame`; same-key/different-payload ⇒
+`DUPLICATE_COMMAND`; concurrent same-game commands (stale ⇒ `STALE_VERSION`,
+identical retries ⇒ post-lock replay); rollback; `23505` recovery;
+`40P01`/`40001` bounded retry; atomic persistence (state + moves + command
+result + CreateGame recovery data); restart/reconnect recovery; token
+recovery + key-unavailable fail-closed. Mocks prove application logic only.
+
+**Documents changed this round:**
+
+- `docs/architecture/decisions/0005-persistence.md` — **rev. 3 (Proposed —
+  Pending Owner Approval)**: false "SQLx is verified" claim removed; the
+  five-table schema (token fields, recovery contract, resolved authority
+  ambiguity) restated; §1 repository abstraction (D-9); §2 schema with the
+  D-6/D-7/D-10 changes and the no-plaintext-token-in-ack invariant; §3
+  durable ack representation; §4 rejected-command policy (owner approval
+  required to change the semantics); §5 the token contract preserved
+  verbatim with a per-adapter compliance table; §6 payload-hash
+  representation; §7 file adapter (index, ordered writes, orphan quarantine,
+  single-process, restart recovery); §8 retention; §9 provider switching;
+  §10 PostgreSQL integration-test acceptance requirements; revision history.
+- `docs/architecture/multiplayer.md` — **rev. 9 (Proposed)**: header/status;
+  §1.1 authority map (persistence rows + roadmap rev. 9); §7.2 trait
+  finalized (D-9); §7.3 schema + new §7.3a/§7.3b/§7.3c (D-10/D-6/D-7); §7.4
+  invariants added; §7.7 file-adapter CreateGame index + crash safety (D-8)
+  + restart recovery; §8.2 step 11 + stored-results paragraph + stale
+  step cross-reference fixed; §8.8 file-adapter form; §12.1 real-PG
+  acceptance requirement; §14A header, D-3 expansion, **new proposed
+  decisions D-6…D-10** + the explicit no-token-contract-change statement;
+  §15 rev. 9 entry.
+- `docs/architecture/implementation-roadmap.md` — **rev. 9**: header/status;
+  P3-M3 gate note (ADR-0005 rev. 3 + D-6…D-10 + D-3 `GameRecord`; no
+  milestone authorized); scope/acceptance updated to the rev. 9 contract;
+  dependencies updated (rev. 2 → rev. 3 approval; approval of ADR-0009 /
+  D-1 / D-2 / D-4 / D-5 does not imply ADR-0005 or D-3 approval); **milestone
+  breakdown M3.0–M3.5** (each with scope, exclusions, dependencies,
+  acceptance, deliverable, gate); approval-gate list and ADR status snapshot
+  updated; revision-history row 9.
+
+**Verification performed:** docs-only diff confirmed (`git diff --stat`
+touches only `docs/`); no stale references to the removed `outcome`/
+`error_code` columns, `record_command_result`, `list_open_games`,
+`payload_hash TEXT`, or "ADR-0005 rev. 2 approval" outside historical/
+decision-text contexts; no "SQLx is verified" claim remains; the
+§9.6/§8.8 token contract text is unchanged.
+
+**Owner decision register (proposals requiring approval before P3-M3):**
+D-3 (type placement), D-6, D-7, D-8, D-9, D-10, and ADR-0005 rev. 3 as a
+whole — each recorded with current state, proposed resolution, alternatives,
+consequences/trade-offs, and its P3-M3 blocking statement in multiplayer.md
+§14A and ADR-0005 rev. 3. Implementation choices deliberately **excluded**
+from the register: SQL-driver/tooling selection, async-trait, AES-GCM crate,
+CI PostgreSQL provisioning, JSON envelope serialization details.
+
+**Round 41 complete.** Documents: multiplayer.md rev. 9, ADR-0005 rev. 3,
+roadmap rev. 9 — all **Proposed**; awaiting owner review and explicit
+approval. **No implementation authorized; P3-M3 remains stopped before
+M3.0.**

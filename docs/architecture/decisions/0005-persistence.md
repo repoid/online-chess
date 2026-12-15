@@ -1,39 +1,42 @@
 # ADR-0005 — Persistence: PostgreSQL Authoritative; File Adapter Dev/Test Only; No Redis
 
-- **Status:** Proposed
-- **Date:** 2026-12-08 (rev. 2: 2026-12-13)
+- **Status:** Proposed — Pending Owner Approval (rev. 3: P3-M3 persistence
+  design finalization; documentation only — no implementation authorized)
+- **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 8 §7
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 9 §7
   (persistence), §8 (transactions/idempotency), §13 (exclusions). Where this
-  ADR and `multiplayer.md` disagree, `multiplayer.md` wins. (Stage 2.5:
-  the header previously cited rev. 4 while the Context below cited rev. 3;
-  both now cite the current contract rev. 5; Stage 2.6: rev. 5 → rev. 6;
-  Stage 2.7: rev. 6 → rev. 7; Stage 2.8: rev. 7 → rev. 8. No technical
-  content changed — but note that
-  Stage 2.7 adds schema elements this ADR's durable store will carry: the
-  `create_requests` table and the `games.invitation_token_hash` /
-  `games.invitation_token_encrypted` columns (multiplayer.md §7.3/§8.8,
-  P3-M3 scope), and Stage 2.8 pins their representations (`invitation_token_hash`
-  is `BYTEA` of exactly 32 digest bytes; `invitation_token_encrypted` is the
-  §8.8 AES-256-GCM envelope); folding them into this ADR's normative text
-  happens at its next revision, if the owner approves it.)
+  ADR and `multiplayer.md` disagree, `multiplayer.md` wins. Rev. 3 folds the
+  Stage 2.7–2.9 schema elements (`create_requests`, token columns, §8.8
+  envelope) into the normative text and resolves the design-review blockers
+  B1–B6 recorded in the P3-M3 design review (review-notes round 41). The
+  elements below that are **not** yet owner-approved are explicitly marked
+  and correspond to §14A proposals **D-6, D-7, D-8, D-9, D-10** — approval of
+  this ADR, of ADR-0009, or of D-1/D-2/D-4/D-5 does **not** imply approval of
+  any of them.
 
 ## Context
 
 Durable data in the initial release: **games only** — game record, seats,
-ordered move history, and command records (idempotency). Verified: sqlx 0.9
-workspace dependency. The project brief requires provider switching to never
-silently destroy or overwrite data.
+ordered move history, and command records (idempotency). The workspace
+manifests do **not** declare a SQL driver today: dependency selection (SQLx
+with its PostgreSQL feature, async-trait, an AES-256-GCM crate, test
+container/CI PostgreSQL provisioning) is an **implementation choice** to be
+made in the authorized P3-M3 milestones under the AGENTS.md dependency-
+evaluation rule (evaluate existing dependencies first; verify version
+compatibility against Cargo.lock) — **not** an owner decision. The project
+brief requires provider switching to never silently destroy or overwrite data.
 
-Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 8;
+Phase 2 consolidation (transcript §Phase 2; `multiplayer.md` rev. 9;
 consolidation landed at rev. 3) supersedes the rev. 1 model:
 
 - The **append-only operation-envelope log** (`events.jsonl`, `game_events`
   table, CRC framing, class-A/B/C recovery) is replaced by **relational
   rows + transactions**: `games`, `game_players`, `game_moves`,
-  `game_commands` (`multiplayer.md` §6.5, §7.3).
+  `game_commands`, plus the Stage 2.7 `create_requests` record
+  (`multiplayer.md` §6.5, §7.3, §8.8).
 - **PostgreSQL is authoritative**; the file adapter is demoted to
   **dev/test only** and single-process.
 - **Redis is excluded entirely** (§13) — no ephemeral role, no scaling role
@@ -46,43 +49,92 @@ consolidation landed at rev. 3) supersedes the rev. 1 model:
 
 ## Decision
 
-### 1. Repository abstraction in `game-server`
+### 1. Repository abstraction in `game-server` (proposed — D-9)
 
 ```text
 trait GameRepository: Send + Sync {
   async fn create_game(...) -> Result<GameRecord, RepoError>
+      // the §8.8 CreateGame transaction, as one atomic unit
+      // (games + game_players + create_requests; token hash + envelope)
   async fn load_game(game_id) -> Result<Option<GameRecord>, RepoError>
-  async fn list_open_games(...) -> Result<Vec<GameSummary>, RepoError>
+  async fn load_active_games(...) -> Result<Vec<GameRecord>, RepoError>
+      // restart recovery: every game with non-terminal state (§7.7)
   async fn commit_transition(transition: Transition) -> Result<CommitResult, RepoError>
-      // the multiplayer.md §8.2 transaction, as one atomic unit
-  async fn record_command_result(...) -> Result<(), RepoError>
+      // the §8.2 transaction IN FULL, as one atomic unit
 }
 ```
 
-`Transition` bundles the lifecycle change, move row(s), version bump,
-command outcome, and notification intent so the whole thing commits (or
-rolls back) together. Async trait (`async-trait`); domain/session code
-depends only on the trait. Domain models (`chess-models`) are kept separate
-from any DB row types inside the adapters. Both adapters implement the same
-trait; session logic never learns which adapter is active.
+**Transaction ownership (normative intent — D-9, proposed).** The
+repository owns the **complete** state-dependent transaction. All
+state-dependent checks — membership/authorization, lifecycle preconditions,
+legality, expected-version — execute **inside** the adapter's transaction
+against the locked, up-to-date row (§8.2 steps 4–9), never against a
+pre-lock stale copy held by the caller. `commit_transition` persists, in one
+atomic unit: the transition (lifecycle change, move rows, version bump),
+the `game_commands` command record (including the stored ack payload and
+`resulting_version` — §3 below), and the notification intent. `create_game`
+owns the §8.8 creation transaction. There is **no separate
+`record_command_result`** method: a command result outside its transition
+transaction would break the atomicity the idempotency contract depends on.
+`list_open_games` is **deferred to P4** (lobby) together with `GameSummary`
+(§14A D-3); it is not part of P3-M3.
+
+`Transition` bundles the candidate transition data (lifecycle change, move
+row(s), version bump, command identity + payload hash, notification intent)
+so the whole thing commits (or rolls back) together. `CommitResult` carries
+the committed `version` and the reconstructed accepted ack. `RepoError`
+variants map to the §10 taxonomy: persistence failures ⇒ `INTERNAL_ERROR`
+(subcode `persistence`); `DUPLICATE_COMMAND`/`STALE_VERSION`/`conflicting
+_payload` surface through the sequence's own rejection paths (§8.2/§8.4), not
+as opaque repository errors.
+
+Async trait (`async-trait` or AFIT — implementation choice); domain/session
+code depends only on the trait. Domain models (`chess-models`) are kept
+separate from any DB row types inside the adapters; `GameRecord` is a
+`chess-models` type per §14A D-3 (proposed). Both adapters implement the
+same trait; session logic never learns which adapter is active. With
+durable persistence the in-memory `GameRegistry` becomes a **post-commit
+projection/cache** rebuilt from the repository at startup (§7.7 restart
+recovery) — it is no longer the authoritative store.
 
 ### 2. Schema v1 (PostgreSQL; mirrored by the file adapter document)
 
-Four tables — `games`, `game_players`, `game_moves`, `game_commands` — with
-the exact DDL, constraints, and invariant-enforcement table in
-`multiplayer.md` §7.3–§7.4. Summary of the enforcement model:
+**Five tables** — `games`, `game_players`, `game_moves`, `game_commands`,
+`create_requests` — with the exact DDL, constraints, and invariant-
+enforcement table in `multiplayer.md` §7.3–§7.4 (rev. 9), which is
+authoritative. Summary of the rev. 9 changes folded in here (all marked in
+§14A as proposed):
 
-| Invariant | Enforcement |
+| Change | Decision |
 |---|---|
-| `Finished ⇔ result IS NOT NULL` | `CHECK` constraint + transaction logic (§8.2 step 10) |
-| Move indices unique & ordered | `UNIQUE (game_id, ply)`; `ply` allocated under the game-row lock |
-| Monotonic version | compare-and-swap `UPDATE ... WHERE current_version = expected` — defensive persistence safeguard against unexpected concurrent modification; the normal stale-command rejection is the step-9 expected-version check against the locked row (`multiplayer.md` §8.3) |
-| Unique seats / one player per seat | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
-| Idempotency keys | `UNIQUE (game_id, player_id, command_id)` — a **DB constraint**, mandatory because an app-level lookup alone is vulnerable to concurrent duplicates; the post-lock re-lookup (§8.2 step 5) closes the retry race, the constraint is the defensive backstop; a `23505` violation aborts the transaction, which is rolled back and re-run in a fresh transaction with the idempotency lookup (§8.4) |
-| History ↔ version consistency | move row + `game_commands` row share `resulting_version`, inserted atomically in one transaction |
+| `game_commands.payload_hash` is `BYTEA NOT NULL CHECK (octet_length = 32)` (raw digest at rest; file adapter stores lowercase hex), matching `invitation_token_hash`'s representation; `create_requests.payload_hash` likewise | D-10 (proposed) |
+| `game_commands` drops `outcome` and `error_code`; every recorded row is an **accepted/processed** command (P3-M2 parity: `RecordedCommand` records accepted commands only; ordinary rejections are re-validated, never permanently replayable) | D-7 (proposed) |
+| `game_commands.resulting_version` becomes `BIGINT NOT NULL CHECK (>= 0)` — accepted no-op commands (e.g. a processed-but-not-granted draw claim) record the **unchanged** current version, so the ack's `version` always equals `resulting_version` | D-6/D-7 (proposed) |
+| `game_commands.ack_payload TEXT NOT NULL` — a **versioned JSON envelope** (`{"v":1, …}`) serialized from the full accepted `CommandAck`; the §8.2 replay path reconstructs the stored ack from it; strict decoding, unknown version ⇒ fail closed | D-6 (proposed) |
 
-- sqlx 0.9 with **SQLx migrations** (`sqlx::migrate!`, migrations checked in
-  under `crates/game-server/migrations/`). No separate migration tool in MVP.
+Enforcement model (unchanged from `multiplayer.md` §7.4, restated):
+`Finished ⇔ result` `CHECK`; unique seats; `UNIQUE (game_id, ply)`;
+compare-and-swap version update (defensive safeguard);
+`UNIQUE (game_id, player_id, command_id)` and `UNIQUE (player_id, command_id)`
+as DB constraints with the §8.4 `23505` rollback-and-retry recovery; history
+↔ version consistency (move row + command row share `resulting_version`,
+inserted atomically).
+
+**Normative security invariant (D-6):** `game_commands.ack_payload` is
+written **only** for commands of an existing game. `CommandAck::GameCreated`
+is **never** stored there — a creation ack contains the plaintext
+invitation token, and creation acks are reconstructed on replay per §8.8
+from `create_requests` + `games.invitation_token_encrypted` (decrypted,
+never persisted in plaintext). P3-M3 acceptance includes a test asserting no
+stored ack payload contains a token.
+
+- **Driver/tooling (implementation choice):** schema migrations are checked
+  in under `crates/game-server/migrations/` (provider-agnostic layout); the
+  concrete SQL driver (SQLx and its PostgreSQL feature is the leading
+  candidate, not a pinned or "verified" choice), its feature set, and
+  `SQLX_OFFLINE` + committed `.sqlx/` data vs runtime queries are decided at
+  P3-M3.2 under the AGENTS.md dependency-evaluation rule. No separate
+  migration tool in MVP.
 - Transactions for every mutating command follow the normative sequence in
   `multiplayer.md` §8.2 (idempotency lookup → row lock → post-lock
   idempotency re-lookup → membership → lifecycle → legality →
@@ -102,13 +154,149 @@ the exact DDL, constraints, and invariant-enforcement table in
   unique constraints; the in-memory milestone (P3-M2) uses a process-local
   per-game keyed mutex instead (§8.7) — neither uses distributed locks.
 
-### 3. File adapter (dev/test only)
+### 3. Durable ack representation (proposed — D-6)
+
+The idempotency contract (§4.4) requires a same-payload retry to return the
+**stored result** — the original accepted ack — before *and* after a restart.
+For commands of an existing game the stored result is the `game_commands`
+row itself:
+
+- `ack_payload` holds a **versioned JSON envelope** (`{"v": 1, …}`)
+  serialized from the full accepted `CommandAck` variant
+  (`MoveAccepted` with `command_id`/`version`/`uci`/`san`/`fen`;
+  `DrawClaimResult` with `command_id`/`version`/`granted`/`reason`;
+  `CommandAccepted` with `command_id`/`version`). Deterministic field order
+  is not required (the payload is parsed, not compared byte-wise), but the
+  envelope **must** carry the version discriminator and be strictly
+  deserialized.
+- **Validation on replay:** unknown `v` ⇒ fail closed (`INTERNAL_ERROR`,
+  `persistence`); the parsed ack's `version` must equal the row's
+  `resulting_version` (defensive load-time check — mismatch ⇒ fail closed);
+  deserialization failure ⇒ fail closed, never a fallback to re-derivation.
+- **Accepted no-ops** (a draw claim that is processed but not granted —
+  `granted: false`, no state transition, no version bump) are recorded as
+  accepted commands with `resulting_version` equal to the **unchanged**
+  current version, so `ack.version == resulting_version` holds for every
+  row.
+- **Alternatives evaluated (not adopted):** (a) storing only the
+  distinguishing fields (`granted`/`reason`) and re-deriving the rest —
+  rejected: the derivation rules (FEN reconstruction, granted inference) are
+  fragile and duplicate the ack construction logic; (b) storing the
+  serialized Protobuf ack — rejected for `GameCreated` by the token invariant
+  above and for stability reasons already recorded in §8.8 alternative 4;
+  (c) not persisting acks and re-running the command — rejected: a replay
+  must return the *original* result, not a newly computed one.
+
+### 4. Rejected-command policy (proposed — D-7)
+
+**Rev. 3 removes `outcome` and `error_code` from `game_commands`.** The
+recorded-command store keeps P3-M2 parity (`registry/state.rs`
+`RecordedCommand`: "Only accepted commands are recorded; rejections are
+not"):
+
+- Every `game_commands` row is an **accepted/processed** command. A retried
+  **ordinary rejection** (stale version, illegal move, wrong lifecycle,
+  seat conflict) is **re-validated against current state** on retry — it is
+  **not** persisted and therefore **not permanently replayable** as a
+  rejection. This matches the P3-M2 behavior exactly and the §8.2 sequence
+  (rejections return `Error`, never a stored ack).
+- An **accepted no-op** (processed draw claim, not granted) *is* persisted —
+  it produced an ack (`DrawClaimResult { granted: false }`) under the §4.4
+  contract, so the idempotency store must replay it (D-6).
+- **If** the owner ever wants a `rejected` outcome persisted (replayable
+  rejections), that is a **different semantic** — a rejection becomes an
+  immutable recorded result with its own lifecycle — and must **stop for
+  explicit owner approval** before any schema or code change. Rev. 3 does
+  **not** propose it; the `outcome`/`error_code` columns are removed, not
+  repurposed.
+
+### 5. Invitation-token contract (preserved verbatim — no change)
+
+The P3-M2/M3 token contract (§9.6, §8.8 envelope, §14A D-5 — approved
+2026-12-15) is **unchanged** by this ADR and by D-6…D-10. Restated so the
+persistence design is auditable against it:
+
+- **Token:** 32 CSPRNG bytes (256-bit recommendation; ≥128-bit floor);
+  wire representation URL-safe base64 **without padding**.
+- **Verification:** SHA-256 over the **raw 32 decoded bytes** under the
+  fixed domain-separation prefix `"chess.invitation-token.v1"`; constant-
+  time fixed-size digest comparison; the raw token is never stored, logged,
+  or echoed.
+- **Envelope (PG):** `games.invitation_token_encrypted` is the §8.8
+  61-byte AES-256-GCM envelope (key-version ‖ 96-bit CSPRNG nonce ‖
+  ciphertext ‖ 128-bit tag), AAD-bound to
+  `game_id ‖ 0x1F ‖ creator_player_id ‖ 0x1F ‖ command_id ‖ 0x1F ‖
+  key_version`, creator identity reconstructed from the matched
+  `create_requests` row with fail-closed checks.
+- **Key:** externally provisioned (env/secret store), never derived, never
+  in the database or logs, stable across restarts, never silently replaced;
+  missing/invalid key with durable recovery enabled ⇒ **fail closed**;
+  rotation deferred (envelope carries the key-version byte precisely so
+  rotation needs no schema change).
+- **Plaintext:** never persisted anywhere by either adapter; the ciphertext
+  is retained while the semantic-replay guarantee holds (§7.3/§7.8
+  retention).
+
+**How each adapter satisfies it:**
+
+| Aspect | PostgreSQL adapter | File adapter (dev/test) |
+|---|---|---|
+| Hash | `games.invitation_token_hash BYTEA(32)` | raw 32-byte digest in the game document (JSON base64/hex of the **digest only**) |
+| Envelope | `games.invitation_token_encrypted BYTEA(61)` | the same §8.8 envelope bytes (base64 in the game document) — identical layout, AAD, and checks |
+| Key | same externally provisioned data key | same externally provisioned data key; same fail-closed rules |
+| Recovery path | §8.8 steps 2–3 (decrypt via `create_requests` match) | §7.7 index → game document → decrypt via the index's `command_id`/`player_id` match |
+
+The file adapter **reuses the same AES-256-GCM envelope**; it never stores
+the plaintext token, and its dev/test status does not relax the contract.
+
+### 6. Payload-hash representation (proposed — D-10)
+
+`game_commands.payload_hash` and `create_requests.payload_hash` are
+**`BYTEA NOT NULL CHECK (octet_length = 32)`** holding the raw 32-byte
+canonical SHA-256 digest, consistent with `invitation_token_hash`:
+
+- The **canonicalization is unchanged**: the digest is produced by the
+  existing `conv::payload_hash` (domain-separated SHA-256 over the canonical
+  command payload). Rev. 3 changes the *storage representation* only — from
+  unpinned `TEXT` to raw `BYTEA` — never the algorithm or the input
+  normalization.
+- **File adapter:** the digest is stored as **lowercase hex** (exactly 64
+  hex characters for 32 bytes) in JSON documents; equality semantics are
+  exact byte equality of the decoded 32-byte digests.
+- **Comparison:** payload-hash comparison is an equality check for duplicate
+  detection — **not** a security comparison, so constant-time comparison is
+  not required (unlike the token-digest check, §5).
+
+### 7. File adapter (dev/test only) — CreateGame idempotency (proposed — D-8)
 
 - **Layout:** one JSON document per game at `<data>/games/<game_id>.json`
-  containing the game record, players, ordered moves, and command records;
-  plus `<data>/_meta/format` (layout version + provider id). The rev. 1
-  `events.jsonl` / `record.json` split is superseded by whole-document
-  replacement.
+  containing the game record, players, ordered moves, command records
+  (including `ack_payload` envelopes), and the token hash + encrypted
+  envelope; **plus** a CreateGame idempotency index at
+  `<data>/create_requests/<player_id>/<command_id>.json` mirroring the
+  `create_requests` row — `{ player_id, command_id, payload_hash (lowercase
+  hex of the 32-byte digest), game_id, created_at }`; plus
+  `<data>/_meta/format` (layout version + provider id). Both UUID path
+  components must be in canonical lowercase-hyphenated form; a loader that
+  encounters a non-conforming component **rejects** the entry (quarantine
+  rules below), never interprets it. The rev. 1 `events.jsonl` /
+  `record.json` split is superseded by whole-document replacement.
+- **Creation sequence (mirrors §8.8 without multi-file atomicity
+  assumptions):** under a process-local per-`(player_id, command_id)`
+  mutex: (1) index lookup — found with same `payload_hash` ⇒ replay path
+  (§8.8 semantic replay via the game document's envelope), found with
+  different `payload_hash` ⇒ `DUPLICATE_COMMAND`; (2) generate `game_id` +
+  token, compute digest/envelope in memory; (3) atomically write the game
+  document; (4) atomically write the index entry; (5) ack **only after both
+  writes** are durable. The index is written **after** the game document, so
+  a committed index entry always references a present game document.
+- **Crash safety without atomic multi-file writes:** a crash between (3) and
+  (4) leaves an **orphan game document** — a game whose `game_id` appears in
+  no index entry. It is unreachable by any client (no ack was delivered, no
+  `game_id` was shared), so it cannot corrupt idempotency or replay. Restart
+  recovery **quarantines** orphan game documents (byte-for-byte preserved,
+  structured report, never repaired — the §7.7 corruption policy). Index
+  entries are **never deleted** (indefinite retention, §7.6/§7.8).
 - **Atomic replacement** — POSIX procedure:
   1. write the temp file;
   2. `fsync` the temp file — **content durability**;
@@ -145,9 +333,7 @@ the exact DDL, constraints, and invariant-enforcement table in
   quarantined** (no session created); a structured report (game id, path,
   failing check, expected-vs-actual) is logged. Recovery code **never**
   truncates, rewrites, renames-away, or silently repairs; resuming requires
-  explicit operator action. (Carries forward the rev. 2 preservation policy
-  in simplified form; the CRC-framing/class-A-B-C log machinery is superseded
-  by whole-document atomic replacement.)
+  explicit operator action.
 - **Single-process limitation:** no cross-process locking; two server
   processes sharing a data directory have undefined behavior. Documented,
   not mitigated. **Config validation rejects the file adapter when the
@@ -156,9 +342,12 @@ the exact DDL, constraints, and invariant-enforcement table in
   reconstruct each deterministically — `ChessGame::reconstruct_from_fen(
   initial_fen)` then apply each UCI in `ply` order (chess-core); the rebuilt
   aggregate must equal the state the snapshot reports at `current_version`
-  (`multiplayer.md` §7.5).
+  (`multiplayer.md` §7.5). Create-replay recovery works across restart via
+  the index: `create_requests` entry → game document → envelope → decrypt
+  with the reconstructed AAD (§8.8 checks); missing/invalid key ⇒ fail
+  closed (§5).
 
-### 4. Retention
+### 8. Retention
 
 - `game_commands` records are **retained alongside the game**. Finished games
   are **retained indefinitely**; there is **no silent auto-deletion**.
@@ -173,8 +362,11 @@ the exact DDL, constraints, and invariant-enforcement table in
   2026-12-14 — `multiplayer.md` §7.8/§14: retain finished games
   indefinitely; **no automatic archival or deletion**; manual archival may
   be considered later only if operational evidence justifies it).
+- File-adapter `create_requests` index entries are never deleted (same
+  indefinite-retention rule); orphan game documents are quarantined, not
+  deleted (§7).
 
-### 5. Provider switching safety (the no-data-loss rule)
+### 9. Provider switching safety (the no-data-loss rule)
 
 - Selection is config (`STORAGE_PROVIDER`); both adapters implement the same
   trait; config validation rejects the file adapter under the production flag.
@@ -183,6 +375,30 @@ the exact DDL, constraints, and invariant-enforcement table in
 - Switching is an **explicit operator migration**: documented
   `export file → postgres` commands, versioned formats, dry-run + checksum
   report. No implicit migration, ever.
+
+### 10. PostgreSQL integration testing (P3-M3 acceptance requirement)
+
+The PostgreSQL adapter is accepted only against a **real PostgreSQL** —
+never mocks (mocks prove application logic, not PG locking/transaction
+semantics; §12.1). Required coverage:
+
+- concurrent same-key `CreateGame` (exactly one committed game);
+- same-key / different-payload `CreateGame` ⇒ `DUPLICATE_COMMAND`;
+- concurrent commands on the same game (stale ⇒ `STALE_VERSION`; concurrent
+  identical retries ⇒ post-lock replay, §8.2 step 5);
+- rollback behavior (any mid-transaction failure ⇒ no rows visible, no ack);
+- `23505` recovery (rollback + fresh transaction with idempotency lookup);
+- `40P01`/`40001` bounded retry (original `command_id`/payload preserved);
+- atomic persistence of game state + move rows + command result + CreateGame
+  recovery data in one unit;
+- restart/reconnect recovery (repository reload + §7.5 reconstruction);
+- token recovery after restart, and fail-closed behavior when the key is
+  unavailable.
+
+The CI mechanism (a PostgreSQL service container or Testcontainers) is an
+**implementation choice** the P3-M3 milestone must specify; §12.1's
+documentation rule applies (test reports state what was validated against
+real PG vs the fallback).
 
 ## Why not other layouts
 
@@ -206,13 +422,18 @@ the exact DDL, constraints, and invariant-enforcement table in
   out of the box; PG tests follow the policy in `multiplayer.md` §12.1
   (real PG preferred; documented fallback never claims to prove PG
   concurrency).
-- sqlx compile-time-checked queries require a database at compile time or
-  `SQLX_OFFLINE` mode — migrations + `.sqlx/` offline data committed.
+- SQL compile-time-checked queries (if the SQLx path is chosen) require a
+  database at compile time or `SQLX_OFFLINE` mode — migrations + `.sqlx/`
+  offline data committed; the choice between the two is an implementation
+  decision at P3-M3.2.
 - No direct `tokio-tungstenite` dependency for serving: the WS upgrade runs
   through `axum::extract::ws` (ADR-0006); tokio-tungstenite appears only as a
   dev-dependency for E2E test clients (`multiplayer.md` §12).
 - Risk: file-adapter single-process limitation is a real constraint, accepted
   because it is dev/test only and config-gated away from production.
+- The rev. 3 changes (D-6…D-10) are **proposals**: P3-M3 implementation is
+  not authorized until the owner approves this ADR (or at least D-6…D-10)
+  and explicitly starts the milestone.
 
 ## Revision history
 
@@ -228,38 +449,33 @@ the exact DDL, constraints, and invariant-enforcement table in
   `GameRepository` trait with `commit_transition`; retention rules. Aligned
   with `multiplayer.md` rev. 3 §7–§8, §12.1, §13. Status remains Proposed /
   Pending Owner Approval.
-- **Rev. 2 note (2026-12-14, Stage 2.5):** authoritative-contract reference
-  reconciled — header cited `multiplayer.md` rev. 4 while the Context cited
-  rev. 3; both now cite rev. 5 (Stage 2.5 documentation reconciliation).
-  No technical content changed; no revision bump. Recorded in review-notes
-  round 24.
-- **Rev. 2 note (2026-12-14, Stage 2.6):** authoritative-contract reference
-  updated (`multiplayer.md` rev. 5 → rev. 6). Stage 2.6 touched §4.2–§4.5,
-  §6.2/§6.4, §9.6, and §14A — §7/§8 unchanged except the §9.6 hashing
-  contract this ADR's durable store will store (SHA-256 over the raw 32
-  decoded token bytes, domain-separated; P3-M3 scope already covered it).
-  No technical content changed; no revision bump. Recorded in review-notes
-  round 25.
-- **Rev. 2 note (2026-12-15, Stage 2.7):** authoritative-contract reference
-  updated (`multiplayer.md` rev. 6 → rev. 7). Stage 2.7 changed §7.3 (the
-  `create_requests` table; `games.invitation_token_hash` +
-  `games.invitation_token_encrypted` columns), §7.4, and §8 (new §8.8 —
-  CreateGame idempotency and ack recovery), which extend this ADR's
-  durable-store scope at P3-M3; the schema sketch and `GameRepository`
-  description in this ADR were written before those additions and are
-  superseded by `multiplayer.md` §7.3/§8.8 where they differ. No technical
-  content changed in this ADR; no revision bump — the fold-in happens at
-  this ADR's next revision if approved. Recorded in review-notes round 26.
-- **Rev. 2 note (2026-12-15, Stage 2.8):** authoritative-contract reference
-  updated (`multiplayer.md` rev. 7 → rev. 8). Stage 2.8 pinned two schema
-  representations this ADR's durable store will carry:
-  `games.invitation_token_hash` is PostgreSQL `BYTEA NOT NULL` holding
-  exactly 32 digest bytes (raw SHA-256 output, no textual encoding), and
-  `games.invitation_token_encrypted` is the §8.8 AES-256-GCM envelope
-  (61-byte `BYTEA`: key-version ‖ 96-bit CSPRNG nonce ‖ ciphertext ‖
-  128-bit tag, AAD-bound to `game_id` + creator + `command_id`). The rev. 7
-  "byte-for-byte" ack-replay wording is replaced by the semantic replay
-  contract. This ADR's schema sketch predates these elements and remains
-  superseded by `multiplayer.md` §7.3/§8.8 where they differ. No technical
-  content changed in this ADR; no revision bump — the fold-in happens at
-  this ADR's next revision if approved. Recorded in review-notes round 27.
+- **Rev. 2 notes (2026-12-14/15, Stages 2.5–2.8):** authoritative-contract
+  references reconciled and updated (rev. 5 → 6 → 7 → 8). Stages 2.7/2.8
+  added schema elements this ADR did not yet carry (`create_requests`,
+  `invitation_token_hash`, `invitation_token_encrypted` + the §8.8 envelope)
+  and superseded this ADR's trait/schema sketches where they differed. No
+  technical content changed in rev. 2 at those stages. Recorded in
+  review-notes rounds 24–27.
+- **rev. 3 (2026-12-15):** **P3-M3 persistence design finalization
+  (documentation only; Proposed — Pending Owner Approval).** Resolves the
+  design-review blockers B1–B6: schema updated to **five tables** aligned
+  with `multiplayer.md` rev. 9 §7.3; the false "Verified: sqlx 0.9 workspace
+  dependency" claim removed (dependency selection is an implementation
+  choice); `GameRepository` trimmed to `create_game`/`load_game`/
+  `load_active_games`/`commit_transition` with full transaction ownership
+  (D-9 — `record_command_result` removed, `list_open_games` deferred to P4);
+  durable ack representation specified (versioned JSON `ack_payload`;
+  `GameCreated` never stored; accepted no-ops record the unchanged version —
+  D-6); rejected-command policy aligned with P3-M2 parity (`outcome`/
+  `error_code` removed; persisting rejections would require a new owner
+  decision — D-7); file-adapter CreateGame idempotency specified (index at
+  `<data>/create_requests/<player_id>/<command_id>.json`, ordered writes,
+  orphan quarantine, no multi-file atomicity assumption — D-8); payload-hash
+  storage pinned to raw 32-byte `BYTEA` (file: lowercase hex) with the
+  canonicalization unchanged (D-10); the invitation-token contract restated
+  as **preserved verbatim** with a per-adapter compliance table; PG
+  integration-test acceptance requirements listed (§10 above; real PG, not
+  mocks; CI mechanism an implementation choice). Status remains **Proposed /
+  Pending Owner Approval** — approval of this ADR does not authorize
+  implementation; the milestone gate is the roadmap P3-M3 entry. Recorded in
+  review-notes round 41.
