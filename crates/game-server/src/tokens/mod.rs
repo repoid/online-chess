@@ -10,6 +10,7 @@
 use base64::Engine;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 pub(crate) const TOKEN_DOMAIN_PREFIX: &[u8] = b"chess.invitation-token.v1";
 pub(crate) const TOKEN_BYTE_LEN: usize = 32;
@@ -62,16 +63,14 @@ pub(crate) fn digest_of(raw: &[u8; TOKEN_BYTE_LEN]) -> [u8; TOKEN_BYTE_LEN] {
     hasher.finalize().into()
 }
 
-/// Fixed-length constant-time equality (hand-rolled; no `subtle` dep).
+/// Constant-time equality over fixed-length token digests (§9.6). The
+/// length guard rejects mismatched lengths early — lengths are not
+/// secret — and the content comparison runs in constant time via `subtle`.
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    a.ct_eq(b).into()
 }
 
 #[cfg(test)]

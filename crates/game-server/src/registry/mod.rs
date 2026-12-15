@@ -5,12 +5,17 @@
 //! post-lock idempotency re-lookup → membership → lifecycle →
 //! legality/app-state (including turn) → `expected_version` → transition →
 //! record → commit → publish. Lock order is always **game lock → registry
-//! mutex**, never the reverse; the create path (§8.8) takes only the
-//! registry mutex.
+//! mutex**, never the reverse; the create path (§8.8) takes the new game's
+//! lock before the registry mutex, so `GameCreated` serializes with every
+//! later command for that game.
 //!
 //! Publishing happens **only after** the transition is committed
 //! ("durable before visible"); in P3-M2 "committed" means the in-memory
-//! transition. Per-connection fan-out belongs to the transport (P3-M4).
+//! transition. Publication runs on the submitting thread while it still
+//! holds that game's per-game lock (the registry mutex is released first),
+//! so events for one game reach the publisher in commit-version order and
+//! a slow publisher never blocks unrelated games. Per-connection fan-out
+//! belongs to the transport (P3-M4).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -244,6 +249,15 @@ impl GameRegistry {
             tokens::generate(&mut *rng)
         };
         let now = (self.clock)();
+        // §8.2 ordering: take the new game's per-game lock *before* the
+        // registry mutex (lock order game → registry) and hold it across
+        // publication, so `GameCreated` is delivered before any later
+        // command for this game can commit. `game_lock` reuses an existing
+        // entry: a speculative command for this fresh id may already have
+        // created one, and every participant must serialize on the same
+        // lock.
+        let lock = self.game_lock(game_id);
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state();
         if let Some(recorded) = state.create_requests.get(&(player, *command_id)).cloned() {
             return replay(recorded, &hash);
@@ -272,6 +286,9 @@ impl GameRegistry {
             .insert((game_id, player, *command_id), record.clone());
         state.create_requests.insert((player, *command_id), record);
         state.games.insert(game_id, aggregate);
+        // Step 10: the transition is committed (in-memory) — release the
+        // registry mutex, but keep the game lock across publication (step
+        // 11) so events for this game reach the publisher in commit order.
         drop(state);
         self.publisher.publish(Publication::Event(envelope));
         Ok(Submission::Acked(ack))
@@ -327,10 +344,12 @@ impl GameRegistry {
                 ack: ack.clone(),
             },
         );
-        // Step 10: the transition is committed (in-memory) — release both
-        // locks before publishing (step 11).
+        // Step 10: the transition is committed (in-memory) — release the
+        // registry mutex, but hold the per-game lock across publication
+        // (step 11): a concurrent command for this game cannot commit, let
+        // alone publish, ahead of this one, so per-game publication order
+        // matches commit order.
         drop(state);
-        drop(_guard);
         if let Some(event) = event {
             self.publisher.publish(Publication::Event(event));
         }

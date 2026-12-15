@@ -19,8 +19,12 @@ pub enum Publication {
     Snapshot(GameSnapshot),
 }
 
-/// Sink for committed publications. Implementations must be cheap and
-/// non-blocking from the registry's perspective.
+/// Sink for committed publications. The registry invokes `publish` on the
+/// submitting thread while it holds that game's per-game lock (the registry
+/// mutex is already released), so a slow publisher delays other commands
+/// for the *same* game but never unrelated games. Implementations must not
+/// call back into the registry (it would deadlock on the game lock) and
+/// should not block indefinitely.
 pub trait EventPublisher: Send + Sync {
     fn publish(&self, publication: Publication);
 }

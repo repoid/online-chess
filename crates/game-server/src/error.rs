@@ -51,6 +51,13 @@ pub fn seat_taken(subcode: &str) -> GameError {
     }
 }
 
+/// `GAME_NOT_ACTIVE` (§10). Subcodes emitted by P3-M2: `not_started` (the
+/// game has not reached the lifecycle state the command requires) or
+/// `already_finished` (the game is terminal — §5.1 post-finish rejection,
+/// which per §14A D-1 also covers commands against a *cancelled* game).
+/// The third documented subcode, `cancelled`, is **reserved** (§10, §14A
+/// D-1): no P3-M2 command emits it, and post-cancellation rejections use
+/// `already_finished`.
 pub fn game_not_active(subcode: Option<&str>) -> GameError {
     GameError {
         code: ErrorCode::GameNotActive,

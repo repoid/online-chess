@@ -109,8 +109,8 @@ message Resign {
   uint64 expected_version = 3;
 }
 
-// CancelGame (§14A D-1): the creator may cancel a game that has not yet
-// started (lifecycle WaitingForPlayers or Ready).
+// CancelGame (§14A D-1, approved): either seated player may cancel a game
+// that has not yet started (lifecycle WaitingForPlayers or Ready).
 message CancelGame {
   string game_id = 1;
   string command_id = 2;

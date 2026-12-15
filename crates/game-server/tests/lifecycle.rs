@@ -271,6 +271,52 @@ fn cancel_game_respects_lifecycle_and_membership() {
 }
 
 #[test]
+fn cancelled_game_rejects_later_commands_with_already_finished() {
+    // §14A D-1 + §5.1: a cancelled game is `Finished`; every lifecycle
+    // gate rejects post-cancellation commands with `already_finished`.
+    // The `cancelled` subcode is reserved (§10, §14A D-1) and no P3-M2
+    // command emits it.
+    let h = Harness::new();
+    let white = player(1);
+    let game = create(&h, white, Color::White, 100);
+    expect_ack(
+        h.registry
+            .submit(white, &cancel_game_cmd(game.game_id, 200, 0)),
+    );
+
+    // Every mutating gate against the cancelled game, submitted by the
+    // seated creator at the current version so the lifecycle check — not
+    // membership or version — decides: `already_finished`, never
+    // `cancelled`.
+    let rejected = [
+        start_cmd(game.game_id, 201, 1),
+        move_cmd(game.game_id, "e2e4", 202, 1),
+        resign_cmd(game.game_id, 203, 1),
+        offer_draw_cmd(game.game_id, 204, 1),
+        claim_draw_cmd(game.game_id, DrawRule::ThreefoldRepetition, 205, 1),
+        cancel_game_cmd(game.game_id, 206, 1),
+    ];
+    for command in &rejected {
+        let error = expect_err(h.registry.submit(white, command));
+        assert_error(&error, ErrorCode::GameNotActive, Some("already_finished"));
+    }
+
+    // The rejected commands left the state untouched.
+    let snapshot = sync(&h, white, game.game_id);
+    assert_eq!(snapshot.lifecycle_state, LifecycleState::Finished);
+    assert_eq!(snapshot.result, Some(GameResult::Cancelled));
+    assert_eq!(snapshot.version.0, 1);
+
+    // JoinGame with the (now-expired) invitation token is a token-validity
+    // error (§9.6), not a lifecycle error.
+    let error = expect_err(
+        h.registry
+            .submit(player(2), &join_cmd(game.game_id, &game.token, 207, 1)),
+    );
+    assert_error(&error, ErrorCode::NotAuthorized, Some("invalid_invitation"));
+}
+
+#[test]
 fn draw_offer_accept_decline_cancel_and_gating() {
     // Accept: the game ends in a draw at the post-response version.
     let h = Harness::new();

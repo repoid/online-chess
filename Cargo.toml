@@ -27,6 +27,7 @@ trybuild = "1.0.127"
 sha2 = "0.10.9"
 rand = "0.9"
 base64 = "0.22.1"
+subtle = "2.6"
 
 # workspace
 ui = { path = "packages/ui" }

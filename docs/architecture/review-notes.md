@@ -3062,3 +3062,133 @@ against each requirement and closes the test gaps found.
 
 **Round 31 complete. P3-M2 remains complete and stopped before P3-M3
 pending owner review.**
+
+## 37. P3-M2 review fixes — ordered publication, constant-time comparison, cancelled-game consistency (round 32)
+
+Round 31 was reviewed against the approved scope (ADR-0009 rev. 2;
+§14A D-1/D-2/D-4/D-5, ref `0a3ddab`). Three fixes were raised; all
+three landed in this round.
+
+### Fix 1 — per-game ordered publication (§8.2 step 11)
+
+- **Problem.** The submitting thread dropped both the game lock and the
+  registry mutex *before* running `publish`. Two ordered-publication
+  races followed: (a) a second command for the same game could commit
+  and publish while the first command's publication was still in
+  flight, so events for one game could reach subscribers out of order
+  or interleaved with a stale snapshot; (b) `create_game` never took a
+  per-game lock at all, so `GameCreated` publication raced any later
+  command's publication for the new game.
+- **Fix.** Publication now runs on the submitting thread *while still
+  holding that game's lock*, with the registry mutex dropped first:
+  - `submit_mutating` releases only `state` before publishing; the
+    game lock guard survives across both the event and the terminal
+    snapshot publication, then drops at scope end.
+  - `create_game` takes the new game's lock via `game_lock` before the
+    commit-path registry-mutex acquisition (after the pre-lock
+    idempotency lookup, mirroring `submit_mutating` step 2), and holds
+    it across the `GameCreated` publication. `game_lock` reuses an
+    existing entry, so a speculative command for the fresh id and the
+    create path serialize on the same lock.
+  - Lock order remains game lock → registry mutex, never the reverse.
+    No cycle is possible: no thread ever holds the registry mutex
+    while waiting for a game lock (`game_lock` acquires and releases
+    the registry mutex internally; `snapshot` and the idempotency
+    replay lookups take the mutex without any game lock).
+- **Contract.** The `EventPublisher` trait doc now pins the calling
+  contract: implementations run on the submitting thread while that
+  game's lock is held; a slow implementation delays that game's later
+  commands only, never the registry or other games; implementations
+  must not call back into the registry and should not block
+  indefinitely.
+- **Determinism note (honest record).** The race being fixed lived in
+  a scheduling window (commit → drop locks → publish entry) with no
+  injectable hook, so no test can deterministically fail against the
+  *old* code — a regression test would need to reproduce a narrow
+  thread-scheduling window, which is not deterministic. The new suite
+  therefore pins the *invariant* under the strongest interleaving the
+  harness can force: a `GatedPublisher` that holds each gated
+  publication at the `publish` call and releases them in FIFO order.
+  Under the fixed implementation these are deterministic; under the
+  old code they would be flaky at best. This is the honest reasoning
+  for why the tests assert invariants rather than a red-then-green
+  reproduction of the race.
+
+### Fix 2 — constant-time digest comparison (`subtle`)
+
+- **Problem.** `tokens/mod.rs` compared token digests with a
+  hand-rolled XOR/accumulator loop — the pattern looks constant-time
+  but is not guaranteed to be (the compiler may vectorize or short-
+  circuit the accumulator).
+- **Fix.** Added `subtle = "2.6"` to `[workspace.dependencies]` and
+  `crates/game-server/Cargo.toml`; `constant_time_eq` now delegates to
+  `subtle::ConstantTimeEq::ct_eq`. The fixed-length pre-check (length
+  mismatch returns false before the loop) is retained, since a length
+  leak is not secret; the comparison itself is now audited constant-
+  time by `subtle`.
+
+### Fix 3 — `GAME_NOT_ACTIVE/already_finished` vs `/cancelled` (no owner decision needed)
+
+- **Resolution.** The approved §14A D-1 text settles this without a
+  new decision: a cancelled game is in lifecycle `Finished` with
+  `GameResult::Cancelled`; post-cancellation commands are rejected
+  with `GAME_NOT_ACTIVE/already_finished`, and the `cancelled`
+  subcode is *reserved* (multiplayer.md §10) — never emitted by
+  P3-M2. The implementation already matched; only the docs, comments,
+  and tests needed to say so:
+  - `chess.proto` `CancelGame` comment: "the creator may cancel" →
+    "either seated player may cancel" (D-1 authorization), regenerated
+    with the pinned protoc 37.0 — doc-comment lines only, all field
+    numbers untouched.
+  - `multiplayer.md` §4.3: "(§14A D-1, if approved)" → "(§14A D-1,
+    approved)"; the stale rev. 5 note ("no protocol command yet")
+    replaced by the rev. 6 note recording the D-1 approval and the
+    landed `CancelGame`/`GameCancelled` behavior, including that the
+    `cancelled` subcode remains reserved and is never emitted.
+  - `error.rs` `game_not_active` doc comment now lists the emitted
+    subcodes and records `cancelled` as reserved.
+- **Test.** `lifecycle::cancelled_game_rejects_later_commands_with_
+  already_finished` — after a v0 cancel, every mutating command
+  (`start`, `move`, `resign`, `offer_draw`, `claim_draw`, a second
+  `cancel`) is rejected with `already_finished`; the snapshot stays
+  `Finished`/`Cancelled` at version 1; a join with the expired
+  invitation token is rejected as `not/invalid_invitation` (§9.6),
+  not as a lifecycle error.
+
+### Landed
+
+- `crates/game-server/tests/publication_order.rs` — 4 tests:
+  `create_publishes_before_any_later_command_for_the_game` (a later
+  command's commit cannot overtake `GameCreated` publication while the
+  first publication is gated), `consecutive_commands_publish_in_
+  commit_order` (two queued moves publish event+snapshot in commit
+  order at their committed versions), `terminal_transition_publishes_
+  event_then_snapshot_at_the_same_version` (resign publishes event
+  then snapshot, both at version 3), and
+  `a_gated_publication_never_blocks_another_game` (while game X's
+  terminal publication is gated, game Y's cancel commits and publishes
+  normally — the per-game lock scopes the delay). The suite needed two
+  fixes while landing: `CancelGame` is terminal (§4.4), so its
+  publications are event + snapshot and the gated tests must release
+  both; and the `Condvar` must live outside the `Mutex`-guarded struct
+  for `Condvar::wait` to type-check.
+- `crates/game-server/tests/lifecycle.rs` — the cancelled-game test
+  above.
+
+### Quality gates (re-run after the fixes)
+
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D
+  warnings` — zero warnings (the four cargo manifest notices are
+  unchanged).
+- `cargo test --workspace` — all suites ok; game-server lib 15 passed,
+  publication_order 4, lifecycle 10, idempotency_concurrency 6,
+  protocol 12, errors 8.
+- `cargo test -p game-server --features dev-auth` — all ok; lib 19
+  passed, protocol 13, publication_order 4.
+- Protoc regeneration with the pinned 37.0 binary: `git diff` on
+  `crates/chess-protocol/src/gen` shows doc-comment lines only — no
+  field numbers or wire types changed.
+
+**Round 32 complete. P3-M2 remains complete and stopped before P3-M3
+pending owner review.**

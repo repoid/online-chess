@@ -350,7 +350,7 @@ payload variant adds whatever the command's result needs and nothing more.
 | `RespondDrawOffer` (accept) | `CommandAccepted` | game → `Finished(draw)`; `version` +1 |
 | `RespondDrawOffer` (decline) | `CommandAccepted` | offer cleared; `version` +1 — an accepted state-changing transition (§5.5 rule 9, §6.1) |
 | `Resign` | `CommandAccepted` | `version` +1 |
-| `CancelGame` (§14A D-1, if approved) | `CommandAccepted` | `version` +1; game → `Finished(cancelled)` |
+| `CancelGame` (§14A D-1, approved) | `CommandAccepted` | `version` +1; game → `Finished(cancelled)` |
 | `RequestSync` | *none* | answered by `Snapshot` (§6.2) |
 | `Ping` | *none* | answered by `Pong` |
 
@@ -590,13 +590,14 @@ stateDiagram-v2
 `Finished` with `result = cancelled` (§5.3); there is no separate
 `Cancelled` lifecycle state — the five states above are exhaustive.
 
-\*\* **Rev. 5 note (P3-M2):** `CancelGame` appears in the allowed-commands
-columns but has **no protocol command yet** — the §4.3 command set carries
-eleven commands and cancellation is documented as a `Resign`-like outcome.
-The proposed resolution is a new `CancelGame { game_id, command_id,
-expected_version }` command with `GameCancelled` event (see §4.2/§4.3 and
-§14A proposal D-1). Until that proposal is approved and P3-M2 lands it,
-cancellation is expressed as the `Resign`-like outcome only.
+\*\* **Rev. 6 note (P3-M2 delivered):** D-1 was owner-approved 2026-12-15
+(ref `0a3ddab`) and P3-M2 landed the `CancelGame { game_id, command_id,
+expected_version }` command with the `GameCancelled` event: **either seated
+player** may cancel a game in `WaitingForPlayers` or `Ready`; the game
+becomes `Finished` with `result = cancelled` and `version` +1. The
+`Resign`-like-outcome wording above is historical. Post-cancellation
+commands are rejected per the post-finish rejection below; the `cancelled`
+subcode remains reserved (§10, §14A D-1) and is never emitted in P3-M2.
 
 **Post-finish rejection:** any mutating command against a `Finished` or
 `Archived` game ⇒ `GAME_NOT_ACTIVE` (subcode `already_finished`). Nothing is

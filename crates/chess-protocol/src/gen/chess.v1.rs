@@ -93,8 +93,8 @@ pub struct Resign {
     #[prost(uint64, tag = "3")]
     pub expected_version: u64,
 }
-/// CancelGame (§14A D-1): the creator may cancel a game that has not yet
-/// started (lifecycle WaitingForPlayers or Ready).
+/// CancelGame (§14A D-1, approved): either seated player may cancel a game
+/// that has not yet started (lifecycle WaitingForPlayers or Ready).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CancelGame {
     #[prost(string, tag = "1")]
