@@ -2596,13 +2596,14 @@ remains the gate).
     renegotiation handshake — the version fields are carried on every frame,
     so no separate negotiation round-trip exists.
 - **Baseline vs current version:** D-4 pinned the **original 1.0 baseline**
-  (major 1, minor 0). The approved additive D-2 changes (generic
-  `CommandAccepted` ack, lifecycle event variants, ack `command_id`/`version`
-  fields) landed at P3-M2 (completed 2026-12-15) with the §4.5 rule 3 minor
-  bump, so the **current pinned protocol version is 1.1**
-  (`PROTOCOL_MINOR = 1`, P3-M2 implementation record). Version 1.0 remains
-  the historical baseline only; the negotiation and compatibility behavior
-  below is unchanged.
+  (major 1, minor 0). The approved additive changes of D-1 (the
+  `CancelGame` command variant) and D-2 (the generic `CommandAccepted` ack,
+  lifecycle event variants, ack `command_id`/`version` fields) landed at
+  P3-M2 (completed 2026-12-15); **together** they account for the §4.5
+  rule 3 minor-version bump from 1.0 to 1.1, so the **current pinned
+  protocol version is major 1, minor 1** (`PROTOCOL_MINOR = 1`, P3-M2
+  implementation record). Version 1.0 remains the historical baseline only;
+  the negotiation and compatibility behavior below is unchanged.
 - **Compatibility:** none — the mechanism already exists in the wire format;
   this pins the baseline values and the behavior. Any future additive change
   is a minor bump (1.x); a breaking change is major 2.
@@ -2613,7 +2614,8 @@ remains the gate).
   (commit ref `0a3ddab`). Pinning the original 1.0 baseline (major 1 /
   minor 0) and the post-authentication, per-frame check closes the last
   unspecified protocol behavior without new wire format; the current
-  protocol version is **1.1** after the D-2 additive bump (above).
+  protocol version is **1.1** after the approved additive D-1/D-2 bump
+  (above).
 
 ### D-5. P3-M2 invitation-token scope
 
