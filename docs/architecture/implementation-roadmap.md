@@ -244,10 +244,12 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > protoc pinned in `docs/protobuf-build.md`; CI protobuf-check job in
 > `.github/workflows/ci.yml`. `GameSummary`, `GameRecord`, and
 > `ConnectionId` are deferred (no contract-fixed shape — the Stage 2.5
-> reconciliation assigns ownership: `GameSummary`/`GameRecord` →
-> `chess-models` at P4/P3-M3, `ConnectionId` → `game-server`, §14A D-3);
+> reconciliation assigns ownership **as a proposal**: `GameSummary`/
+> `GameRecord` → `chess-models` at P4/P3-M3, `ConnectionId` →
+> `game-server`; §14A D-3 remains **proposed / unapproved**);
 > the §5.1/§5.3 `CancelGame` documentation inconsistency is flagged for
-> P3-M2 (resolved as proposed decision §14A D-1).
+> P3-M2 (resolved via §14A D-1 — **approved 2026-12-15**, ref `0a3ddab`;
+> landed at P3-M2).
 > Issuance/verification/consumption of the invitation token, version
 > negotiation logic, and all conversions remain P3-M2.
 

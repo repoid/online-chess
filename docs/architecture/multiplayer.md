@@ -113,8 +113,8 @@ Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
 §8 transactions & idempotency · §9 auth · §10 errors · §11 deployment ·
 §12 testing · §13 exclusions · §14 owner decisions (approved 2026-12-14) ·
-§14A proposed owner decisions (Stage 2.5, awaiting owner review) ·
-§15 revision history.
+§14A owner decisions (Stage 2.5 — D-1/D-2/D-4/D-5 approved 2026-12-15,
+D-3 proposed; Stage 3.0 — D-6…D-10 proposed) · §15 revision history.
 
 ---
 
@@ -170,6 +170,11 @@ reconciliation and the domain-separation wording correction — the §14A
 D-5 proposal is updated **in place** and stays proposed until the owner
 approves it.
 
+**Status update (2026-12-15, Stage 3.0):** §14A D-1, D-2, D-4, and D-5 were
+owner-approved (ref `0a3ddab`); D-3 remains **proposed**. Stage 3.0 added
+D-6…D-10, all **proposed**. The historical rev. 5–7 notes above record the
+status at the time they were written and do not contradict this update.
+
 ---
 
 ## 2. Crate boundaries and dependency graph
@@ -180,9 +185,17 @@ Four crates participate in Phase 2. `chess-core` already exists (Phase 1);
 | Crate | Responsibility | Internal deps | External deps (allowed) | Explicitly forbidden |
 |---|---|---|---|---|
 | `chess-core` | Pure chess rules: legal moves, check/mate/stalemate, castling, en passant, promotion, FEN, draw evaluation (threefold/fivefold/75-move/dead position), `RepetitionKey`, `ChessGame` aggregate, deterministic reconstruction from FEN + move list | none | (existing Phase 1 set) | Dioxus, Axum, Postgres, Redis, Protobuf, any I/O |
-| `chess-models` | Application-domain models shared across the stack: `GameId`, `PlayerId`, lifecycle states, seat/color, draw-offer state, game summary/DTOs, `InvitationToken` (single-use game-join secret, §9.6 — a pure application-domain type, not a transport credential and not a chess-core type) | none | serde, uuid | **chess-core** (no `ChessGame`/`Position`/FEN types here), chess rules, DB or transport types |
+| `chess-models` | Application-domain models shared across the stack: `GameId`, `PlayerId`, lifecycle states, seat/color, draw-offer state, `InvitationToken` (single-use game-join secret, §9.6 — a pure application-domain type, not a transport credential and not a chess-core type) | none | serde, uuid | **chess-core** (no `ChessGame`/`Position`/FEN types here), chess rules, DB or transport types |
 | `chess-protocol` | `.proto` definitions, prost-generated types, `ClientMessage`/`ServerMessage` envelopes, protocol version types | none | prost, serde | chess rules, DB types, Dioxus |
 | `game-server` | Orchestration: chess-core integration, model↔core↔protocol conversions, command processing, lifecycle/draw-offer application state, persistence abstraction + adapters, WebSocket transport, snapshot sync, `security` module (auth abstraction) | chess-core, chess-models, chess-protocol | axum, tokio, sqlx (PG), serde, uuid, prost consumers | Nothing beyond its remit; **all FEN/UCI/SAN conversions live here** |
+
+> **Proposed type placements (D-3 — not yet approved):** `GameRecord`
+> (persistence read-model DTO, first consumer **P3-M3**) and `GameSummary`
+> (lobby DTO, first consumer **P4**) in `chess-models`, and `ConnectionId`
+> (transport/session concern, first consumer **P4**) in `game-server`, are
+> **proposed under §14A D-3 and remain pending owner approval**. They are
+> deliberately not listed as established crate responsibilities above; no
+> such type exists in source yet. See §7.2 and §14A D-3.
 
 **Dependency rules (normative):**
 
@@ -273,7 +286,7 @@ ClientMessage {
     CancelDrawOffer { game_id, command_id, expected_version }
     RespondDrawOffer{ game_id, command_id, expected_version, accept: bool }
     Resign          { game_id, command_id, expected_version }
-    CancelGame      { game_id, command_id, expected_version }  // §14A D-1 (proposed); lands at P3-M2 if approved
+    CancelGame      { game_id, command_id, expected_version }  // §14A D-1, approved 2026-12-15; landed at P3-M2 (ref 0a3ddab)
     RequestSync     { game_id, since_version: u64 }   // 0 = full snapshot
     Ping            { }
   }
@@ -345,6 +358,7 @@ Rules:
 | `CancelDrawOffer` | yes | offeror only | Cancels own pending offer |
 | `RespondDrawOffer` | yes | opponent only | Accept → draw (§5.5); decline → clears the pending offer, `version` +1 (Stage 2.7; §5.5 rule 9) |
 | `Resign` | yes | either seated player | Opponent wins; clears pending offer |
+| `CancelGame` | yes | either seated player | Game → `Finished(cancelled)`, `version` +1, `GameCancelled` event; valid only in `WaitingForPlayers`/`Ready` (§5.1; §14A D-1, approved 2026-12-15 — landed at P3-M2) |
 | `RequestSync` | no | membership required | Snapshot at current version (§6) |
 | `Ping` | no | no | Keepalive; server replies `Pong` |
 
@@ -377,7 +391,7 @@ payload variant adds whatever the command's result needs and nothing more.
 | `RequestSync` | *none* | answered by `Snapshot` (§6.2) |
 | `Ping` | *none* | answered by `Pong` |
 
-`CommandAccepted` is the generic variant (§14A D-2, *proposed*): no
+`CommandAccepted` is the generic variant (§14A D-2, approved 2026-12-15): no
 per-command ack variant is introduced beyond the three existing payload
 variants plus the generic one. Same-payload `command_id` replay ⇒ the stored
 ack is replayed unchanged (§8.2 steps 2, 5).
@@ -403,7 +417,7 @@ ack is replayed unchanged (§8.2 steps 2, 5).
 - Payload-carrying variants: `GameCreated` (creation result + join secret),
   `MoveAccepted` (move record, below), `DrawClaimResult` (granted/inadmissible
   evaluation). All others use the generic `CommandAccepted { command_id,
-  version }` (§14A D-2, *proposed*).
+  version }` (§14A D-2, approved 2026-12-15).
 
 **Event envelope (normative — Stage 2.6):** `GameEvent` carries its
 identity in the **outer envelope**, not in the payload:
@@ -428,8 +442,8 @@ GameEvent {
 - Event payloads identify the **actor and the transition** (who did what),
   never routing or versioning.
 
-**Event set** (current: `MoveApplied`; the lifecycle variants below are
-**proposed** by §14A D-2 and land additively at P3-M2 if approved — §4.5
+**Event set** (current: `MoveApplied`; the lifecycle variants below were
+approved via §14A D-2 on 2026-12-15 and landed additively at P3-M2 — §4.5
 rule 3):
 
 | Variant | Actor fields | Published when |
@@ -504,10 +518,10 @@ command, so the ack correlation travels with the event.
 
 SAN is **display data**; the durable authoritative move record is UCI (§7.5).
 
-**Envelope normalization lands at P3-M2** with the 1.0 → 1.1 minor bump
-(§14A D-2): `game-server` is new in P3-M2, no deployed client or server
-exists, and the `MoveApplied.version` field number is reserved rather than
-reused (§4.5 rule 1).
+**Envelope normalization landed at P3-M2** (completed 2026-12-15) with the
+1.0 → 1.1 minor bump (§14A D-2, approved): `game-server` was new in P3-M2,
+no deployed client or server existed, and the `MoveApplied.version` field
+number is reserved rather than reused (§4.5 rule 1).
 
 ### 4.5 Versioning and compatibility rules (normative)
 
@@ -961,8 +975,9 @@ maps to the §10 taxonomy: persistence failures ⇒ `INTERNAL_ERROR`
 `conflicting_payload` surface through the sequence's own rejection paths
 (§8.2/§8.4), not as opaque repository errors. Domain models
 (`chess-models`) are kept separate from any DB row types inside the
-adapters; `GameRecord` is a `chess-models` type per §14A D-3. With durable
-persistence the in-memory `GameRegistry` becomes a **post-commit
+adapters; `GameRecord` is a `chess-models` type per §14A D-3
+(**proposed**). With durable persistence the in-memory `GameRegistry`
+becomes a **post-commit
 projection/cache**, rebuilt from the repository at startup (§7.7 restart
 recovery) — it is no longer the authoritative store.
 
@@ -2374,7 +2389,7 @@ documentation contradictions.
 
 ---
 
-## 14A. Owner decisions (Stage 2.5 proposals — approved 2026-12-15; Stage 3.0 proposals D-6…D-10)
+## 14A. Owner decisions (Stage 2.5: D-1/D-2/D-4/D-5 approved 2026-12-15; D-3 proposed; Stage 3.0: D-6…D-10 proposed)
 
 Added by the Stage 2.5 documentation reconciliation. These resolve the
 outstanding protocol design gaps identified between the rev. 4 contract and
@@ -2971,3 +2986,15 @@ key provisioning, or fail-closed behavior.
   authorized.** ADR-0005 → rev. 3 (Proposed) in lockstep; roadmap → rev. 9
   in lockstep (P3-M3 milestone breakdown M3.0–M3.5, revision history).
   Round history: review-notes.md rounds 3–41.
+  *(**Round 42 status reconciliation, 2026-12-15 — within rev. 9:** stale
+  status wording corrected — §14A D-1/D-2/D-4/D-5 shown as approved
+  (2026-12-15, ref `0a3ddab`) in current normative text (§4.3 ack table +
+  event-set note, §4.4 ack contract + envelope-normalization note, §14A
+  header, sections list, §1.3 status update); `CancelGame`
+  added to the §4.3 operation-surface table and its §4.2 proto-sketch
+  comment corrected; §2 crate table no longer lists game-summary/DTO
+  responsibilities as established (`GameRecord`/`GameSummary`/
+  `ConnectionId` placements marked as proposed D-3); §7.2 `GameRecord`
+  marked proposed. No technical substance of D-3 or D-6…D-10 changed; no
+  code, dependencies, migrations, schemas, or `.proto` files touched.
+  Round history: review-notes.md round 42.)*

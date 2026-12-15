@@ -3684,3 +3684,87 @@ CI PostgreSQL provisioning, JSON envelope serialization details.
 roadmap rev. 9 — all **Proposed**; awaiting owner review and explicit
 approval. **No implementation authorized; P3-M3 remains stopped before
 M3.0.**
+
+---
+
+## 42. Round 42 — Final P3-M3 documentation consistency correction (documentation only)
+
+- **Date:** 2026-12-15. Stage 3.0 baseline: commit `4e648f0`
+  (`docs(persistence): finalize ADR-0005 rev.3 design`). Design package
+  unchanged in substance: ADR-0005 rev. 3, `multiplayer.md` rev. 9,
+  `implementation-roadmap.md` rev. 9.
+- **Task:** correct stale metadata, contradictory status statements, and
+  cross-document inconsistencies only. **No implementation or milestone
+  authorization granted.** Technical substance of D-3 and D-6…D-10 untouched.
+
+### 42.1 Corrections applied
+
+- **ADR-0005 rev. 3 opening (audited, no change needed):** the file already
+  identified rev. 3 metadata, referenced `multiplayer.md` rev. 9, described
+  all five tables (`games`, `game_players`, `game_moves`, `game_commands`,
+  `create_requests`), contained no "verified SQLx 0.9" claim (driver
+  selection explicitly an implementation choice), and its revision history
+  entries are clearly historical. Verified against the rev. 3 body; no edit
+  required.
+- **`multiplayer.md` §2 crate table:** `chess-models` responsibility list no
+  longer includes "game summary/DTOs" as an established responsibility; a
+  new note below the table marks `GameRecord` (P3-M3), `GameSummary` (P4),
+  and `ConnectionId` (P4) placements as **proposed under §14A D-3, pending
+  owner approval**, not existing in source.
+- **`multiplayer.md` §4.3 operation-surface table:** `CancelGame` row added
+  (either seated player; `Finished(cancelled)`, `version` +1,
+  `GameCancelled`; valid in `WaitingForPlayers`/`Ready`) — it was present in
+  the ack table, lifecycle tables, and §14A D-1 but missing from the
+  operation surface.
+- **`multiplayer.md` §4.2 proto sketch:** `CancelGame` comment corrected
+  from "§14A D-1 (proposed); lands at P3-M2 if approved" to "approved
+  2026-12-15; landed at P3-M2 (ref `0a3ddab`)".
+- **`multiplayer.md` D-2 status wording (normative text):** §4.3 ack-table
+  paragraph, §4.4 ack contract, and §4.4 event-set note no longer describe
+  §14A D-2 as *proposed* / "if approved"; the envelope-normalization note
+  now records P3-M2 as completed (2026-12-15). Historical rev. 5/6 notes
+  describing the then-status are retained and §1.3 gained an explicit
+  status-update sentence (D-1/D-2/D-4/D-5 approved 2026-12-15; D-3
+  proposed; D-6…D-10 proposed).
+- **`multiplayer.md` §7.2:** `GameRecord` placement marked "**proposed**"
+  per §14A D-3.
+- **`multiplayer.md` §14A header + sections list:** now state
+  Stage 2.5 = D-1/D-2/D-4/D-5 approved 2026-12-15, D-3 proposed; Stage 3.0
+  = D-6…D-10 proposed (previously the header could read as if all Stage 2.5
+  proposals were approved).
+- **`multiplayer.md` §15:** Round 42 reconciliation recorded as an
+  in-rev. 9 amendment note (Stage 2.9 precedent); no revision bump.
+- **`implementation-roadmap.md` P3-M1 acceptance note:** D-3 ownership
+  assignment re-marked as a **proposal** (unapproved); the `CancelGame`
+  inconsistency note now records D-1 as approved 2026-12-15 and landed at
+  P3-M2 (previously "resolved as proposed decision").
+
+### 42.2 Verification performed
+
+- Full diff review; documentation-only (4 files: `multiplayer.md`,
+  `implementation-roadmap.md`, `review-notes.md`, and ADR-0005 verified
+  unchanged this round).
+- Stale-reference sweep: no live "ADR-0005 rev. 2" / "multiplayer rev. 8"
+  authority claims, no four-table schema claims, no verified-SQLx claims;
+  remaining mentions are historical revision notes.
+- D-1/D-2/D-4/D-5 shown approved in all current normative sections;
+  D-3 and D-6…D-10 proposed everywhere; `CancelGame` consistent across
+  §4.2/§4.3/§5.1/ack tables/§14A.
+- Roadmap P3-M3 gate intact: M3.0 requires owner approval of ADR-0005
+  rev. 3 + D-6…D-10 (+ D-3 placement) before any implementation; approval
+  of ADR-0009 / D-1 / D-2 / D-4 / D-5 does not approve ADR-0005, D-3, or
+  D-6…D-10 anywhere in the package.
+- No code, tests, manifests, dependencies, migrations, schemas, `.proto`,
+  or generated files touched.
+
+### 42.3 Owner decision register (unchanged by this round)
+
+- **Approved:** §14 decisions 1–7 (2026-12-14); ADR-0002, ADR-0003 rev. 3,
+  ADR-0006 rev. 4, ADR-0007, ADR-0009 rev. 2; §14A D-1, D-2, D-4, D-5
+  (2026-12-15, ref `0a3ddab`).
+- **Proposed — pending owner approval:** ADR-0005 rev. 3; §14A D-3, D-6,
+  D-7, D-8, D-9, D-10; `multiplayer.md` rev. 9 (architecture as a whole);
+  roadmap rev. 9.
+
+**Round 42 complete.** Package suitable for explicit owner approval.
+**No implementation authorized; P3-M3 remains stopped before M3.0.**
