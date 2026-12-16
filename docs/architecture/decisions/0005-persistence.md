@@ -244,8 +244,8 @@ persistence design is auditable against it:
 
 | Aspect | PostgreSQL adapter | File adapter (dev/test) |
 |---|---|---|
-| Hash | `games.invitation_token_hash BYTEA(32)` | raw 32-byte digest in the game document (JSON base64/hex of the **digest only**) |
-| Envelope | `games.invitation_token_encrypted BYTEA(61)` | the same §8.8 envelope bytes (base64 in the game document) — identical layout, AAD, and checks |
+| Hash | `games.invitation_token_hash BYTEA NOT NULL CHECK (octet_length(invitation_token_hash) = 32)` (§7.3 DDL) | raw 32-byte digest in the game document (JSON base64/hex of the **digest only**) |
+| Envelope | `games.invitation_token_encrypted BYTEA` (§7.3 DDL declares `BYTEA NULL`; the 61-byte §8.8 envelope length is enforced by the envelope layout/decryption checks, not a column `CHECK`) | the same §8.8 envelope bytes (base64 in the game document) — identical layout, AAD, and checks |
 | Key | same externally provisioned data key | same externally provisioned data key; same fail-closed rules |
 | Recovery path | §8.8 steps 2–3 (decrypt via `create_requests` match) | §7.7 index → game document → decrypt via the index's `command_id`/`player_id` match |
 

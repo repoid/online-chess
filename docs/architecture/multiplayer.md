@@ -99,8 +99,9 @@ CreateGame idempotency** (a `create_requests` index at
 orphan quarantine, no multi-file atomicity assumption — D-8), **repository
 transaction ownership** (`commit_transition` owns the full §8.2 sequence;
 `record_command_result` removed; `list_open_games`/`GameSummary` deferred to
-P4 — D-9), and **raw payload-hash storage** (`BYTEA(32)` in both
-`game_commands` and `create_requests`; file adapter stores lowercase hex;
+P4 — D-9), and **raw payload-hash storage** (`BYTEA NOT NULL CHECK
+(octet_length(...) = 32)` in both `game_commands` and `create_requests`;
+file adapter stores lowercase hex;
 the canonicalization is unchanged — D-10). ADR-0005 is revised to rev. 3
 (Proposed at design time; **Approved 2026-12-15**, round 45) to conform. The
 §9.6/§8.8 **invitation-token contract is
@@ -3077,3 +3078,12 @@ key provisioning, or fail-closed behavior.
   remains **Proposed** pending separate owner approval, and **no
   implementation is authorized** — the roadmap P3-M3 gate still applies.
   Round history: review-notes.md round 45.)*
+  *(**Round 46 notation/reference correction, 2026-12-16 — within rev. 9:**
+  the §1.3 rev. 9 summary's live `BYTEA(32)` shorthand corrected to the
+  approved D-10 representation `BYTEA NOT NULL CHECK (octet_length(...) =
+  32)`, matching the §7.3 DDL; equivalent notation corrections in
+  ADR-0005 §5, roadmap M3.2, and the Round 45 record, and the ADR-0003
+  authoritative-contract reference updated rev. 8 → rev. 9. Documentation
+  only; no decision, schema, or technical contract changed; all approval
+  statuses and the P3-M3 implementation gate are unchanged. Round history:
+  review-notes.md round 46.)*

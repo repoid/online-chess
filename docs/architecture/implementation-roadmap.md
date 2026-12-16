@@ -656,7 +656,8 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     real DB, no file I/O, no registry rewiring. Acceptance: trait + types
     compile clean under workspace clippy; fake-backed unit tests green.
   - **M3.2 — PostgreSQL adapter + migrations.** Scope: schema migrations
-    for the rev. 9 §7.3 schema (BYTEA(32) hashes, `ack_payload`,
+    for the rev. 9 §7.3 schema (raw 32-byte `BYTEA` payload hashes with
+    `CHECK (octet_length(...) = 32)`, `ack_payload`,
     `resulting_version`, no `outcome`), `commit_transition` (full §8.2
     sequence, READ COMMITTED, §8.4 retry/`23505` recovery), `create_game`
     (§8.8 transaction + envelope), `load_game`/`load_active_games`.

@@ -3877,7 +3877,8 @@ The owner explicitly approved, dated **2026-12-15**:
 6. **§14A D-9** — Repository transaction boundary (repository owns the full
    §8.2 transaction; `record_command_result` removed; `list_open_games`
    deferred to P4).
-7. **§14A D-10** — Payload-hash representation (`BYTEA(32)` in PostgreSQL;
+7. **§14A D-10** — Payload-hash representation (`BYTEA NOT NULL CHECK
+   (octet_length(...) = 32)` in PostgreSQL;
    lowercase hex in the file adapter; canonicalization unchanged).
 
 ### 45.1 Files changed (documentation only)
@@ -3949,3 +3950,65 @@ The owner explicitly approved, dated **2026-12-15**:
 
 **Round 45 complete.** Documentation-only status record. **No
 implementation authorized; P3-M3 remains stopped before M3.1.**
+
+---
+
+## 46. Round 46 — Final persistence documentation notation and reference correction (documentation only)
+
+Corrections identified during the independent review of Round 45 commit
+`764d13b`. Documentation only; no owner-approved decision or technical
+semantics changed; no revision bumps (reference/notation-only corrections
+recorded as within-rev. 9 amendments where applicable).
+
+### 46.1 PostgreSQL BYTEA notation
+
+PostgreSQL `BYTEA` does not accept a length modifier (`BYTEA(32)`,
+`BYTEA(61)` are not valid type notation). Corrected to plain `BYTEA` with
+explicit `CHECK (octet_length(column) = N)` constraints, matching the
+authoritative §7.3 DDL in `multiplayer.md`:
+
+- `decisions/0005-persistence.md` §5 adapter table:
+  `games.invitation_token_hash BYTEA(32)` → `BYTEA NOT NULL CHECK
+  (octet_length(invitation_token_hash) = 32)` (matches §7.3 DDL verbatim);
+  `games.invitation_token_encrypted BYTEA(61)` → `BYTEA`, with a note that
+  the §7.3 DDL declares the column `BYTEA NULL` and the 61-byte §8.8
+  envelope length is enforced by the envelope layout/decryption checks, not
+  a column `CHECK` (the authoritative DDL carries no length check on this
+  column; adding one would have diverged from it).
+- `implementation-roadmap.md` M3.2 scope: "BYTEA(32) hashes" → "raw
+  32-byte `BYTEA` payload hashes with `CHECK (octet_length(...) = 32)`".
+- `review-notes.md` Round 45 D-10 approval record: `BYTEA(32)` →
+  `BYTEA NOT NULL CHECK (octet_length(...) = 32)`.
+- `multiplayer.md` §1.3 rev. 9 summary paragraph (live text): `BYTEA(32)`
+  → `BYTEA NOT NULL CHECK (octet_length(...) = 32)`.
+
+### 46.2 ADR-0003 authoritative reference
+
+`decisions/0003-crate-layout.md`: the authoritative-contract reference
+updated from `multiplayer.md` rev. 8 to **rev. 9** (§2 and §4.6; the
+reference-history parenthetical extended with "Round 46: rev. 8 → rev. 9 —
+reference-only"), and the §4 wiring-rules source reference updated likewise.
+The Context paragraph's historical citation of rev. 8 (the document version
+Phase 2 consolidation was based on) is preserved. ADR-0003 rev. 3 content
+and the Round 45 D-3 approval record are unchanged.
+
+### 46.3 Repository-wide consistency check
+
+Remaining `BYTEA(32)`/`BYTEA(61)` occurrences are historical records that
+describe superseded states or past corrections and cannot be mistaken for
+the current schema: `multiplayer.md` §1.3 Stage 2.9 note and §15 rev. 8/
+rev. 9 entries; `implementation-roadmap.md` revision-history rows 8–9;
+`overview.md` Stage 2.9 note; `review-notes.md` rounds 27/41 issue records.
+These are preserved per the round's historical-reference rule.
+
+Verified unchanged: the five-table schema (§7.3 DDL untouched); D-10
+meaning (raw 32-byte payload hashes as `BYTEA` + length check in PG;
+lowercase hex in the file adapter); invitation-token digest storage
+(raw 32-byte `BYTEA` + `CHECK (octet_length = 32)`); the 61-byte
+AES-256-GCM envelope with its key-version/nonce/ciphertext/tag/AAD
+contract; ADR-0005 rev. 3 and §14A D-3/D-6…D-10 **Approved**; the overall
+`multiplayer.md` rev. 9 architecture and roadmap **Proposed**; **P3-M3
+implementation (M3.1+) still requires separate owner authorization**.
+
+**Round 46 complete.** Documentation-only notation/reference corrections.
+**No implementation authorized; P3-M3 remains stopped before M3.1.**
