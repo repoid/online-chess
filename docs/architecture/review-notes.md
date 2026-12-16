@@ -4438,3 +4438,106 @@ divergence/supersession descriptions; M3.1b/M3.2 gates intact and
 
 **Round 50 complete. Documentation-only reconciliation; no implementation
 authorized; P3-M3 remains stopped before M3.1b.**
+
+---
+
+## 50. Round 52 — P3-M3.1 and P3-M3.1b acceptance (documentation only)
+
+*(Section numbering note: this is section 50 and records **Round 52**;
+section 49 records Round 50 — Round 51 was an implementation round for
+P3-M3.1b with no review-notes entry of its own.)*
+
+The owner has accepted **P3-M3.1** and **P3-M3.1b** following independent
+review of commit `9ec0761d332beaa09774e215697849dbc30e0d3e` (parent
+`aab3c62a077ee072eb7cd18e33ff16d077379e1a`, 2026-12-16). Documentation
+only; no revision bumps; no owner decision, schema, or technical contract
+changed.
+
+### 50.1 Acceptance record
+
+**Commit accepted:** `9ec0761d332beaa09774e215697849dbc30e0d3e` —
+`fix: align fake repository with persistence contract` (5 files changed,
+625 insertions, 215 deletions).
+
+**P3-M3.1 accepted:** The persistence types and repository abstraction
+delivered in commit `8341afd` are now accepted. The two divergences
+identified in the Round 49 review have been resolved by the M3.1b
+corrections:
+
+- `create_game` now returns `CreatedGame { record, invitation_token }`
+  with repository-generated `GameId` and invitation token (ADR-0005
+  rev. 4 §11 conformance).
+- `GameRecord` now carries the `pending_draw_offer: Option<PendingDrawOffer>`
+  field (ADR-0005 rev. 4 §12 / multiplayer.md rev. 10 §5.5 rule 10
+  conformance).
+
+**P3-M3.1b accepted:** The contract conformance corrections delivered in
+commit `9ec0761` are now accepted. The fake repository:
+
+- generates `GameId` and invitation token inside the create transaction;
+- stores only the token digest, with plaintext existing solely in the
+  in-memory idempotency row (redacted in all logs and snapshots);
+- returns the original record and original token on same-key/same-payload
+  replay;
+- returns `DUPLICATE_COMMAND` on same-key/different-payload retry;
+- persists and reconstructs the pending-draw-offer state through
+  `load_game` and `load_active_games`;
+- validates the offerer-is-seated invariant;
+- encodes atomic pending-offer set/clear semantics with version bumps and
+  accepted-command records.
+
+### 50.2 Validation limitation
+
+The **full workspace all-features test run** (`cargo test --workspace
+--all-features`) could not complete due to missing system GTK/XDO libraries
+required by the `mobile`, `desktop`, and `web` frontend binaries. This is
+an **environmental limitation unrelated to the P3-M3.1b changes**, which
+touch only `chess-models` and `game-server` backend crates.
+
+**Successful validation runs:**
+
+- `cargo fmt --all --check` → clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` →
+  clean (only 4 pre-existing root-manifest unused-dependency warnings:
+  `axum`, `game-server`, `tokio`, `tower`).
+- `cargo test --workspace` → all green (game-server lib: 56 passed).
+- `cargo test --all-features -p chess-models -p game-server -p chess-core
+  -p chess-protocol` → all green (targeted all-features run for the
+  affected backend crates).
+
+The incomplete full-workspace all-features check does **not** undermine the
+P3-M3.1b acceptance: the changes are confined to backend crates with no
+frontend dependencies, and all targeted backend validation is green.
+
+### 50.3 Explicitly preserved
+
+- **ADR-0005 rev. 4 unchanged** (all normative text intact; no revision
+  bump, no technical content changed).
+- **multiplayer.md rev. 10 unchanged** (all normative text intact; no
+  revision bump, no technical content changed).
+- **All approved owner decisions unchanged** (D-1…D-11, ADR-0005 rev. 3
+  and rev. 4, ADR-0009 rev. 2 — all remain approved as recorded in
+  Rounds 29, 45, and 49).
+- **M3.2 and all subsequent milestones remain NOT AUTHORIZED** — PostgreSQL
+  adapter, file adapter, registry integration, and integration acceptance
+  all require separate owner authorization.
+- The overall multiplayer architecture and implementation roadmap remain
+  **Proposed** (no status change).
+
+### 50.4 Roadmap updates
+
+`implementation-roadmap.md` updated to record:
+
+- **P3-M3.1** status changed from "NOT accepted" to **accepted** with
+  commit SHA `9ec0761d332beaa09774e215697849dbc30e0d3e`.
+- **P3-M3.1b** status changed from "NOT authorized" to **accepted** with
+  the same commit SHA.
+- New **Gate (Round 52)** block added to the P3-M3 section recording the
+  owner acceptance and the M3.2 authorization gate.
+
+All M3.2 acceptance requirements and authorization gates preserved
+verbatim; no technical contract weakened or altered.
+
+**Round 52 complete. Documentation-only acceptance record; no implementation
+authorized beyond the accepted P3-M3.1/P3-M3.1b commits; P3-M3.2 and all
+subsequent milestones remain unauthorized.**
