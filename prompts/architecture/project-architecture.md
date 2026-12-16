@@ -9,7 +9,7 @@
 > those documents win. **Superseded here:** requirement 6 — configurable
 > persistence adapters for local file, **Redis**, and PostgreSQL. Redis is
 > excluded from the initial release in any role (multiplayer.md §13); the
-> adapters are PostgreSQL (authoritative, ADR-0005 rev. 2) plus a file
+> adapters are PostgreSQL (authoritative, ADR-0005 rev. 4) plus a file
 > adapter for dev/test only (multiplayer.md §7.7). Requirements that do not
 > conflict remain valid guidance; nothing below was deleted.
 

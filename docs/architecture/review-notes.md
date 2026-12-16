@@ -4143,3 +4143,154 @@ rewiring, transport, protobuf, or frontend changes; no
 changes. **No M3.2+ work started.**
 
 **Round 47 complete. P3-M3.1 delivered; stopped for owner review.**
+
+---
+
+## 48. Round 49 — Owner approval: P3-M3 persistence-contract amendments
+
+*(Section numbering note: this is section 48 and records **Round 49**.
+Round 48 was a read-only review round that produced no documentation
+record and no repository changes.)*
+
+**Documentation-only round.** Baseline `8341afd` (P3-M3.1 implementation,
+2026-12-16). The owner reviewed the P3-M3.1 independent-review findings
+and approved two narrowly scoped persistence-contract amendments
+(**2026-12-16**). This round records the decisions and aligns the
+architecture documentation. **No implementation is authorized by this
+round** — not P3-M3.1b, not P3-M3.2, and no other milestone.
+
+### 48.1 Decision A — CreateGame generation and recoverable creation result
+
+Approved direction (owner, 2026-12-16):
+
+1. The **repository** owns generation of the new `GameId` and the
+   invitation token during initial creation; the caller must not supply a
+   token in `CreateGameRequest`.
+2. The repository owns the **complete CreateGame transaction**:
+   idempotency lookup, game-ID generation, token generation, token digest
+   + encrypted recovery-envelope persistence, game + creator-seat
+   persistence, create-request idempotency record, and original
+   creation-result recovery.
+3. A same-key, same-payload retry returns the **original** game identity
+   **and original invitation-token value**, including after process
+   restart; a same-key, different-payload retry ⇒ `DUPLICATE_COMMAND`.
+4. The plaintext token may exist only in transient application memory and
+   the token-bearing creation result/acknowledgement — never in durable
+   storage, `GameRecord`, logs, or snapshots/events.
+5. The existing encrypted-envelope contract (AES-256-GCM layout, AAD
+   binding, key-version, fail-closed key lifecycle) and hash-only
+   verification remain in force; missing or invalid recovery-key
+   configuration **fails closed** — no substitute key, no re-issued
+   retry token, no silent non-recoverable fallback.
+
+**API boundary:** `create_game` returns a recoverable
+**`CreatedGame { record: GameRecord, invitation_token: InvitationToken }`**
+— a repository-boundary type owned by the game-server repository module;
+both fields are `chess-models` types; the repository public API does not
+depend on `registry::CommandAck` (the registry maps `CreatedGame` →
+`CommandAck::GameCreated`); the token-bearing result derives no
+persistence serialization.
+
+### 48.2 Decision B — Pending draw offers are durable authoritative state
+
+Approved direction (owner, 2026-12-16) — **Option A: persist pending
+draw offers**:
+
+1. A pending draw offer is authoritative game state; it survives server
+   restart and is reconstructed **identically** by `load_game` and
+   `load_active_games`; it remains part of the authoritative snapshot.
+2. Existing offer creation/cancellation/acceptance/rejection/termination
+   version semantics are unchanged; restart must not silently clear the
+   offer or invent a new game transition/version.
+3. Representation: nullable PostgreSQL `games` columns
+   `pending_draw_offer_player_id UUID NULL` +
+   `pending_draw_offer_created_at_version BIGINT NULL` with a
+   both-or-neither `CHECK`, plus a composite foreign key to
+   `game_players (game_id, player_id)` (offerer is always a seated
+   player); `GameRecord` gains
+   `pending_draw_offer: Option<PendingDrawOffer>`; `created_at_version`
+   is the game version immediately **before** the offer-creation bump
+   (fake-repository parity).
+4. The pending-offer pair is persisted **atomically with the game version
+   and the accepted command result**; clearing occurs in the same
+   transaction as cancellation, decline, acceptance, offer-clearing
+   moves, resignation/termination, and any other transition specified by
+   the authoritative lifecycle/draw-offer contract.
+5. The file adapter must represent the same state when implemented.
+
+### 48.3 Documentation updates (this round)
+
+- **ADR-0005 → rev. 4** (`docs/architecture/decisions/0005-persistence.
+  md`): full rev. 3 history preserved; new **§11** (CreateGame generation
+  and recoverable creation result) and **§12** (pending draw-offer
+  persistence); §1 trait sketch updated to
+  `create_game(...) -> Result<CreatedGame, RepoError>`; acceptance and
+  failure-test requirements added; owner approval date recorded as
+  **2026-12-16**.
+- **multiplayer.md → rev. 10**: §5.5 rule 10 (durable authoritative
+  draw-offer state); §6.2 durability note; §7.2 repository API
+  (`CreatedGame`); §7.3 `games` DDL (pending-offer columns, pair `CHECK`,
+  composite-FK comment); §7.4 invariant row; §7.5 non-replay +
+  reconstruction requirements; §7.7 load/recovery/corruption guarantees;
+  §8.2 step-11 atomic set/clear; §8.8 rev. 4 amendments; §9.6 transient
+  token-memory boundary; §14A — D-3/D-5/D-9 amended in place, new
+  **D-11**; §15 revision history.
+- **implementation-roadmap.md → rev. 10**: dependencies updated to
+  ADR-0005 rev. 4 + D-11; P3-M3.1 (commit `8341afd`) marked
+  **delivered but not accepted**; new gated stage
+  **P3-M3.1b — Contract Conformance Corrections** (scope limited to the
+  two approved contract corrections; excludes PostgreSQL/file adapters,
+  migrations, registry rewiring, transport, and new dependencies); M3.2
+  schema reference updated to the rev. 10 §7.3 schema and gated on M3.1b
+  review; P3-M3 scope/acceptance/dependencies/real-PG matrix updated.
+- Consistency sweep: stale **live** ADR-0005 revision references updated
+  — `overview.md` §8.1 heading (rev. 2 → rev. 4), `platform-support.md`
+  Redis-exclusion citation (rev. 2 → rev. 4), and
+  `decisions/0009-auth-abstraction.md` §3 file-adapter gating citation
+  (rev. 2 §3 → rev. 4 §7 — the dev/test-only file-adapter section); the
+  live Windows-rename caveat pointer in multiplayer.md §7.7 updated
+  (rev. 3 → rev. 4), the stale `game_commands` schema-revision label in
+  the §7.4 invariants table updated (rev. 9 → rev. 10), and the two live
+  ADR-0005 citations in `prompts/architecture/project-architecture.md`
+  and `prompts/backend/game-management.md` updated (rev. 2 → rev. 4;
+  citation-only — the adapter layout they describe is unchanged).
+  Historical references (review notes, revision histories,
+  superseded-layout tables, `PHASE_0_REPORT.md`'s old-section-number
+  citation, and the Round 47 record of the delivered
+  `create_game(CreateGameRequest) -> GameRecord` signature) are
+  intentionally preserved.
+
+### 48.4 Cross-cutting preservation
+
+D-6 (semantic ack replay/version behavior), D-7 (only accepted/processed
+commands persisted), D-8 (file-adapter CreateGame idempotency and ordered
+writes), D-9 (repository owns the full state-dependent transaction),
+D-10 (payload-hash representation/canonicalization), invitation-token
+hash-only verification, the AES-256-GCM envelope format/AAD/key-version/
+fail-closed lifecycle, existing lifecycle and draw-offer version
+semantics, and the existing PostgreSQL isolation/transaction contract are
+**unchanged**. No already-approved decision was silently modified; D-3/
+D-5/D-9 amendments were presented in this round's owner decision and
+approved together with ADR-0005 rev. 4 and D-11.
+
+### 48.5 Scope confirmation
+
+Files changed: `docs/architecture/decisions/0005-persistence.md`,
+`docs/architecture/multiplayer.md`,
+`docs/architecture/implementation-roadmap.md`,
+`docs/architecture/review-notes.md` (this file), plus citation-only
+stale-reference fixes in `docs/architecture/overview.md`,
+`docs/architecture/platform-support.md`,
+`docs/architecture/decisions/0009-auth-abstraction.md`,
+`prompts/architecture/project-architecture.md`, and
+`prompts/backend/game-management.md` (no decision or status changes).
+No Rust source, tests,
+Cargo manifests, lockfiles, dependencies, SQL/migration files, `.proto`
+files, generated code, CI, or build configuration touched. No
+implementation of Decision A or Decision B started. The overall
+multiplayer architecture remains **Proposed**; P3-M3.1 remains **not
+accepted**; P3-M3.1b and P3-M3.2 remain **unauthorized**.
+
+**Round 49 complete. Stopped for owner review of ADR-0005 rev. 4 and the
+documentation changes; a separate implementation authorization will be
+required for P3-M3.1b.**

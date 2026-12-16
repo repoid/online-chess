@@ -488,7 +488,7 @@ Rules of the boundary:
 
 ## 8. Persistence, authentication, observability
 
-### 8.1 Persistence (detail: ADR-0005 rev. 2, multiplayer.md §7)
+### 8.1 Persistence (detail: ADR-0005 rev. 4, multiplayer.md §7)
 
 | Data | Durability | Provider |
 |---|---|---|

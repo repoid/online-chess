@@ -10,7 +10,7 @@
 > file/Redis/PostgreSQL adapter options — Redis is excluded from the
 > initial release in any role (multiplayer.md §13); the adapters are
 > PostgreSQL (authoritative, §7.1) plus a file adapter for dev/test only
-> (§7.7), per ADR-0005 rev. 2. Core use cases, authoritative-state
+> (§7.7), per ADR-0005 rev. 4. Core use cases, authoritative-state
 > handling, concurrency, and idempotency requirements remain valid;
 > nothing below was deleted.
 

@@ -92,7 +92,7 @@ know which was used.
   provider).
 - It is enabled **only** under a dev/test feature; config validation
   **rejects** it when the production flag is set (same gating pattern as the
-  file persistence adapter, ADR-0005 rev. 2 §3).
+  file persistence adapter, ADR-0005 rev. 4 §7).
 
 ### 4. Real provider — deferred (owner-approved 2026-12-14)
 

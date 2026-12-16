@@ -1,12 +1,13 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
-> Status: **Proposed — rev. 9 (Stage 3.0 P3-M3 persistence design
-> finalization)** (awaiting owner approval of the architecture as a whole;
-> the seven §14 owner decisions were **approved 2026-12-14**; ADR-0003 rev.
-> 3, ADR-0006 rev. 4, ADR-0009 rev. 2, ADR-0005 rev. 3, and §14A D-1…D-10
-> were **approved 2026-12-15**; **no implementation authorized by this
-> document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15)
+> Status: **Proposed — rev. 10 (Round 49 P3-M3 persistence-contract
+> amendments; ADR-0005 rev. 4)** (awaiting owner approval of the architecture
+> as a whole; the seven §14 owner decisions were **approved 2026-12-14**;
+> ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2, ADR-0005 rev. 3, and
+> §14A D-1…D-10 were **approved 2026-12-15**; ADR-0005 rev. 4 §11/§12 and
+> §14A D-11 were **approved 2026-12-16** (Round 49); **no implementation
+> authorized by this document**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -132,10 +133,10 @@ D-3 approved 2026-12-15; Stage 3.0 — D-6…D-10 approved 2026-12-15) ·
 | AuthN/AuthZ abstraction | ADR-0009 rev. 2 + this doc §9 |
 | Game lifecycle, draw-offer policy, application outcomes | this doc §5 |
 | Snapshot/event synchronization | this doc §6 |
-| Persistence schema, invariants, retention | **this doc §7–§8 (authoritative)**; ADR-0005 rev. 3 conforms (**Approved 2026-12-15** — it defers to this document where they differ) |
+| Persistence schema, invariants, retention | **this doc §7–§8 (authoritative)**; ADR-0005 rev. 4 conforms (**Approved 2026-12-15 rev. 3; rev. 4 §11/§12 approved 2026-12-16** — it defers to this document where they differ) |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
-| Milestone sequencing & owner gates | implementation-roadmap.md rev. 9 (Stage 3.0: reference updated from rev. 8) |
+| Milestone sequencing & owner gates | implementation-roadmap.md rev. 10 (Round 49: P3-M3.1b added; reference updated from rev. 9) |
 | Chess rules (legality, draws, reconstruction) | `chess-core` (ADR-0002) — never re-implemented here |
 
 ### 1.2 Statements superseded by this revision
@@ -185,6 +186,18 @@ architecture remains **Proposed** pending separate owner approval, and no
 implementation is authorized by these approvals (the roadmap P3-M3 gate
 still applies). The historical notes above record the status at the time
 they were written.
+
+**Status update (2026-12-16, Round 49 / rev. 10):** two P3-M3
+persistence-contract amendments were owner-approved, recorded in **ADR-0005
+rev. 4 §11/§12** and this document (Decision A — repository-generated
+`GameId` + recoverable `CreateGame` result, §7.2/§8.8/§9.6, §14A D-3/D-5/D-9
+amended in place; Decision B — durable pending draw-offer state, §5.5 rule 10
+/§6.2/§7.3–§7.7/§8.2, new §14A **D-11**). The cryptographic contract, the
+D-6…D-10 persistence contract, and all lifecycle/draw-offer version semantics
+are unchanged. The overall document architecture remains **Proposed** pending
+separate owner approval, and **no implementation is authorized** — the roadmap
+**P3-M3.1b** entry is the implementation gate. The historical notes above
+record the status at the time they were written.
 
 ---
 
@@ -725,6 +738,16 @@ Draw offers are **application state** in `game-server` — not chess-core.
      (§8.2 steps 2/5) — the decline is **not** re-evaluated; a *fresh*
      decline after the first committed would fail `DRAW_OFFER_NOT_PENDING`
      (the offer is already cleared).
+10. **Durable authoritative state (rev. 4 / ADR-0005 §12):** the pending
+    offer is **persisted** in the `games` row
+    (`pending_draw_offer_player_id` + `pending_draw_offer_created_at_version`),
+    **survives a restart**, is reconstructed identically by repository reload
+    (§7.5/§7.7), and is part of the authoritative snapshot. Setting or
+    clearing it is **atomic** with the version bump and the accepted-command
+    record (every clearing transition in rules 3/5/6/9 clears it in the same
+    transaction); the offerer is always a seated player (§7.3/§7.4). No new
+    restart transition or version is introduced — the offer/version semantics
+    of rules 1–9 are unchanged.
 
 Invalid transitions and their errors:
 
@@ -813,6 +836,12 @@ Snapshot {
   created_at, updated_at
 }
 ```
+
+`pending_draw_offer` is **durable authoritative state** (rev. 4 / ADR-0005
+§12): it is persisted in the `games` row, survives a restart, and is
+reconstructed identically by repository reload (§7.5/§7.7) — a resyncing
+client always sees the same offer view the server holds, before and after a
+restart. Its set/clear is atomic with the version bump (§5.5 rule 10).
 
 Client contract (normative):
 
@@ -951,9 +980,11 @@ adapter when the production flag is set**. Both implement the same
 
 ```text
 trait GameRepository: Send + Sync {
-  async fn create_game(...) -> Result<GameRecord, RepoError>
+  async fn create_game(...) -> Result<CreatedGame, RepoError>
       // the §8.8 CreateGame transaction, as one atomic unit
-      // (games + game_players + create_requests; token hash + envelope)
+      // (games + game_players + create_requests; token hash + envelope);
+      // rev. 4 (§8.8/ADR-0005 §11): the repository generates game_id +
+      // token and returns CreatedGame { record, invitation_token }
   async fn load_game(game_id) -> Result<Option<GameRecord>, RepoError>
   async fn load_active_games(...) -> Result<Vec<GameRecord>, RepoError>
       // restart recovery: every game with non-terminal state (§7.7)
@@ -971,11 +1002,36 @@ held by the caller. `commit_transition` persists, in one atomic unit: the
 transition (lifecycle change, move rows, version bump), the `game_commands`
 command record (including the stored ack payload and `resulting_version`,
 §7.3), and the notification intent; `create_game` owns the §8.8 creation
-transaction. There is **no separate `record_command_result`** method — a
-command result recorded outside its transition transaction would break the
-atomicity the idempotency contract depends on (§8.4/§8.5). `list_open_games`
-is **deferred to P4** (lobby) together with `GameSummary` (§14A D-3); it is
-not part of P3-M3.
+transaction **and generates the new `GameId` and the invitation token itself**
+(rev. 4 — §8.8/ADR-0005 §11: the caller supplies neither). There is **no
+separate `record_command_result`** method — a command result recorded outside
+its transition transaction would break the atomicity the idempotency contract
+depends on (§8.4/§8.5). `list_open_games` is **deferred to P4** (lobby)
+together with `GameSummary` (§14A D-3); it is not part of P3-M3.
+
+**`CreatedGame` — the recoverable creation result (rev. 4 / ADR-0005 §11).**
+`create_game` returns `CreatedGame { record: GameRecord, invitation_token:
+InvitationToken }`, not a bare `GameRecord`. Both field types are
+`chess-models` types; `CreatedGame` is owned by the **game-server repository
+boundary**, is **not** a `chess-models` type, and derives **no**
+`Serialize`/`Deserialize` (it carries the plaintext token). The repository
+public API must **not** depend on `registry::CommandAck`; the **registry**
+maps `CreatedGame` → `CommandAck::GameCreated`. `GameRecord` is unchanged — it
+still carries only `invitation_token_hash` and `invitation_token_encrypted`,
+never the plaintext. The plaintext token exists **only** in transient memory
+(the `CreatedGame` result and the reconstructed `GameCreated` ack), never
+persisted, logged, echoed, or included in any snapshot/event (§9.6). A
+same-key/same-payload retry returns the **original** `game_id` **and the
+original token value** — before and after a restart — recovered from the §8.8
+envelope; a different payload under the same key ⇒ `DUPLICATE_COMMAND`
+(§8.8). Missing/invalid recovery key with durable recovery enabled ⇒ **fail
+closed** (no substitute key, no newly generated retry token, no silent
+non-recoverable fallback). The §9.6/§8.8 cryptographic contract is preserved
+verbatim; the D-5 "hash-only" boundary governs **stored** values and is not
+weakened — the plaintext token is transient memory only (the P3-M2 registry's
+transient accepted-command ack cache is the precedent). The restart-recovery
+guarantee applies to the **durable** adapters (PostgreSQL, file); the
+test-only in-memory fake's non-durability is unchanged.
 
 `Transition` bundles the candidate transition data (lifecycle change, move
 row(s), version bump, command identity + payload hash, notification intent)
@@ -1011,7 +1067,21 @@ games(
   invitation_token_hash         BYTEA NOT NULL CHECK (octet_length(invitation_token_hash) = 32),
                                                    -- SHA-256 digest, exactly 32 bytes (§9.6); the verification value (Stage 2.8)
   invitation_token_encrypted    BYTEA NULL,      -- AES-256-GCM envelope of the raw token; recovery-only, §8.8 (Stage 2.7; envelope §8.8, Stage 2.8)
-  CHECK ((lifecycle_state = 'finished') = (result IS NOT NULL))
+  pending_draw_offer_player_id          UUID NULL,  -- rev. 4 / ADR-0005 §12: offerer seat of the durable pending draw offer
+  pending_draw_offer_created_at_version BIGINT NULL, -- game version immediately before the offer-creation bump (§5.5 rule 10)
+  CHECK ((lifecycle_state = 'finished') = (result IS NOT NULL)),
+  CHECK ((pending_draw_offer_player_id IS NULL) = (pending_draw_offer_created_at_version IS NULL)),
+  -- rev. 4 / ADR-0005 §12: the offerer must be a seated player. Expressed as a
+  -- composite FK to game_players(game_id, player_id) [game_players already
+  -- carries UNIQUE (game_id, player_id), §7.4]:
+  --   FOREIGN KEY (id, pending_draw_offer_player_id)
+  --     REFERENCES game_players (game_id, player_id)
+  -- Added via ALTER TABLE after game_players exists (circular with
+  -- game_players.game_id → games.id); benign under MATCH SIMPLE — the FK is not
+  -- enforced while pending_draw_offer_player_id IS NULL (a game is created with
+  -- no offer), and games are never deleted (§7.8), so no ON DELETE action is
+  -- needed. The file adapter (no real FK) enforces offerer-is-seated in its
+  -- transactional write path. P3-M3 acceptance tests offerer-is-seated either way.
 )
 
 game_players(
@@ -1168,9 +1238,10 @@ row.
 | CreateGame idempotency unique per creator scope | `create_requests` `UNIQUE (player_id, command_id)` — the creation-time counterpart of the per-game key; the serialization point for concurrent CreateGame retries (§8.8, Stage 2.7) |
 | History ↔ version consistency | every accepted move command has a `game_moves` row and a `game_commands` row sharing the same `resulting_version`, inserted atomically in one transaction (§8.2 step 11) |
 | Ack ↔ stored version consistency | every `game_commands` row's `ack_payload` ack reports `version == resulting_version` (accepted no-ops record the unchanged version); checked at write time by the sequence and at load time by the replay path (§7.3b, Stage 3.0, D-6) |
-| Recorded rows are accepted commands only | the rev. 9 `game_commands` schema has no `outcome` column — ordinary rejections cannot be recorded; an accepted no-op is recorded with the unchanged `resulting_version` (§7.3c, D-7) |
+| Recorded rows are accepted commands only | the rev. 10 `game_commands` schema has no `outcome` column — ordinary rejections cannot be recorded; an accepted no-op is recorded with the unchanged `resulting_version` (§7.3c, D-7) |
 | No plaintext token in any stored ack | `ack_payload` is written only for existing-game commands; `GameCreated` acks are reconstructed per §8.8 and never stored (§7.3b security invariant; P3-M3 acceptance test) |
 | Payload hashes are raw 32-byte digests | `CHECK (octet_length(payload_hash) = 32)` on both `game_commands` and `create_requests` (§7.3a, D-10) |
+| Pending draw offer: offerer is a seated player; the column pair is set/cleared atomically (rev. 4) | composite FK `games(id, pending_draw_offer_player_id) → game_players(game_id, player_id)` + pair `CHECK` (§7.3); set/cleared in the same transaction as the version bump and command record (§5.5 rule 10, ADR-0005 §12) |
 
 ### 7.5 Move history and deterministic reconstruction
 
@@ -1182,6 +1253,12 @@ row.
   rebuilt aggregate (position, `GameHistory`, halfmove clock, draw flags)
   must equal the state the snapshot reports at `current_version`. This is
   the recovery path (§7.7) and the basis for snapshot verification.
+- The **pending draw offer is not replayed** from moves — it is application
+  state reconstructed directly from the durable `games` columns
+  (`pending_draw_offer_player_id` + `pending_draw_offer_created_at_version`,
+  rev. 4 / ADR-0005 §12). The rebuilt record's `pending_draw_offer` must equal
+  the snapshot's at `current_version`; both derive from the same durable row,
+  so they agree before and after a restart (§5.5 rule 10, §6.2).
 
 ### 7.6 Command-record retention and pruning
 
@@ -1209,6 +1286,15 @@ row.
   UUID path components must be canonical lowercase-hyphenated form; a
   loader encountering a non-conforming component rejects the entry under
   the corruption rules below, never interprets it.
+- **Pending draw offer (rev. 4 / ADR-0005 §12).** The game document carries
+  the durable pending draw offer — `pending_draw_offer_player_id` +
+  `pending_draw_offer_created_at_version` (both present or both absent, the
+  pair `CHECK`) — mirroring the `games` columns. There is **no real FK**, so
+  the **offerer-is-seated** invariant is enforced in the transactional write
+  path (§8.6/§8.7 mutex critical section) and checked on load under the
+  corruption rules below; a document that violates it is quarantined. The
+  offer is set/cleared atomically with the version bump and command record,
+  and reconstructed identically on restart recovery (§7.5).
 - **CreateGame idempotency and crash safety (Stage 3.0, D-8).** The
   file adapter mirrors §8.8 **without assuming multi-file atomicity**.
   Creation runs under a process-local per-`(player_id, command_id)` mutex
@@ -1233,7 +1319,7 @@ row.
   stable across restarts, fail closed when missing/invalid) apply.
 - **Atomic replacement:** write to a temp file → `fsync`(file) → `rename`
   over the target → `fsync`(parent dir) (POSIX; the Windows equivalent and
-  its caveats are documented in ADR-0005 rev. 3). Rename is atomic on both
+  its caveats are documented in ADR-0005 rev. 4). Rename is atomic on both
   platforms; explicit directory-entry durability is POSIX-only.
 - **Read-modify-write serialization:** every mutating command's **entire**
   read-modify-write operation is serialized under the **process-local
@@ -1253,7 +1339,8 @@ row.
   process only.
 - **Corruption detection:** on load, validate the format-version header,
   strict-parse the JSON, and check structural invariants (seat uniqueness,
-  ply uniqueness/contiguity, version consistency, `Finished ⇔ result`).
+  ply uniqueness/contiguity, version consistency, `Finished ⇔ result`,
+  pending-offer pair set/cleared together and offerer seated — rev. 4).
 - **Recovery on corruption:** load **fails**, the file is **preserved
   byte-for-byte**, the game is **quarantined** (no session created), and a
   structured report (game id, path, failing check, expected-vs-actual) is
@@ -1267,8 +1354,10 @@ row.
   processes sharing a data directory have undefined behavior. Documented,
   not mitigated.
 - **Restart recovery:** on boot, load games with non-terminal state (the
-  repository's `load_active_games`, §7.2) and reconstruct each via §7.5.
-  The §8.8 create-replay path works across restart through the index
+  repository's `load_active_games`, §7.2) and reconstruct each via §7.5 —
+  including the durable pending draw offer (§7.5, rev. 4), which is restored
+  identically from the document's columns. The §8.8 create-replay path works
+  across restart through the index
   (D-8): `create_requests` entry → game document → decrypt the envelope;
   missing/invalid key ⇒ fail closed (§8.8 key lifecycle).
 
@@ -1333,6 +1422,9 @@ Every mutating command carries:
        - UPDATE games SET current_version = current_version + 1, ...
          WHERE id = $1 AND current_version = $expected   (compare-and-swap)
        - INSERT game_moves / game_players / lifecycle change as applicable
+       - set/clear the pending draw offer columns atomically with the version
+         bump for offer/cancel/accept/decline/move-clears/termination
+         transitions (rev. 4 / ADR-0005 §12); offerer must be seated (§7.4)
        - INSERT game_commands (payload_hash, resulting_version, ack_payload
          — §7.3b; the recorded row is an ACCEPTED/PROCESSED command only,
          §7.3c; `GameCreated` is never recorded here)
@@ -1548,6 +1640,25 @@ game row exists to look up, lock, or compare versions against — yet the
 **semantically identical** to the original (Stage 2.8: replacing the
 rev. 7 "byte-for-byte" wording), including the plaintext `invitation_token`
 that only exists in the ack. This section specifies the complete path.
+
+**Rev. 4 amendments (owner-approved 2026-12-16 — ADR-0005 §11).** The
+**repository** owns generation of **both** the new `GameId` **and** the
+invitation token: `CreateGameRequest` carries **neither** (no caller-supplied
+token, hash, or `game_id`), and `create_game` returns
+`CreatedGame { record: GameRecord, invitation_token: InvitationToken }`
+instead of a bare `GameRecord` (§7.2). The repository owns the whole
+creation transaction — idempotency lookup, ID + token generation, the §9.6
+digest + §8.8 envelope, the `games` row + creator seat + `create_requests`
+record, and original-result recovery. A same-key/same-payload retry returns
+the **original** `game_id` **and the original token value** — before and
+after a restart — recovered from the §8.8 envelope; the **registry** maps
+`CreatedGame` → `CommandAck::GameCreated` (the repository API does not depend
+on `registry::CommandAck`). The cryptographic contract (envelope layout, AAD,
+key lifecycle, hash-only verification) is **unchanged**; only the API boundary
+and generation ownership change. The §14A D-5 "hash-only" boundary governs
+**stored** values — the plaintext token lives only in transient memory (the
+`CreatedGame` result and the reconstructed ack), never persisted, logged, or
+echoed (§9.6).
 
 **Key and storage shape.** The idempotency key is
 `UNIQUE (player_id, command_id)` over a dedicated **`create_requests`**
@@ -1934,6 +2045,17 @@ not by the `game_id`:
   create-replay path reconstructs the ack (recovered from the encrypted
   column, §7.3) as a **semantically identical** ack (§8.8, Stage 2.8), so
   "issued once" and semantic replay both hold.
+- **Rev. 4 (owner-approved 2026-12-16 — ADR-0005 §11):** the invitation token
+  is generated by the **repository** as part of `CreateGame` (the caller
+  supplies neither token nor `game_id`); `create_game` returns it in a
+  transient `CreatedGame` result, which the registry maps to
+  `CommandAck::GameCreated`. The plaintext token therefore exists **only in
+  transient memory** — the `CreatedGame` result and the reconstructed ack —
+  and is never persisted, logged, echoed, or included in any snapshot/event;
+  the **stored** contract below (hash-only + recovery-only ciphertext) is
+  unchanged. This is the same boundary as the P3-M2 registry's transient
+  accepted-command ack cache: a **stored** plaintext would violate the
+  hash-only rule; a **transient in-memory** ack carrying it does not.
 - **Bearer redemption (normative — Stage 2.6):** the token is a
   **bearer credential bound to its `game_id` and the remaining seat** —
   *possession* authorizes an otherwise eligible authenticated **unseated**
@@ -2400,7 +2522,7 @@ documentation contradictions.
 
 ---
 
-## 14A. Owner decisions (Stage 2.5: D-1/D-2/D-4/D-5 approved 2026-12-15; D-3 approved 2026-12-15; Stage 3.0: D-6…D-10 approved 2026-12-15)
+## 14A. Owner decisions (Stage 2.5: D-1/D-2/D-4/D-5 approved 2026-12-15; D-3 approved 2026-12-15; Stage 3.0: D-6…D-10 approved 2026-12-15; Round 49 / rev. 10: D-3/D-5/D-9 amended in place, D-11 added — approved 2026-12-16)
 
 Added by the Stage 2.5 documentation reconciliation. These resolve the
 outstanding protocol design gaps identified between the rev. 4 contract and
@@ -2412,6 +2534,17 @@ with ADR-0005 rev. 3. All of §14A D-1…D-10 are now approved. They complement
 §14 (the seven 2026-12-14 owner-approved decisions); approving any of them
 does not approve this document or any ADR as a whole, and **no approval here
 authorizes P3-M3 implementation** (the roadmap P3-M3 entry remains the gate).
+
+**Round 49 / rev. 10 amendment (owner-approved 2026-12-16 — ADR-0005 rev. 4,
+documentation only).** Two P3-M3 persistence-contract amendments were
+owner-approved and are recorded in **ADR-0005 §11/§12**; in §14A they are
+captured as **in-place amendments to D-3, D-5, and D-9** (repository-generated
+`GameId` + recoverable `CreateGame` result — Decision A) and a **new decision
+D-11** (durable pending draw-offer state — Decision B). No existing decision
+is withdrawn or contradicted; the §9.6/§8.8 cryptographic contract, the D-6…D-10
+persistence contract, and all lifecycle/draw-offer version semantics are
+**unchanged**. As above, **this amendment authorizes no P3-M3 implementation**
+(the roadmap P3-M3 / P3-M3.1b entry remains the gate).
 
 ### D-1. Cancellation command (`CancelGame`)
 
@@ -2562,6 +2695,16 @@ authorizes P3-M3 implementation** (the roadmap P3-M3 entry remains the gate).
   owning crate; `ConnectionId` is transport-scoped by definition. D-3 was
   approved together with ADR-0005 rev. 3 and D-6…D-10; approval of any of
   them does not approve this document as a whole or authorize P3-M3
+  implementation.
+- **Rev. 4 amendment (owner-approved 2026-12-16 — ADR-0005 §11, Decision A):**
+  `GameRecord` is **unchanged** — it stays a `chess-models` type and still
+  carries only `invitation_token_hash` / `invitation_token_encrypted`, never
+  the plaintext. The recoverable creation result `CreatedGame { record,
+  invitation_token }` is a **`game-server` repository-boundary** type, **not**
+  a `chess-models` type and **not** a `chess-protocol`/wire type: it derives
+  no `Serialize`/`Deserialize` and never crosses the wire (the registry maps it
+  to `CommandAck::GameCreated`). D-3's crate-ownership rule is extended
+  accordingly; no existing assignment is changed. This amendment authorizes no
   implementation.
 
 ### D-4. Protocol-version negotiation
@@ -2714,6 +2857,16 @@ authorizes P3-M3 implementation** (the roadmap P3-M3 entry remains the gate).
   (commit ref `0a3ddab`). The token's *shape and existence* are owner-approved
   (§14 decision #5, 2026-12-14); the P3-M2 *scope* items (bearer binding,
   hashing contract, test matrix) are now also approved.
+- **Rev. 4 amendment (owner-approved 2026-12-16 — ADR-0005 §11, Decision A):**
+  the **hash-only storage boundary is unchanged** — it governs **stored**
+  values. The recoverable creation result (`CreatedGame.invitation_token`,
+  §7.2/§8.8) and the registry's reconstructed `GameCreated` ack carry the
+  plaintext token in **transient memory only** — never persisted, logged,
+  echoed, or included in any snapshot/event. This is the same boundary as the
+  P3-M2 registry's transient accepted-command ack cache: a stored plaintext
+  would violate D-5; a transient in-memory ack does not. No cryptographic
+  contract (envelope layout, AAD, key lifecycle, digest) changes. This
+  amendment authorizes no implementation.
 
 ### D-6. Durable ack representation (Stage 3.0)
 
@@ -2840,6 +2993,21 @@ authorizes P3-M3 implementation** (the roadmap P3-M3 entry remains the gate).
 - **Approval status:** **approved** — owner decision recorded 2026-12-15
   (round 45), together with ADR-0005 rev. 3. No implementation is authorized
   by this approval; P3-M3 remains gated by the roadmap entry.
+- **Rev. 4 amendment (owner-approved 2026-12-16 — ADR-0005 §11, Decision A):**
+  `create_game` now owns generation of **both** the new `GameId` **and** the
+  invitation token (the caller supplies neither; `CreateGameRequest` carries no
+  token/hash/game-id field) and returns `CreatedGame { record,
+  invitation_token }` instead of a bare `GameRecord` (§7.2/§8.8). The
+  repository still owns the whole §8.8 creation transaction (idempotency
+  lookup, ID + token generation, §9.6 digest + §8.8 envelope, game row +
+  creator seat + `create_requests` record, original-result recovery); a
+  same-key/same-payload retry returns the **original** `game_id` **and the
+  original token value** before and after a restart, and a different payload
+  under the same key ⇒ `DUPLICATE_COMMAND`. The registry maps `CreatedGame` →
+  `CommandAck::GameCreated`; the repository API does not depend on
+  `registry::CommandAck`. Missing/invalid recovery key with durable recovery
+  enabled ⇒ **fail closed**. The §8.8/§9.6 cryptographic contract is unchanged.
+  This amendment authorizes no implementation (P3-M3.1b gate).
 
 ### D-10. Raw payload-hash storage (Stage 3.0)
 
@@ -2871,6 +3039,42 @@ are preserved verbatim by D-6…D-10: D-6 forbids storing `GameCreated` acks
 (exactly the §8.8 reconstruction path), D-8 reuses the same envelope and key
 rules in the file adapter, and no decision alters hashing, encoding, AAD,
 key provisioning, or fail-closed behavior.
+
+### D-11. Durable pending draw-offer state (Round 49 / rev. 10)
+
+- **Current state:** a pending draw offer (§5.5) was reconstructed only from
+  in-memory state; a server restart silently dropped it, so a resyncing client
+  could see a different offer view than the server held. The §6.2 snapshot
+  already carried `pending_draw_offer`, but nothing made it durable.
+- **Resolution (owner-approved 2026-12-16; ADR-0005 §12, §5.5 rule 10, §7.3):**
+  the pending draw offer becomes **durable authoritative state**. The `games`
+  row carries `pending_draw_offer_player_id UUID NULL` +
+  `pending_draw_offer_created_at_version BIGINT NULL` with a pair `CHECK`
+  (both set or both null) and a composite FK to
+  `game_players(game_id, player_id)` (offerer must be seated; §7.3/§7.4).
+  `GameRecord` gains `pending_draw_offer: Option<PendingDrawOffer>`; the
+  repository maps both-null ⇒ `None`, both-set ⇒ `Some`. `created_at_version`
+  is the game version **immediately before** the offer-creation bump. The offer
+  is set/cleared **atomically** with the version bump and command record, and
+  is reconstructed identically by `load_game`/`load_active_games` across a
+  restart. The file adapter mirrors the same state in the game document
+  (§7.7). **No new restart transition or version bump** — existing lifecycle
+  and draw-offer version semantics (§5.5) are unchanged.
+- **Alternatives:** (a) keep the offer in-memory only (restart drops it) —
+  rejected: breaks snapshot/server agreement and the §6.2 durability contract;
+  (b) a separate `pending_draw_offers` table — rejected: one nullable pair on
+  `games` is simpler and the offer is 1:1 with the game; (c) a new
+  lifecycle/version transition for offers — rejected: unnecessary churn.
+- **Consequences / trade-offs:** two nullable columns + one FK + a pair CHECK
+  on `games`; the file adapter gains the same fields and an offerer-is-seated
+  write-path check (no real FK); P3-M3 acceptance tests offerer-is-seated and
+  restart-reconstruction either way.
+- **Blocks P3-M3:** yes — the schema and repository mapping are P3-M3.1b
+  deliverables.
+- **Approval status:** **approved** — owner decision recorded 2026-12-16
+  (Round 49), together with ADR-0005 rev. 4 §12. No implementation is
+  authorized by this approval; P3-M3.1b / P3-M3 remain gated by the roadmap
+  entry.
 
 ---
 
@@ -3087,3 +3291,38 @@ key provisioning, or fail-closed behavior.
   only; no decision, schema, or technical contract changed; all approval
   statuses and the P3-M3 implementation gate are unchanged. Round history:
   review-notes.md round 46.)*
+- **rev. 10** (this document, 2026-12-16) — **Round 49: P3-M3 persistence-
+  contract amendments (documentation only; owner-approved 2026-12-16 —
+  ADR-0005 rev. 4).** No production code, `.proto`, generated protocol code,
+  manifest, lockfile, SQL, or CI changed. Two owner-approved amendments are
+  recorded, both captured in **ADR-0005 rev. 4 §11/§12**:
+  - **Decision A — repository-generated `GameId` + recoverable `CreateGame`
+    result (ADR-0005 §11).** The **repository** generates the new `GameId`
+    **and** the invitation token; `CreateGameRequest` carries neither.
+    `create_game` returns `CreatedGame { record, invitation_token }` (§7.2)
+    instead of a bare `GameRecord`; the registry maps it to
+    `CommandAck::GameCreated`. A same-key/same-payload retry returns the
+    **original** `game_id` **and original token value** before and after a
+    restart; different payload under the same key ⇒ `DUPLICATE_COMMAND`;
+    missing/invalid recovery key with durable recovery enabled ⇒ **fail
+    closed**. The §8.8/§9.6 cryptographic contract is **unchanged**; the
+    plaintext token lives only in transient memory. Recorded in §7.2, §8.8,
+    §9.6, and §14A **D-3/D-5/D-9 in-place amendments**.
+  - **Decision B — durable pending draw-offer state (ADR-0005 §12).** The
+    pending draw offer becomes **durable authoritative state**: `games` gains
+    `pending_draw_offer_player_id` + `pending_draw_offer_created_at_version`
+    (pair `CHECK` + composite FK to `game_players`, §7.3/§7.4); `GameRecord`
+    gains `pending_draw_offer`; set/cleared atomically with the version bump
+    and reconstructed identically across a restart (§5.5 rule 10, §6.2, §7.5,
+    §7.7, §8.2 step 11). **No new restart transition/version**; existing
+    lifecycle and draw-offer version semantics unchanged. Recorded in §5.5,
+    §6.2, §7.2–§7.7, §8.2, and **new §14A D-11**.
+  Cross-cutting decisions preserved verbatim: D-3, D-5, D-6, D-7, D-8, D-9,
+  D-10; invitation-token hash-only verification; the AES-256-GCM envelope /
+  AAD / key-version / fail-closed lifecycle; existing lifecycle/draw-offer
+  version semantics; the PostgreSQL isolation/transaction contract. **No
+  P3-M3.1 acceptance** — the roadmap **P3-M3.1b** entry is the implementation
+  gate; the overall document architecture remains **Proposed** pending
+  separate owner approval. ADR-0005 → rev. 4 in lockstep; roadmap → rev. 10
+  in lockstep (P3-M3.1b, revision history). Round history: review-notes.md
+  round 49.
