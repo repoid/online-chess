@@ -59,4 +59,6 @@ mod tokens;
 
 pub use registry::publisher::{EventPublisher, Publication};
 pub use registry::{CommandAck, GameRegistry, GameRegistryConfig, Submission};
-pub use repository::{CommitResult, CreateGameRequest, GameRepository, RepoError, Transition};
+pub use repository::{
+    CommitResult, CreateGameRequest, CreatedGame, GameRepository, RepoError, Transition,
+};

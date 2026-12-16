@@ -300,6 +300,7 @@ fn sample_record() -> GameRecord {
         archived_at: None,
         invitation_token_hash: [0xab; 32],
         invitation_token_encrypted: None,
+        pending_draw_offer: None,
         moves: vec![
             GameMove {
                 ply: 1,
@@ -349,6 +350,26 @@ fn game_record_finished_variant_round_trips_and_carries_no_token() {
     assert!(!text.contains("secret"), "no token leaked: {text}");
     assert!(text.contains("invitation_token_hash"));
     assert!(text.contains("invitation_token_encrypted"));
+}
+
+#[test]
+fn game_record_pending_draw_offer_round_trips() {
+    // ADR-0005 rev. 4 §12: the durable pending-offer pair is part of the
+    // record — both columns are set or null together, and the serialized
+    // form carries the offerer id and the pre-bump version.
+    let mut record = sample_record();
+    record.version = GameVersion(3);
+    record.pending_draw_offer = Some(PendingDrawOffer {
+        offerer_player_id: player_id(2),
+        created_at_version: GameVersion(2),
+    });
+    let json = serde_json::to_value(&record).unwrap();
+    let back: GameRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(back, record);
+    let text = serde_json::to_string(&record).unwrap();
+    assert!(text.contains("pending_draw_offer"));
+    assert!(text.contains("offerer_player_id"));
+    assert!(text.contains("created_at_version"));
 }
 
 #[test]

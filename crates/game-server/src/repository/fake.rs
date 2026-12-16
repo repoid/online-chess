@@ -16,16 +16,32 @@
 //!
 //! Deliberate limitations (documented, not hidden):
 //! - `invitation_token_encrypted` is always `None` (no AES-GCM in
-//!   M3.1; the encrypted recovery envelope is §8.8 adapter work).
+//!   M3.1b; the encrypted recovery envelope is §8.8 adapter work —
+//!   P3-M3.2/M3.3).
+//! - The fake holds the **plaintext** invitation token in its in-memory
+//!   `create_requests` row (wrapped in the redacting
+//!   [InvitationToken](chess_models::InvitationToken)) so a
+//!   same-key/same-payload replay can return the **original** token
+//!   value within the instance's lifetime (ADR-0005 rev. 4 §11 semantic
+//!   replay; the P3-M2 registry's transient accepted-command ack cache
+//!   is the documented precedent). It is never serialized, logged, or
+//!   echoed, and it is **not** durable: a process restart loses it, and
+//!   post-restart token recovery is durable-adapter evidence
+//!   (P3-M3.2/M3.3), never a fake claim.
 //! - `result_reason` is always `None`: the registry aggregate does not
 //!   track one, and populating it is a writer/adapter concern.
-//! - Pending draw offers (§5.5) live in a side map, not in
-//!   [GameRecord]: the §7.3 schema has no pending-offer column and the
-//!   registry keeps them only in the aggregate. Durable recovery of
-//!   in-flight offers is an M3.2+ concern.
 //! - Command records store the decoded ack by value instead of the
 //!   §7.3b versioned JSON `ack_payload` envelope (envelope encoding,
 //!   strict decode, and fail-closed rules are adapter work).
+//!
+//! Pending draw offers (§5.5, ADR-0005 rev. 4 §12) **are** part of
+//! [GameRecord] here: `pending_draw_offer` is stored with the record,
+//! reconstructed by `load_game`/`load_active_games`, and cleared in the
+//! same transaction as every clearing transition's version bump and
+//! command record. [shared_handle](FakeGameRepository::shared_handle)
+//! proves reconstruction over **explicitly shared in-memory state
+//! only** — it is not a process-restart durability claim, and it is not
+//! evidence that invitation tokens survive a restart.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,17 +49,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chess_core::{ChessGame, ChessMove, DrawClaimEvaluation, DrawClaimRule};
 use chess_models::{
     Color, Command, CommandId, GameId, GameMove, GameRecord, GameResult, GameVersion,
-    LifecycleState, MoveAcceptance, PendingDrawOffer, PlayerId, PlayerSeat,
+    InvitationToken, LifecycleState, MoveAcceptance, PendingDrawOffer, PlayerId, PlayerSeat,
 };
+use rand::rngs::StdRng;
+use rand::{RngCore, SeedableRng};
 use uuid::Uuid;
 
 use crate::registry::CommandAck;
 use crate::{conv, error as err, tokens};
 
-use super::{CommitResult, CreateGameRequest, GameRepository, RepoError, Transition};
+use super::{CommitResult, CreateGameRequest, CreatedGame, GameRepository, RepoError, Transition};
 
 /// One `game_commands` row (§7.3), in-memory form.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct StoredCommand {
     payload_hash: [u8; 32],
     ack: CommandAck,
@@ -55,12 +73,20 @@ struct StoredCommand {
 
 /// One `create_requests` row (§8.8), in-memory form. No ack is stored:
 /// `CommandAck::GameCreated` is never persisted (§7.3b security
-/// invariant); the caller reconstructs it from the record plus the
-/// request it already holds.
-#[derive(Clone)]
+/// invariant); the caller reconstructs it from the [CreatedGame] result.
+/// The **plaintext** token is held here — wrapped in the redacting
+/// [InvitationToken](chess_models::InvitationToken) — so a
+/// same-key/same-payload replay can return the **original** token value
+/// within this instance's lifetime (ADR-0005 rev. 4 §11 semantic replay;
+/// the P3-M2 registry's transient accepted-command ack cache is the
+/// documented precedent). Transient memory only: never serialized,
+/// logged, or echoed — and **not** durable, so post-restart token
+/// recovery stays durable-adapter evidence (P3-M3.2/M3.3).
+#[derive(Clone, Debug)]
 struct StoredCreateRequest {
     payload_hash: [u8; 32],
     game_id: GameId,
+    invitation_token: InvitationToken,
 }
 
 #[derive(Default)]
@@ -68,29 +94,46 @@ struct FakeState {
     games: HashMap<GameId, GameRecord>,
     commands: HashMap<(GameId, PlayerId, CommandId), StoredCommand>,
     create_requests: HashMap<(PlayerId, CommandId), StoredCreateRequest>,
-    /// Transient pending draw offers (§5.5) — not part of the §7.3
-    /// schema nor of [GameRecord].
-    pending_offers: HashMap<GameId, PendingDrawOffer>,
 }
 
 /// The test-only in-memory [GameRepository].
+///
+/// The state is shared through an [Arc], so
+/// [shared_handle](FakeGameRepository::shared_handle) can hand out a
+/// second handle over the **same** state — the acceptance test for
+/// record reconstruction uses it deliberately; it is shared test state,
+/// not a restart.
 pub struct FakeGameRepository {
-    state: Mutex<FakeState>,
+    state: Arc<Mutex<FakeState>>,
     clock: Arc<dyn Fn() -> String + Send + Sync>,
+    /// CSPRNG for repository-generated invitation tokens (§9.6),
+    /// injected for deterministic tests — same pattern as the registry's
+    /// [GameRegistryConfig](crate::GameRegistryConfig).
+    rng: Mutex<Box<dyn RngCore + Send>>,
 }
 
 impl FakeGameRepository {
-    /// A fake with an injectable RFC 3339 clock (§2).
-    pub fn new(clock: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
+    /// Deterministic clock **and** seeded CSPRNG for tests: repository-
+    /// generated game ids and invitation tokens are then reproducible.
+    pub fn with_seeded_rng(now: &'static str, seed: u64) -> Self {
         Self {
-            state: Mutex::new(FakeState::default()),
-            clock,
+            state: Arc::new(Mutex::new(FakeState::default())),
+            clock: Arc::new(move || now.to_string()),
+            rng: Mutex::new(Box::new(StdRng::seed_from_u64(seed))),
         }
     }
 
-    /// Deterministic clock for tests.
-    pub fn with_fixed_clock(now: &'static str) -> Self {
-        Self::new(Arc::new(move || now.to_string()))
+    /// A second handle over the **same** in-memory state. For
+    /// reconstruction acceptance tests only: the handle shares this
+    /// repository's live state, which is explicitly **not** a
+    /// process-restart durability claim (P3-M3.2/M3.3) and not evidence
+    /// that invitation tokens survive a restart.
+    pub fn shared_handle(&self) -> Self {
+        Self {
+            state: Arc::clone(&self.state),
+            clock: Arc::clone(&self.clock),
+            rng: Mutex::new(Box::new(StdRng::from_rng(&mut rand::rng()))),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, FakeState> {
@@ -103,7 +146,7 @@ impl FakeGameRepository {
 }
 
 impl GameRepository for FakeGameRepository {
-    async fn create_game(&self, request: CreateGameRequest) -> Result<GameRecord, RepoError> {
+    async fn create_game(&self, request: CreateGameRequest) -> Result<CreatedGame, RepoError> {
         self.create_game_sync(request)
     }
 
@@ -137,13 +180,15 @@ impl GameRepository for FakeGameRepository {
 }
 
 impl FakeGameRepository {
-    /// The §8.8 creation transaction as one atomic unit.
-    fn create_game_sync(&self, request: CreateGameRequest) -> Result<GameRecord, RepoError> {
+    /// The §8.8 creation transaction as one atomic unit (ADR-0005 rev. 4
+    /// §11): idempotency lookup, **repository-generated** `GameId` and
+    /// invitation token, digest computation, and the atomic insert of the
+    /// game row, the creator seat, and the idempotency record.
+    fn create_game_sync(&self, request: CreateGameRequest) -> Result<CreatedGame, RepoError> {
         let CreateGameRequest {
             actor,
             command_id,
             color,
-            invitation_token,
         } = request;
         // The idempotency payload hash is over the CreateGame command
         // (§8.8); reconstruct it from the request.
@@ -151,24 +196,33 @@ impl FakeGameRepository {
         let payload_hash = conv::payload_hash(&command).ok_or_else(|| {
             RepoError::Persistence("create-game payload hash unavailable".to_string())
         })?;
-        // §9.6: the wire form must parse under the token contract; the
-        // repository stores the digest only. A parse failure is a caller
-        // bug — persistence class, never a client fault.
-        let raw = tokens::parse_wire(invitation_token.as_str()).ok_or_else(|| {
-            RepoError::Persistence("invitation token wire form invalid".to_string())
-        })?;
-        let token_digest = tokens::digest_of(&raw);
         let mut state = self.lock();
+        // §11 semantic replay: same key, same payload ⇒ the **original**
+        // game identity and the **original** token value (the plaintext
+        // lives only in this instance's `create_requests` row — the
+        // P3-M2 ack-cache precedent).
         if let Some(stored) = state.create_requests.get(&(actor, command_id)).cloned() {
             if stored.payload_hash != payload_hash {
                 return Err(RepoError::Rejected(err::duplicate_command(
                     "conflicting_payload",
                 )));
             }
-            return state.games.get(&stored.game_id).cloned().ok_or_else(|| {
+            let record = state.games.get(&stored.game_id).cloned().ok_or_else(|| {
                 RepoError::Persistence("create_requests row references a missing game".to_string())
+            })?;
+            return Ok(CreatedGame {
+                record,
+                invitation_token: stored.invitation_token,
             });
         }
+        // §11: the repository generates the identity and the token
+        // **inside** the creation transaction. Lock order is fixed:
+        // state first, rng second — nothing locks the rng first.
+        let issued = {
+            let mut rng = self.rng.lock().unwrap_or_else(PoisonError::into_inner);
+            tokens::generate(&mut *rng)
+        };
+        let token = InvitationToken::new(issued.wire);
         let game_id = GameId(Uuid::new_v4());
         let now = self.now();
         let record = GameRecord {
@@ -186,8 +240,10 @@ impl FakeGameRepository {
             updated_at: now,
             finished_at: None,
             archived_at: None,
-            invitation_token_hash: token_digest,
+            // §7.3a/§9.6: the stored record carries the digest only.
+            invitation_token_hash: issued.digest,
             invitation_token_encrypted: None,
+            pending_draw_offer: None,
             moves: Vec::new(),
         };
         state.create_requests.insert(
@@ -195,10 +251,14 @@ impl FakeGameRepository {
             StoredCreateRequest {
                 payload_hash,
                 game_id,
+                invitation_token: token.clone(),
             },
         );
         state.games.insert(game_id, record.clone());
-        Ok(record)
+        Ok(CreatedGame {
+            record,
+            invitation_token: token,
+        })
     }
 
     /// The §8.2 transaction in full as one atomic unit.
@@ -237,7 +297,7 @@ impl FakeGameRepository {
             return Err(RepoError::Rejected(err::game_not_found()));
         };
         let now = self.now();
-        let ack = apply(&mut record, &mut state, actor, &command, &now)?;
+        let ack = apply(&mut record, actor, &command, &now)?;
         // D-6 defensive invariant: the ack's version always equals the
         // persisted resulting_version.
         if ack_version(&ack) != record.version {
@@ -266,19 +326,14 @@ impl FakeGameRepository {
 /// same ordering, the same subcodes, the same accepted-no-op semantics.
 fn apply(
     record: &mut GameRecord,
-    state: &mut FakeState,
     actor: PlayerId,
     command: &Command,
     now: &str,
 ) -> Result<CommandAck, RepoError> {
     match command {
         Command::JoinGame { .. } => apply_join(record, actor, command, now),
-        Command::RespondDrawOffer { .. } => {
-            apply_respond_draw_offer(record, state, actor, command, now)
-        }
-        Command::CancelDrawOffer { .. } => {
-            apply_cancel_draw_offer(record, state, actor, command, now)
-        }
+        Command::RespondDrawOffer { .. } => apply_respond_draw_offer(record, actor, command, now),
+        Command::CancelDrawOffer { .. } => apply_cancel_draw_offer(record, actor, command, now),
         Command::CreateGame { .. } | Command::Ping | Command::RequestSync { .. } => {
             Err(RepoError::Rejected(err::internal()))
         }
@@ -286,7 +341,7 @@ fn apply(
             let Some(seat) = seat_of(record, actor) else {
                 return Err(RepoError::Rejected(err::not_authorized("not_seated")));
             };
-            apply_seated(record, state, actor, seat.color, command, now)
+            apply_seated(record, actor, seat.color, command, now)
         }
     }
 }
@@ -350,7 +405,6 @@ fn apply_join(
 /// *opponent*; no seat-membership or lifecycle prelude.
 fn apply_respond_draw_offer(
     record: &mut GameRecord,
-    state: &mut FakeState,
     actor: PlayerId,
     command: &Command,
     now: &str,
@@ -364,18 +418,20 @@ fn apply_respond_draw_offer(
     else {
         return Err(RepoError::Rejected(err::internal()));
     };
-    let offerer = state
-        .pending_offers
-        .get(&record.game_id)
-        .map(|offer| offer.offerer_player_id)
-        .ok_or_else(|| RepoError::Rejected(err::draw_offer_not_pending("no_pending_offer")))?;
-    if offerer == actor {
+    let Some(offer) = record.pending_draw_offer else {
+        return Err(RepoError::Rejected(err::draw_offer_not_pending(
+            "no_pending_offer",
+        )));
+    };
+    if offer.offerer_player_id == actor {
         return Err(RepoError::Rejected(err::draw_offer_not_pending(
             "not_opponent",
         )));
     }
     check_version(record, *expected_version)?;
-    state.pending_offers.remove(&record.game_id);
+    // §5.5 rule 5/§12: the response clears the offer in the same
+    // transaction as the version bump.
+    record.pending_draw_offer = None;
     bump(record, now);
     if *accept {
         record.lifecycle_state = LifecycleState::Finished;
@@ -391,7 +447,6 @@ fn apply_respond_draw_offer(
 /// §5.5 CancelDrawOffer — the offerer withdraws their own pending offer.
 fn apply_cancel_draw_offer(
     record: &mut GameRecord,
-    state: &mut FakeState,
     actor: PlayerId,
     command: &Command,
     now: &str,
@@ -404,18 +459,20 @@ fn apply_cancel_draw_offer(
     else {
         return Err(RepoError::Rejected(err::internal()));
     };
-    let offerer = state
-        .pending_offers
-        .get(&record.game_id)
-        .map(|offer| offer.offerer_player_id)
-        .ok_or_else(|| RepoError::Rejected(err::draw_offer_not_pending("no_pending_offer")))?;
-    if offerer != actor {
+    let Some(offer) = record.pending_draw_offer else {
+        return Err(RepoError::Rejected(err::draw_offer_not_pending(
+            "no_pending_offer",
+        )));
+    };
+    if offer.offerer_player_id != actor {
         return Err(RepoError::Rejected(err::draw_offer_not_pending(
             "not_opponent",
         )));
     }
     check_version(record, *expected_version)?;
-    state.pending_offers.remove(&record.game_id);
+    // §5.5 rule 3/§12: the withdrawal clears the offer in the same
+    // transaction as the version bump.
+    record.pending_draw_offer = None;
     bump(record, now);
     Ok(CommandAck::CommandAccepted {
         command_id: *command_id,
@@ -427,7 +484,6 @@ fn apply_cancel_draw_offer(
 /// apply_seated arm for arm.
 fn apply_seated(
     record: &mut GameRecord,
-    state: &mut FakeState,
     actor: PlayerId,
     color: Color,
     command: &Command,
@@ -478,7 +534,7 @@ fn apply_seated(
                 .apply_move(parsed)
                 .map_err(|_| RepoError::Persistence("legal move failed to apply".to_string()))?;
             // §5.5: any accepted move clears a pending draw offer.
-            state.pending_offers.remove(&record.game_id);
+            record.pending_draw_offer = None;
             let san = chess
                 .move_count()
                 .checked_sub(1)
@@ -521,6 +577,10 @@ fn apply_seated(
                 .map_err(|_| RepoError::Persistence("draw claim evaluation failed".to_string()))?;
             match evaluation {
                 DrawClaimEvaluation::Granted { .. } => {
+                    // §5.5 rule 6/§12: a granted claim terminates the
+                    // game and clears any pending offer in the same
+                    // transaction — no stale offer may survive.
+                    record.pending_draw_offer = None;
                     record.lifecycle_state = LifecycleState::Finished;
                     record.result = Some(GameResult::Draw);
                     record.finished_at = Some(now.to_string());
@@ -557,19 +617,17 @@ fn apply_seated(
             require_active(record)?;
             // §5.5/§8.2: the pending-offer app-state check precedes
             // expected_version, matching the registry.
-            if state.pending_offers.contains_key(&record.game_id) {
+            if record.pending_draw_offer.is_some() {
                 return Err(RepoError::Rejected(err::draw_offer_not_pending(
                     "offer_already_pending",
                 )));
             }
             check_version(record, *expected_version)?;
-            state.pending_offers.insert(
-                record.game_id,
-                PendingDrawOffer {
-                    offerer_player_id: actor,
-                    created_at_version: record.version,
-                },
-            );
+            // §5.5 rule 8/§12: the offer is durable record state — the
+            // offerer must be seated (the apply_seated prelude already
+            // seated the actor; [set_pending_offer] enforces the
+            // invariant at the single write point).
+            set_pending_offer(record, actor, record.version)?;
             bump(record, now);
             Ok(CommandAck::CommandAccepted {
                 command_id: *command_id,
@@ -591,7 +649,9 @@ fn apply_seated(
             record.lifecycle_state = LifecycleState::Finished;
             record.result = Some(result);
             record.finished_at = Some(now.to_string());
-            state.pending_offers.remove(&record.game_id);
+            // §5.5 rule 9/§12: termination clears any pending offer in
+            // the same transaction as the version bump.
+            record.pending_draw_offer = None;
             bump(record, now);
             Ok(CommandAck::CommandAccepted {
                 command_id: *command_id,
@@ -631,6 +691,27 @@ fn free_color(record: &GameRecord) -> Option<Color> {
     [Color::White, Color::Black]
         .into_iter()
         .find(|color| !record.seats.iter().any(|seat| seat.color == *color))
+}
+
+/// §12 write point for the pending draw offer: sets it on the record,
+/// enforcing the **offerer-is-seated** invariant — the transaction-level
+/// equivalent of the composite FK the durable adapters carry. Reached
+/// from the `apply_seated` prelude (which already seated the actor), so
+/// the rejection is defensive: an unseated actor never arrives here
+/// through `commit_transition`.
+fn set_pending_offer(
+    record: &mut GameRecord,
+    actor: PlayerId,
+    created_at_version: GameVersion,
+) -> Result<(), RepoError> {
+    if seat_of(record, actor).is_none() {
+        return Err(RepoError::Rejected(err::not_authorized("not_seated")));
+    }
+    record.pending_draw_offer = Some(PendingDrawOffer {
+        offerer_player_id: actor,
+        created_at_version,
+    });
+    Ok(())
 }
 
 fn check_version(record: &GameRecord, expected: GameVersion) -> Result<(), RepoError> {
@@ -755,15 +836,15 @@ fn draw_reason(rule: DrawClaimRule) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chess_models::{DrawRule, InvitationToken};
+    use chess_models::DrawRule;
     use futures::executor::block_on;
-    use rand::rngs::StdRng;
-    use rand::SeedableRng;
 
     const NOW: &str = "2026-01-01T00:00:00Z";
 
     fn repo() -> FakeGameRepository {
-        FakeGameRepository::with_fixed_clock(NOW)
+        // Deterministic clock **and** seeded RNG: repository-generated
+        // game ids and invitation tokens are reproducible.
+        FakeGameRepository::with_seeded_rng(NOW, 7)
     }
 
     fn player(n: u128) -> PlayerId {
@@ -774,25 +855,16 @@ mod tests {
         CommandId(Uuid::from_u128(n))
     }
 
-    /// A deterministic invitation token: its §9.6 wire form and digest.
-    fn issued(seed: u64) -> (InvitationToken, [u8; 32]) {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let token = tokens::generate(&mut rng);
-        (InvitationToken::new(token.wire.clone()), token.digest)
-    }
-
     fn create(
         repo: &FakeGameRepository,
         actor: PlayerId,
         cmd: CommandId,
         color: Color,
-        token: InvitationToken,
-    ) -> Result<GameRecord, RepoError> {
+    ) -> Result<CreatedGame, RepoError> {
         block_on(repo.create_game(CreateGameRequest {
             actor,
             command_id: cmd,
             color,
-            invitation_token: token,
         }))
     }
 
@@ -834,18 +906,18 @@ mod tests {
     }
 
     /// The standard fixture: creator White (v0), joiner Black (v1),
-    /// started (v2, `Active`).
+    /// started (v2, `Active`). The invitation token comes from the
+    /// repository-generated [CreatedGame] result (§11).
     fn active_game() -> (FakeGameRepository, GameId, InvitationToken) {
         let repo = repo();
-        let (token, _) = issued(7);
-        let record = create(&repo, player(1), command_id(1), Color::White, token.clone()).unwrap();
-        let game_id = record.game_id;
+        let created = create(&repo, player(1), command_id(1), Color::White).unwrap();
+        let game_id = created.record.game_id;
         commit(
             &repo,
             player(2),
             Command::JoinGame {
                 game_id,
-                invitation_token: token.clone(),
+                invitation_token: created.invitation_token.clone(),
                 command_id: command_id(2),
                 expected_version: GameVersion(0),
             },
@@ -861,15 +933,20 @@ mod tests {
             },
         )
         .unwrap();
-        (repo, game_id, token)
+        (repo, game_id, created.invitation_token)
     }
 
     #[test]
-    fn create_game_stores_the_token_digest_only() {
+    fn create_game_generates_identity_token_and_stores_digest_only() {
         let repo = repo();
-        let (token, digest) = issued(1);
-        let wire = token.as_str().to_string();
-        let record = create(&repo, player(1), command_id(1), Color::White, token).unwrap();
+        let created = create(&repo, player(1), command_id(1), Color::White).unwrap();
+        let record = created.record;
+        // Criterion 1: the repository generates the GameId and the
+        // invitation token — the caller supplied neither.
+        assert_ne!(record.game_id, GameId(Uuid::from_u128(0)));
+        let wire = created.invitation_token.as_str();
+        assert_eq!(wire.len(), 43);
+        let raw = tokens::parse_wire(wire).expect("generated token must parse");
         assert_eq!(record.version, GameVersion(0));
         assert_eq!(record.lifecycle_state, LifecycleState::WaitingForPlayers);
         assert_eq!(record.initial_fen, ChessGame::new().to_fen());
@@ -880,40 +957,48 @@ mod tests {
                 color: Color::White,
             }]
         );
-        assert_eq!(record.invitation_token_hash, digest);
+        // §7.3a/§9.6: the stored record carries the digest of the
+        // repository-generated token — never the plaintext.
+        assert_eq!(record.invitation_token_hash, tokens::digest_of(&raw));
         assert_eq!(record.invitation_token_encrypted, None);
         assert_eq!(record.result, None);
         assert_eq!(record.result_reason, None);
         assert_eq!(record.finished_at, None);
         assert_eq!(record.archived_at, None);
+        assert_eq!(record.pending_draw_offer, None);
         assert!(record.moves.is_empty());
         assert_eq!(record.created_at, NOW);
         assert_eq!(record.updated_at, NOW);
-        // §9.6/§7.3: the plaintext never reaches storage — not even in
-        // the Debug rendering of the record.
-        assert!(!format!("{record:?}").contains(&wire));
+        assert!(!format!("{record:?}").contains(wire));
         assert_eq!(load(&repo, record.game_id), record);
     }
 
     #[test]
     fn create_game_is_idempotent_per_actor_and_command() {
         let repo = repo();
-        let (token, _) = issued(2);
-        let first = create(&repo, player(1), command_id(5), Color::White, token.clone()).unwrap();
-        let second = create(&repo, player(1), command_id(5), Color::White, token).unwrap();
-        assert_eq!(first, second);
+        let first = create(&repo, player(1), command_id(5), Color::White).unwrap();
+        // Criterion 2 (§11 semantic replay): same key, same payload ⇒
+        // the original game identity **and the original token value**.
+        let replay = create(&repo, player(1), command_id(5), Color::White).unwrap();
+        assert_eq!(first, replay);
         // The idempotency key is (actor, command_id): a different actor
-        // with the same command id creates a different game (§8.8).
-        let other = create(&repo, player(9), command_id(5), Color::White, issued(3).0).unwrap();
-        assert_ne!(other.game_id, first.game_id);
+        // with the same command id creates a different game (§8.8), with
+        // its own repository-generated identity and token.
+        let other = create(&repo, player(9), command_id(5), Color::White).unwrap();
+        assert_ne!(other.record.game_id, first.record.game_id);
+        assert_ne!(other.invitation_token, first.invitation_token);
+        assert_ne!(
+            other.record.invitation_token_hash,
+            first.record.invitation_token_hash
+        );
     }
 
     #[test]
     fn create_game_conflicting_payload_is_rejected() {
         let repo = repo();
-        let (token, _) = issued(4);
-        create(&repo, player(1), command_id(6), Color::White, token.clone()).unwrap();
-        let rejection = create(&repo, player(1), command_id(6), Color::Black, token).unwrap_err();
+        create(&repo, player(1), command_id(6), Color::White).unwrap();
+        // Criterion 3: same key, different payload ⇒ DUPLICATE_COMMAND.
+        let rejection = create(&repo, player(1), command_id(6), Color::Black).unwrap_err();
         assert_eq!(
             rejection,
             RepoError::Rejected(err::duplicate_command("conflicting_payload"))
@@ -921,18 +1006,52 @@ mod tests {
     }
 
     #[test]
-    fn create_game_with_malformed_token_is_a_persistence_failure() {
+    fn plaintext_token_never_reaches_stored_representations() {
         let repo = repo();
-        let error = create(
+        let created = create(&repo, player(1), command_id(1), Color::White).unwrap();
+        let wire = created.invitation_token.as_str().to_string();
+        let game_id = created.record.game_id;
+        // Criterion 4: the plaintext exists only in the transient
+        // CreatedGame result — not in the record, not in the stored
+        // command rows, not in the idempotency row, not in any Debug
+        // (logging) rendering.
+        assert!(!format!("{:?}", created.record).contains(&wire));
+        assert!(!format!("{:?}", created).contains(&wire));
+        // Advance the game so stored command rows exist, then scan
+        // every stored representation.
+        commit(
+            &repo,
+            player(2),
+            Command::JoinGame {
+                game_id,
+                invitation_token: created.invitation_token.clone(),
+                command_id: command_id(2),
+                expected_version: GameVersion(0),
+            },
+        )
+        .unwrap();
+        commit(
             &repo,
             player(1),
-            command_id(7),
-            Color::White,
-            InvitationToken::new("not!a!wire"),
+            Command::StartGame {
+                game_id,
+                command_id: command_id(3),
+                expected_version: GameVersion(1),
+            },
         )
-        .unwrap_err();
-        assert!(matches!(error, RepoError::Persistence(_)));
-        assert_eq!(error.into_game_error(), err::persistence());
+        .unwrap();
+        commit(&repo, player(1), move_command(game_id, 4, 2, "e2e4")).unwrap();
+        let state = repo.lock();
+        for (key, stored) in &state.commands {
+            assert!(!format!("{stored:?}").contains(&wire), "leak via {key:?}");
+            assert!(
+                !matches!(stored.ack, CommandAck::GameCreated { .. }),
+                "GameCreated acks are never stored (§7.3b)"
+            );
+        }
+        for (key, stored) in &state.create_requests {
+            assert!(!format!("{stored:?}").contains(&wire), "leak via {key:?}");
+        }
     }
 
     #[test]
@@ -954,8 +1073,9 @@ mod tests {
     #[test]
     fn commit_rejects_nonmutating_and_creation_commands() {
         let repo = repo();
-        let (token, _) = issued(8);
-        let record = create(&repo, player(1), command_id(1), Color::White, token).unwrap();
+        let record = create(&repo, player(1), command_id(1), Color::White)
+            .unwrap()
+            .record;
         // Ping/RequestSync/CreateGame never reach commit_transition
         // (§7.2); reaching it with them is a contract violation, so the
         // fake rejects with INTERNAL_ERROR before any state is touched.
@@ -1110,15 +1230,8 @@ mod tests {
     #[test]
     fn start_game_requires_ready_and_cannot_repeat() {
         let repo = repo();
-        let (token, _) = issued(20);
-        let record = create(
-            &repo,
-            player(1),
-            command_id(20),
-            Color::White,
-            token.clone(),
-        )
-        .unwrap();
+        let created = create(&repo, player(1), command_id(20), Color::White).unwrap();
+        let record = created.record;
         let game_id = record.game_id;
         // WaitingForPlayers: StartGame is not_started.
         let error = commit(
@@ -1137,12 +1250,13 @@ mod tests {
         );
         // A wrong token fails indistinguishably (§9.6) and records
         // nothing.
+        let other = create(&repo, player(8), command_id(26), Color::Black).unwrap();
         let error = commit(
             &repo,
             player(2),
             Command::JoinGame {
                 game_id,
-                invitation_token: issued(21).0,
+                invitation_token: other.invitation_token,
                 command_id: command_id(22),
                 expected_version: GameVersion(0),
             },
@@ -1158,7 +1272,7 @@ mod tests {
             player(2),
             Command::JoinGame {
                 game_id,
-                invitation_token: token.clone(),
+                invitation_token: created.invitation_token.clone(),
                 command_id: command_id(23),
                 expected_version: GameVersion(0),
             },
@@ -1192,15 +1306,9 @@ mod tests {
     #[test]
     fn join_flow_seats_the_second_player_and_advances_to_ready() {
         let repo = repo();
-        let (token, _) = issued(30);
-        let record = create(
-            &repo,
-            player(1),
-            command_id(30),
-            Color::White,
-            token.clone(),
-        )
-        .unwrap();
+        let created = create(&repo, player(1), command_id(30), Color::White).unwrap();
+        let record = created.record;
+        let token = created.invitation_token;
         let game_id = record.game_id;
         let result = commit(
             &repo,
@@ -1246,15 +1354,9 @@ mod tests {
     #[test]
     fn join_token_failures_are_indistinguishable() {
         let repo = repo();
-        let (token, _) = issued(31);
-        let record = create(
-            &repo,
-            player(1),
-            command_id(31),
-            Color::White,
-            token.clone(),
-        )
-        .unwrap();
+        let created = create(&repo, player(1), command_id(31), Color::White).unwrap();
+        let record = created.record;
+        let token = created.invitation_token;
         let game_id = record.game_id;
         let join = |actor: PlayerId,
                     cmd: CommandId,
@@ -1284,15 +1386,9 @@ mod tests {
             invalid
         );
         // A valid token issued for another game.
-        let (other_token, _) = issued(32);
-        create(
-            &repo,
-            player(8),
-            command_id(33),
-            Color::Black,
-            other_token.clone(),
-        )
-        .unwrap();
+        let other_token = create(&repo, player(8), command_id(33), Color::Black)
+            .unwrap()
+            .invitation_token;
         assert_eq!(
             join(player(2), command_id(34), other_token, GameVersion(0)).unwrap_err(),
             invalid
@@ -1315,15 +1411,9 @@ mod tests {
     #[test]
     fn rejoin_by_a_seated_player_is_seat_taken() {
         let repo = repo();
-        let (token, _) = issued(38);
-        let record = create(
-            &repo,
-            player(1),
-            command_id(38),
-            Color::White,
-            token.clone(),
-        )
-        .unwrap();
+        let created = create(&repo, player(1), command_id(38), Color::White).unwrap();
+        let record = created.record;
+        let token = created.invitation_token;
         let game_id = record.game_id;
         let error = commit(
             &repo,
@@ -1345,8 +1435,9 @@ mod tests {
     #[test]
     fn cancel_game_flow_ends_the_game_as_cancelled() {
         let repo = repo();
-        let (token, _) = issued(40);
-        let record = create(&repo, player(1), command_id(40), Color::White, token).unwrap();
+        let record = create(&repo, player(1), command_id(40), Color::White)
+            .unwrap()
+            .record;
         let game_id = record.game_id;
         let result = commit(
             &repo,
@@ -1487,23 +1578,16 @@ mod tests {
     #[test]
     fn load_active_games_excludes_finished_games() {
         let repo = repo();
-        let (token, _) = issued(60);
-        let waiting = create(&repo, player(1), command_id(60), Color::White, token).unwrap();
+        let waiting = create(&repo, player(1), command_id(60), Color::White).unwrap();
         // A second game, joined and started (Active).
-        let (active_token, _) = issued(61);
-        let active = create(
-            &repo,
-            player(2),
-            command_id(61),
-            Color::Black,
-            active_token.clone(),
-        )
-        .unwrap();
+        let active = create(&repo, player(2), command_id(61), Color::Black).unwrap();
+        let active_game_id = active.record.game_id;
+        let active_token = active.invitation_token.clone();
         commit(
             &repo,
             player(1),
             Command::JoinGame {
-                game_id: active.game_id,
+                game_id: active_game_id,
                 invitation_token: active_token,
                 command_id: command_id(62),
                 expected_version: GameVersion(0),
@@ -1514,21 +1598,20 @@ mod tests {
             &repo,
             player(2),
             Command::StartGame {
-                game_id: active.game_id,
+                game_id: active_game_id,
                 command_id: command_id(63),
                 expected_version: GameVersion(1),
             },
         )
         .unwrap();
         // A third game, cancelled (Finished).
-        let (cancel_token, _) = issued(62);
-        let cancelled =
-            create(&repo, player(3), command_id(64), Color::White, cancel_token).unwrap();
+        let cancelled = create(&repo, player(3), command_id(64), Color::White).unwrap();
+        let cancelled_game_id = cancelled.record.game_id;
         commit(
             &repo,
             player(3),
             Command::CancelGame {
-                game_id: cancelled.game_id,
+                game_id: cancelled_game_id,
                 command_id: command_id(65),
                 expected_version: GameVersion(0),
             },
@@ -1537,14 +1620,14 @@ mod tests {
         let active_records = block_on(repo.load_active_games()).unwrap();
         let ids: Vec<GameId> = active_records.iter().map(|record| record.game_id).collect();
         assert_eq!(ids.len(), 2);
-        assert!(ids.contains(&waiting.game_id));
-        assert!(ids.contains(&active.game_id));
+        assert!(ids.contains(&waiting.record.game_id));
+        assert!(ids.contains(&active_game_id));
         // Deterministic order: sorted by game id.
         let mut sorted = ids.clone();
         sorted.sort();
         assert_eq!(ids, sorted);
         // The finished game is still retrievable via load_game.
-        let record = load(&repo, cancelled.game_id);
+        let record = load(&repo, cancelled_game_id);
         assert_eq!(record.lifecycle_state, LifecycleState::Finished);
     }
 
@@ -1663,6 +1746,15 @@ mod tests {
             error,
             RepoError::Rejected(err::draw_offer_not_pending("offer_already_pending"))
         );
+        // §12: the offer is durable record state — offerer player(1),
+        // created at the version immediately before the bump (v2).
+        assert_eq!(
+            load(&repo, game_id).pending_draw_offer,
+            Some(PendingDrawOffer {
+                offerer_player_id: player(1),
+                created_at_version: GameVersion(2),
+            })
+        );
         // Only the opponent may respond.
         let error = commit(
             &repo,
@@ -1694,6 +1786,8 @@ mod tests {
         let record = load(&repo, game_id);
         assert_eq!(record.version, GameVersion(4));
         assert_eq!(record.lifecycle_state, LifecycleState::Active);
+        // The rejection cleared the offer in the same transaction.
+        assert_eq!(record.pending_draw_offer, None);
         // Re-offer, then accept: Finished/Draw at v6.
         commit(
             &repo,
@@ -1705,6 +1799,13 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(
+            load(&repo, game_id).pending_draw_offer,
+            Some(PendingDrawOffer {
+                offerer_player_id: player(1),
+                created_at_version: GameVersion(4),
+            })
+        );
         commit(
             &repo,
             player(2),
@@ -1721,6 +1822,8 @@ mod tests {
         assert_eq!(record.lifecycle_state, LifecycleState::Finished);
         assert_eq!(record.result, Some(GameResult::Draw));
         assert_eq!(record.finished_at, Some(NOW.to_string()));
+        // The accepted response cleared the offer too.
+        assert_eq!(record.pending_draw_offer, None);
     }
 
     #[test]
@@ -1739,6 +1842,7 @@ mod tests {
         // §5.5: an offer does not block play — any accepted move clears
         // the pending offer (here: the offerer's own next move).
         commit(&repo, player(1), move_command(game_id, 97, 3, "e2e4")).unwrap();
+        assert_eq!(load(&repo, game_id).pending_draw_offer, None);
         // Responding after the clearing move fails.
         let error = commit(
             &repo,
@@ -1796,6 +1900,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&repo, game_id).version, GameVersion(4));
+        // The withdrawal cleared the offer in the same transaction.
+        assert_eq!(load(&repo, game_id).pending_draw_offer, None);
         // Nothing left to cancel.
         let error = commit(
             &repo,
@@ -1816,8 +1922,9 @@ mod tests {
     #[test]
     fn draw_commands_require_an_active_game() {
         let repo = repo();
-        let (token, _) = issued(103);
-        let record = create(&repo, player(1), command_id(103), Color::White, token).unwrap();
+        let record = create(&repo, player(1), command_id(103), Color::White)
+            .unwrap()
+            .record;
         let game_id = record.game_id;
         let error = commit(
             &repo,
@@ -1866,5 +1973,239 @@ mod tests {
             .expect("move command recorded");
         assert_eq!(move_row.resulting_version, GameVersion(3));
         assert_eq!(move_row.resulting_version, ack_version(&move_row.ack));
+    }
+
+    #[test]
+    fn pending_draw_offer_is_persisted_and_reconstructed() {
+        let (repo, game_id, _) = active_game();
+        commit(
+            &repo,
+            player(2),
+            Command::OfferDraw {
+                game_id,
+                command_id: command_id(120),
+                expected_version: GameVersion(2),
+            },
+        )
+        .unwrap();
+        // Criterion 5: the offer survives load_game — offerer player(2),
+        // created at the version immediately before the bump (v2).
+        let record = load(&repo, game_id);
+        assert_eq!(record.version, GameVersion(3));
+        assert_eq!(
+            record.pending_draw_offer,
+            Some(PendingDrawOffer {
+                offerer_player_id: player(2),
+                created_at_version: GameVersion(2),
+            })
+        );
+        // Criterion 5: load_active_games reconstructs it too.
+        let active = block_on(repo.load_active_games()).unwrap();
+        let stored = active
+            .iter()
+            .find(|row| row.game_id == game_id)
+            .expect("active game listed");
+        assert_eq!(stored.pending_draw_offer, record.pending_draw_offer);
+    }
+
+    #[test]
+    fn offer_offerer_is_always_seated() {
+        let (repo, game_id, _) = active_game();
+        // Criterion 6: an unseated actor can never offer a draw — the
+        // apply_seated prelude rejects them before any write.
+        let error = commit(
+            &repo,
+            player(9),
+            Command::OfferDraw {
+                game_id,
+                command_id: command_id(121),
+                expected_version: GameVersion(2),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            RepoError::Rejected(err::not_authorized("not_seated"))
+        );
+        assert_eq!(load(&repo, game_id).pending_draw_offer, None);
+        // The write point enforces the invariant itself — the fake's
+        // stand-in for the composite FK the durable adapters carry.
+        let mut record = load(&repo, game_id);
+        let version = record.version;
+        let rejection = set_pending_offer(&mut record, player(9), version).unwrap_err();
+        assert_eq!(
+            rejection,
+            RepoError::Rejected(err::not_authorized("not_seated"))
+        );
+        assert_eq!(record.pending_draw_offer, None);
+    }
+
+    #[test]
+    fn pending_offer_set_and_clear_are_atomic_with_version_and_command_record() {
+        let (repo, game_id, _) = active_game();
+        // Criterion 7: setting the offer bumps the version and records
+        // the accepted command in the same transaction.
+        commit(
+            &repo,
+            player(1),
+            Command::OfferDraw {
+                game_id,
+                command_id: command_id(122),
+                expected_version: GameVersion(2),
+            },
+        )
+        .unwrap();
+        let record = load(&repo, game_id);
+        assert_eq!(record.version, GameVersion(3));
+        assert_eq!(
+            record.pending_draw_offer,
+            Some(PendingDrawOffer {
+                offerer_player_id: player(1),
+                created_at_version: GameVersion(2),
+            })
+        );
+        let state = repo.lock();
+        let row = state
+            .commands
+            .get(&(game_id, player(1), command_id(122)))
+            .expect("OfferDraw command recorded");
+        assert_eq!(row.resulting_version, GameVersion(3));
+        assert_eq!(
+            row.ack,
+            CommandAck::CommandAccepted {
+                command_id: command_id(122),
+                version: GameVersion(3),
+            }
+        );
+        drop(state);
+        // Clearing by withdrawal is atomic the same way.
+        commit(
+            &repo,
+            player(1),
+            Command::CancelDrawOffer {
+                game_id,
+                command_id: command_id(123),
+                expected_version: GameVersion(3),
+            },
+        )
+        .unwrap();
+        let record = load(&repo, game_id);
+        assert_eq!(record.version, GameVersion(4));
+        assert_eq!(record.pending_draw_offer, None);
+        let state = repo.lock();
+        let row = state
+            .commands
+            .get(&(game_id, player(1), command_id(123)))
+            .expect("CancelDrawOffer command recorded");
+        assert_eq!(row.resulting_version, GameVersion(4));
+    }
+
+    #[test]
+    fn granted_draw_claim_clears_the_pending_offer() {
+        let (repo, game_id, _) = active_game();
+        for (index, uci) in KNIGHT_CYCLE.iter().chain(KNIGHT_CYCLE.iter()).enumerate() {
+            let actor = if index % 2 == 0 { player(1) } else { player(2) };
+            commit(
+                &repo,
+                actor,
+                move_command(game_id, 130 + index as u128, 2 + index as u64, uci),
+            )
+            .unwrap();
+        }
+        assert_eq!(load(&repo, game_id).version, GameVersion(10));
+        // A pending offer exists at claim time.
+        commit(
+            &repo,
+            player(1),
+            Command::OfferDraw {
+                game_id,
+                command_id: command_id(138),
+                expected_version: GameVersion(10),
+            },
+        )
+        .unwrap();
+        assert!(load(&repo, game_id).pending_draw_offer.is_some());
+        let result = commit(
+            &repo,
+            player(1),
+            Command::ClaimDraw {
+                game_id,
+                command_id: command_id(139),
+                expected_version: GameVersion(11),
+                rule: DrawRule::ThreefoldRepetition,
+            },
+        )
+        .unwrap();
+        let CommitResult::Committed { version, ack } = result else {
+            panic!("expected a committed transition");
+        };
+        assert_eq!(version, GameVersion(12));
+        assert!(matches!(ack, CommandAck::DrawClaimResult { .. }));
+        let record = load(&repo, game_id);
+        assert_eq!(record.lifecycle_state, LifecycleState::Finished);
+        assert_eq!(record.result, Some(GameResult::Draw));
+        // §12: no stale offer survives the terminal transition — the
+        // granted ClaimDraw arm clears it in the same transaction.
+        assert_eq!(record.pending_draw_offer, None);
+    }
+
+    #[test]
+    fn resign_clears_the_pending_offer() {
+        let (repo, game_id, _) = active_game();
+        commit(
+            &repo,
+            player(1),
+            Command::OfferDraw {
+                game_id,
+                command_id: command_id(140),
+                expected_version: GameVersion(2),
+            },
+        )
+        .unwrap();
+        commit(
+            &repo,
+            player(1),
+            Command::Resign {
+                game_id,
+                command_id: command_id(141),
+                expected_version: GameVersion(3),
+            },
+        )
+        .unwrap();
+        let record = load(&repo, game_id);
+        assert_eq!(record.lifecycle_state, LifecycleState::Finished);
+        assert_eq!(record.result, Some(GameResult::BlackWin));
+        // §12: termination by resignation clears the offer too.
+        assert_eq!(record.pending_draw_offer, None);
+    }
+
+    #[test]
+    fn second_handle_over_shared_state_reconstructs_pending_offer() {
+        let (repo, game_id, _) = active_game();
+        commit(
+            &repo,
+            player(1),
+            Command::OfferDraw {
+                game_id,
+                command_id: command_id(142),
+                expected_version: GameVersion(2),
+            },
+        )
+        .unwrap();
+        // Criterion 8: a second handle over the shared in-memory state
+        // reconstructs the pending offer through load_game — the fake's
+        // stand-in for "recovered from durable storage". This is shared
+        // test state, NOT restart durability (P3-M3.2/M3.3 limitation).
+        let handle = repo.shared_handle();
+        let record = block_on(handle.load_game(game_id))
+            .unwrap()
+            .expect("game present");
+        assert_eq!(
+            record.pending_draw_offer,
+            Some(PendingDrawOffer {
+                offerer_player_id: player(1),
+                created_at_version: GameVersion(2),
+            })
+        );
     }
 }

@@ -37,7 +37,11 @@
 //! # Scope (P3-M3.1)
 //!
 //! This milestone lands the trait and its transaction types plus the
-//! test-only in-memory fake ([fake]). Deliberately **not** here: SQLx,
+//! test-only in-memory fake ([fake]). P3-M3.1b aligned the boundary with
+//! ADR-0005 rev. 4 §11/§12: `create_game` generates the [GameId] and the
+//! invitation token itself and returns both in the transient [CreatedGame]
+//! result, and the pending draw offer is durable state on [GameRecord].
+//! Deliberately **not** here: SQLx,
 //! PostgreSQL, the file adapter, AES-GCM token recovery envelopes (§8.8 —
 //! the fake stores `invitation_token_encrypted: None`), durable `ack_payload`
 //! JSON envelopes (§7.3b), `list_open_games`/`GameSummary` (deferred to P4,
@@ -67,14 +71,13 @@ use crate::registry::CommandAck;
 /// without a [Command] (a `CreateGame` command carries no `game_id`, and
 /// the repository generates it — §8.8 step 5).
 ///
-/// The [invitation_token](CreateGameRequest::invitation_token) is the
-/// caller-issued token **by value** (the redacting
-/// [InvitationToken](chess_models::InvitationToken) type): the repository
-/// computes the §9.6 SHA-256 digest and stores **only** the digest
-/// (`games.invitation_token_hash`, §7.3a). The plaintext never reaches
-/// storage. The wire form must parse under the §9.6 token contract
-/// (`tokens::parse_wire`); a failure is a caller bug, surfaced as a
-/// persistence-class error, never as a client fault.
+/// Command identity and semantic creation parameters **only** (ADR-0005
+/// rev. 4 §11): the caller supplies neither the [GameId] nor the
+/// invitation token. The repository generates both **inside** the
+/// creation transaction and returns the plaintext token exactly once,
+/// transiently, in the [CreatedGame] result; the stored record carries
+/// only the §9.6 digest (`games.invitation_token_hash`, §7.3a) and, for
+/// the durable adapters, the §8.8 encrypted recovery envelope.
 pub struct CreateGameRequest {
     /// The authenticated principal (§9.4 — never from the payload). The
     /// `create_requests` idempotency key is `(actor, command_id)` (§8.8).
@@ -84,8 +87,33 @@ pub struct CreateGameRequest {
     /// The creator's chosen color (§4.2; omitted color means White at the
     /// transport boundary).
     pub color: Color,
-    /// The freshly issued invitation token (§9.6), held by value; only its
-    /// digest is stored.
+}
+
+/// The recoverable creation result of `create_game` (ADR-0005 rev. 4 §11,
+/// multiplayer.md §7.2).
+///
+/// Owned by the **game-server repository boundary** — not a
+/// `chess-models` type — and carries the **plaintext** invitation token
+/// exactly once, transiently: the [record](CreatedGame::record) carries
+/// only the §7.3a digest, the registry maps this result to
+/// `CommandAck::GameCreated` for the creator's single delivery, and a
+/// same-key/same-payload replay returns the **original** token value
+/// (§11 semantic replay — within the same repository instance's supported
+/// lifetime for the in-memory fake; after a restart only the durable
+/// adapters can recover it from the §8.8 envelope).
+///
+/// Security invariant: it derives **no** `Serialize`/`Deserialize` — the
+/// token must never reach persistent serialization, logs, snapshots, or
+/// events (§5/§9.6 plaintext rule). The redacting
+/// [InvitationToken](chess_models::InvitationToken) keeps even accidental
+/// `Debug`/`Display` formatting safe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedGame {
+    /// The persisted game record — digest-only token fields, never the
+    /// plaintext.
+    pub record: GameRecord,
+    /// The freshly generated (or, on semantic replay, the original)
+    /// invitation token (§9.6), held by value; transient memory only.
     pub invitation_token: InvitationToken,
 }
 
@@ -207,21 +235,25 @@ impl From<GameError> for RepoError {
 /// **Not object-safe** — RPITIT methods return an unnamed future (see
 /// module docs). Use generic bounds, not `dyn`.
 pub trait GameRepository: Send + Sync {
-    /// The §8.8 `CreateGame` transaction as one atomic unit: the
-    /// `create_requests` idempotency lookup (§8.8 steps 2–3), token digest
-    /// computation, and the atomic insert of the game row, the creator
-    /// seat, and the idempotency record (§8.8 step 6).
+    /// The §8.8 `CreateGame` transaction as one atomic unit (ADR-0005
+    /// rev. 4 §11): the `create_requests` idempotency lookup (§8.8 steps
+    /// 2–3), the repository's **own** [GameId] + invitation-token
+    /// generation, the §9.6 digest computation, and the atomic insert of
+    /// the game row, the creator seat, and the idempotency record (§8.8
+    /// step 6).
     ///
-    /// Same `(actor, command_id)` with the same payload ⇒ the existing
-    /// record is returned unchanged (the semantic replay of §8.8 — the
-    /// caller reconstructs the `GameCreated` ack from the record plus the
-    /// request it already holds; the ack itself is never stored, §7.3b).
-    /// A different payload under the same key ⇒ `DUPLICATE_COMMAND`
-    /// (`conflicting_payload`).
+    /// Same `(actor, command_id)` with the same payload ⇒ semantic replay:
+    /// the **original** game identity **and the original token value** are
+    /// returned — within the same repository instance's supported lifetime
+    /// for the in-memory fake, and after a restart for the durable adapters
+    /// (recovered from the §8.8 encrypted envelope; P3-M3.2/M3.3). The
+    /// caller reconstructs the `GameCreated` ack from the [CreatedGame]
+    /// result; the ack itself is never stored (§7.3b). A different payload
+    /// under the same key ⇒ `DUPLICATE_COMMAND` (`conflicting_payload`).
     fn create_game(
         &self,
         request: CreateGameRequest,
-    ) -> impl std::future::Future<Output = Result<GameRecord, RepoError>> + Send;
+    ) -> impl std::future::Future<Output = Result<CreatedGame, RepoError>> + Send;
 
     /// Load one game's record, or `None` when no game exists (§7.2).
     fn load_game(

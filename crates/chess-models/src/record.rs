@@ -19,6 +19,7 @@
 //! | `games.archived_at`     | [archived_at](GameRecord::archived_at)    |
 //! | `games.invitation_token_hash` | [invitation_token_hash](GameRecord::invitation_token_hash) |
 //! | `games.invitation_token_encrypted` | [invitation_token_encrypted](GameRecord::invitation_token_encrypted) |
+//! | `games.pending_draw_offer_player_id` + `games.pending_draw_offer_created_at_version` | [pending_draw_offer](GameRecord::pending_draw_offer) |
 //! | `game_players` rows     | [seats](GameRecord::seats)                |
 //! | `game_moves` rows       | [moves](GameRecord::moves)                |
 //!
@@ -54,7 +55,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::game::{GameResult, LifecycleState, PlayerSeat};
+use crate::game::{GameResult, LifecycleState, PendingDrawOffer, PlayerSeat};
 use crate::id::{GameId, GameVersion};
 
 /// One persisted move row (§7.3 `game_moves`).
@@ -114,6 +115,19 @@ pub struct GameRecord {
     /// the in-memory fake leaves it `None` and documents the limitation.
     /// The plaintext token is never stored, in any form.
     pub invitation_token_encrypted: Option<Vec<u8>>,
+    /// §7.3 `games.pending_draw_offer_player_id` +
+    /// `games.pending_draw_offer_created_at_version` (ADR-0005 rev. 4 §12):
+    /// the **durable** pending draw offer. Both storage columns are set or
+    /// null together; when `Some`, the offerer is a seated player.
+    /// [created_at_version](PendingDrawOffer::created_at_version) is the
+    /// game version **immediately before** the accepted `OfferDraw`
+    /// transition incremented the version (§5.5 rule 8), and the offer is
+    /// cleared in the **same transaction** as every transition that
+    /// clears it — each bumping the version and recording its command
+    /// atomically (§5.5 rules 3/5/6/9), so no stale offer ever survives.
+    /// `load_game` and `load_active_games` reconstruct it like every other
+    /// field.
+    pub pending_draw_offer: Option<PendingDrawOffer>,
     /// The §7.3 `game_moves` rows in ply order — the authoritative move
     /// history (§7.5).
     pub moves: Vec<GameMove>,
