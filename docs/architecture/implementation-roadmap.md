@@ -752,7 +752,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     carries no `pending_draw_offer` field (§12). Correction is scoped to
     **M3.1b** below; M3.1 is **not accepted** until M3.1b passes review.
   - **M3.1b — Contract Conformance Corrections (new — Round 49; acceptance
-    criteria reconciled Round 50; NOT authorized).** Scope — narrow
+    criteria reconciled Rounds 50–51; NOT authorized).** Scope — narrow
     corrections of the delivered P3-M3.1 code to the ADR-0005 rev. 4
     contract, nothing else:
     **(a) CreateGame generation and recoverable creation result (§11):**
@@ -791,12 +791,14 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     migrations or SQL, no registry rewiring, no transport/proto changes,
     no new dependencies, no encryption implementation (the fake exercises
     no AES-GCM envelope and no key-recovery configuration — durable-adapter
-    concerns). Acceptance (Round 50 — fake-repository evidence only):
+    concerns). Acceptance (Round 50, narrowed Round 51 — fake-repository
+    evidence only):
     deterministic fake-backed unit tests prove
     1. repository-generated `GameId` and invitation token (`CreatedGame`);
     2. same-key/same-payload replay returns the **original** semantic
        creation result and the **original token value**, within the
-       fake's supported in-memory lifetime;
+       **same repository instance's** supported in-memory lifetime
+       (single-instance semantic replay; no second handle involved);
     3. same-key/different-payload ⇒ `DUPLICATE_COMMAND`;
     4. no plaintext token in `GameRecord`, the fake's stored
        record/command representations, logs, or snapshots;
@@ -805,13 +807,17 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     6. offerer-is-seated validation;
     7. atomic pending-offer set/clear with the corresponding version bump
        and accepted-command record;
-    8. a **simulated reload** where a second repository handle reads the
-       **explicitly shared in-memory backing state** and reconstructs the
-       identical creation result / pending-offer state — this proves the
-       repository's reconstruction logic over shared test state and is
-       **not** a process-restart durability claim; real restart
-       durability is proven in M3.2/M3.3 (§12.1 real-PG matrix; file
-       adapter, §7.7) and integrated in M3.5.
+    8. pending-offer reconstruction via repository-handle reconstruction
+       over shared test state: a second repository handle reading the
+       **explicitly shared in-memory backing state** reconstructs the
+       identical **pending-offer** state. This proves the repository's
+       pending-offer reconstruction logic over shared test state — it is
+       **not** a process-restart durability claim, and it must not be
+       read as proving or requiring original-token recovery through a
+       second fake handle: original-token recovery across an actual
+       restart is durable-adapter acceptance evidence of **M3.2/M3.3**
+       (§12.1 real-PG matrix; file adapter, §7.7), integrated in
+       **M3.5**.
     Workspace `cargo fmt`/`clippy`/`test` green. **Gate: requires
     explicit owner authorization after Round 49 review; M3.2 is gated on
     M3.1b review.**
@@ -841,7 +847,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   - **M3.3 — File adapter + restart recovery.** Scope: per-game documents,
     the CreateGame idempotency index with ordered writes + orphan
     quarantine (D-8), corruption quarantine, `load_active_games` startup
-    reconstruction (§7.5).     Exclusions: no PG work, no multi-process
+    reconstruction (§7.5). Exclusions: no PG work, no multi-process
     claims. Acceptance: file-adapter restart/crash-window tests green;
     token-envelope tests shared with M3.2 (round-trip, layout validation,
     AAD/tag verification failures, fail-closed key configuration) pass on

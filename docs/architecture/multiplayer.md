@@ -3040,9 +3040,20 @@ persistence contract, and all lifecycle/draw-offer version semantics are
 
 **Token-recovery scope (Round 50 correction).** The pre-Rev. 4 statement
 "No architecture-level change to the token-recovery contract is proposed"
-is superseded — it described the pre-Rev. 4 world, where callers supplied
-the invitation token and there was nothing to recover. Two distinct things
-must not be conflated:
+is superseded — but the pre-Rev. 4 architecture was **not** without token
+recovery, and Round 49 did not invent it: **before rev. 4**, the existing
+architecture already specified durable encrypted invitation-token recovery
+and CreateGame idempotency (§8.8/§9.6; the D-6 `GameCreated`
+reconstruction path); however, invitation-token generation was outside the
+repository boundary, and the repository API did not own generation and
+return of the token-bearing creation result. **After rev. 4**, the
+repository generates both the `GameId` and the invitation token, returns a
+transient `CreatedGame` result, and owns recovery of the original
+token-bearing creation result on same-key/same-payload retries — including
+after a restart, via the durable encrypted envelope — while the registry
+constructs the external `GameCreated` acknowledgement. Round 49 changed
+repository-API ownership and responsibility; the cryptographic contract is
+unchanged. Two distinct things must not be conflated:
 
 - **The cryptographic token contract is unchanged.** The 256-bit random
   token (§9.6), hash-only verification storage, the AES-256-GCM recovery
