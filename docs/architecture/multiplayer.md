@@ -3,10 +3,10 @@
 > Status: **Proposed — rev. 9 (Stage 3.0 P3-M3 persistence design
 > finalization)** (awaiting owner approval of the architecture as a whole;
 > the seven §14 owner decisions were **approved 2026-12-14**; ADR-0003 rev.
-> 3, ADR-0006 rev. 4, ADR-0009 rev. 2, and §14A D-1/D-2/D-4/D-5 were
-> **approved 2026-12-15**; §14A D-3 and the new D-6…D-10 are **proposed**;
-> **no implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; Stage 2.9 amendments within rev. 8: 2026-12-15)
+> 3, ADR-0006 rev. 4, ADR-0009 rev. 2, ADR-0005 rev. 3, and §14A D-1…D-10
+> were **approved 2026-12-15**; **no implementation authorized by this
+> document**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -102,7 +102,8 @@ transaction ownership** (`commit_transition` owns the full §8.2 sequence;
 P4 — D-9), and **raw payload-hash storage** (`BYTEA(32)` in both
 `game_commands` and `create_requests`; file adapter stores lowercase hex;
 the canonicalization is unchanged — D-10). ADR-0005 is revised to rev. 3
-(Proposed) to conform. The §9.6/§8.8 **invitation-token contract is
+(Proposed at design time; **Approved 2026-12-15**, round 45) to conform. The
+§9.6/§8.8 **invitation-token contract is
 preserved verbatim** — no architecture-level change to the approved token-
 recovery design is proposed. Dependency selection (SQL driver, async trait,
 AES-GCM crate, CI PostgreSQL provisioning) is an **implementation choice**
@@ -113,8 +114,9 @@ Sections: §1 scope & authority · §2 crate boundaries · §3 topology · §4
 protocol · §5 lifecycle & application behavior · §6 sync · §7 persistence ·
 §8 transactions & idempotency · §9 auth · §10 errors · §11 deployment ·
 §12 testing · §13 exclusions · §14 owner decisions (approved 2026-12-14) ·
-§14A owner decisions (Stage 2.5 — D-1/D-2/D-4/D-5 approved 2026-12-15,
-D-3 proposed; Stage 3.0 — D-6…D-10 proposed) · §15 revision history.
+§14A owner decisions (Stage 2.5 — D-1/D-2/D-4/D-5 approved 2026-12-15;
+D-3 approved 2026-12-15; Stage 3.0 — D-6…D-10 approved 2026-12-15) ·
+§15 revision history.
 
 ---
 
@@ -129,7 +131,7 @@ D-3 proposed; Stage 3.0 — D-6…D-10 proposed) · §15 revision history.
 | AuthN/AuthZ abstraction | ADR-0009 rev. 2 + this doc §9 |
 | Game lifecycle, draw-offer policy, application outcomes | this doc §5 |
 | Snapshot/event synchronization | this doc §6 |
-| Persistence schema, invariants, retention | **this doc §7–§8 (authoritative)**; ADR-0005 rev. 3 conforms (Proposed — it defers to this document where they differ) |
+| Persistence schema, invariants, retention | **this doc §7–§8 (authoritative)**; ADR-0005 rev. 3 conforms (**Approved 2026-12-15** — it defers to this document where they differ) |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
 | Milestone sequencing & owner gates | implementation-roadmap.md rev. 9 (Stage 3.0: reference updated from rev. 8) |
@@ -175,6 +177,14 @@ owner-approved (ref `0a3ddab`); D-3 remains **proposed**. Stage 3.0 added
 D-6…D-10, all **proposed**. The historical rev. 5–7 notes above record the
 status at the time they were written and do not contradict this update.
 
+**Status update (2026-12-15, Round 45):** §14A **D-3** and **D-6…D-10** were
+owner-approved 2026-12-15, together with **ADR-0005 rev. 3** (documentation
+only). All §14A decisions D-1…D-10 are now approved; the overall document
+architecture remains **Proposed** pending separate owner approval, and no
+implementation is authorized by these approvals (the roadmap P3-M3 gate
+still applies). The historical notes above record the status at the time
+they were written.
+
 ---
 
 ## 2. Crate boundaries and dependency graph
@@ -189,11 +199,11 @@ Four crates participate in Phase 2. `chess-core` already exists (Phase 1);
 | `chess-protocol` | `.proto` definitions, prost-generated types, `ClientMessage`/`ServerMessage` envelopes, protocol version types | none | prost, serde | chess rules, DB types, Dioxus |
 | `game-server` | Orchestration: chess-core integration, model↔core↔protocol conversions, command processing, lifecycle/draw-offer application state, persistence abstraction + adapters, WebSocket transport, snapshot sync, `security` module (auth abstraction) | chess-core, chess-models, chess-protocol | axum, tokio, sqlx (PG), serde, uuid, prost consumers | Nothing beyond its remit; **all FEN/UCI/SAN conversions live here** |
 
-> **Proposed type placements (D-3 — not yet approved):** `GameRecord`
+> **Type placements (D-3 — approved 2026-12-15):** `GameRecord`
 > (persistence read-model DTO, first consumer **P3-M3**) and `GameSummary`
 > (lobby DTO, first consumer **P4**) in `chess-models`, and `ConnectionId`
 > (transport/session concern, first consumer **P4**) in `game-server`, are
-> **proposed under §14A D-3 and remain pending owner approval**. They are
+> **owner-approved under §14A D-3 (2026-12-15)**. They are
 > deliberately not listed as established crate responsibilities above; no
 > such type exists in source yet. See §7.2 and §14A D-3.
 
@@ -976,7 +986,7 @@ maps to the §10 taxonomy: persistence failures ⇒ `INTERNAL_ERROR`
 (§8.2/§8.4), not as opaque repository errors. Domain models
 (`chess-models`) are kept separate from any DB row types inside the
 adapters; `GameRecord` is a `chess-models` type per §14A D-3
-(**proposed**). With durable persistence the in-memory `GameRegistry`
+(**approved 2026-12-15**). With durable persistence the in-memory `GameRegistry`
 becomes a **post-commit
 projection/cache**, rebuilt from the repository at startup (§7.7 restart
 recovery) — it is no longer the authoritative store.
@@ -2389,18 +2399,18 @@ documentation contradictions.
 
 ---
 
-## 14A. Owner decisions (Stage 2.5: D-1/D-2/D-4/D-5 approved 2026-12-15; D-3 proposed; Stage 3.0: D-6…D-10 proposed)
+## 14A. Owner decisions (Stage 2.5: D-1/D-2/D-4/D-5 approved 2026-12-15; D-3 approved 2026-12-15; Stage 3.0: D-6…D-10 approved 2026-12-15)
 
 Added by the Stage 2.5 documentation reconciliation. These resolve the
 outstanding protocol design gaps identified between the rev. 4 contract and
 the P3-M1 implementation. **D-1, D-2, D-4, and D-5 are owner-approved
-(2026-12-15, commit ref `0a3ddab`); D-3 remains proposed.** D-6…D-10 were
-added by the Stage 3.0 P3-M3 persistence design finalization and are all
-**proposed**. They complement §14 (the seven 2026-12-14 owner-approved
-decisions); approving any of them does not approve this document or any ADR
-as a whole, approving D-1/D-2/D-4/D-5 does not approve ADR-0005 or D-3, and
-no approval here authorizes P3-M3 implementation (the roadmap P3-M3 entry
-remains the gate).
+(2026-12-15, commit ref `0a3ddab`). **D-3 was owner-approved 2026-12-15**
+(round 45). D-6…D-10 were added by the Stage 3.0 P3-M3 persistence design
+finalization and were **owner-approved 2026-12-15** (round 45), together
+with ADR-0005 rev. 3. All of §14A D-1…D-10 are now approved. They complement
+§14 (the seven 2026-12-14 owner-approved decisions); approving any of them
+does not approve this document or any ADR as a whole, and **no approval here
+authorizes P3-M3 implementation** (the roadmap P3-M3 entry remains the gate).
 
 ### D-1. Cancellation command (`CancelGame`)
 
@@ -2529,7 +2539,7 @@ remains the gate).
 
 - **Current state:** `chess-models/src/lib.rs` documents these three types as
   "deliberately deferred" without milestone or ownership assignments.
-- **Proposed resolution:**
+- **Resolution (approved 2026-12-15):**
   - `GameSummary` — **`chess-models`** (application DTO); needed by the P4
     lobby (listing a game's public state without full move history). Not
     needed at P3-M2/P3-M3; its repository method (`list_open_games`) is
@@ -2546,11 +2556,12 @@ remains the gate).
 - **Affected documents / criteria:** this doc §2 (crate table), §7.2
   (Stage 3.0), roadmap P3-M3 (`GameRecord`) and P4 (`GameSummary`), ADR-0003
   §deferred-types note at its next revision.
-- **Approval status:** **proposed** (recorded to close the deferred-types
-  question). **Recommendation: adopt** as assigned — each type's first
-  consumer milestone decides its owning crate; `ConnectionId` is transport-
-  scoped by definition. Approval of D-3 does not approve ADR-0005 rev. 3,
-  D-6…D-10, or this document.
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (round 45), as assigned: each type's first consumer milestone decides its
+  owning crate; `ConnectionId` is transport-scoped by definition. D-3 was
+  approved together with ADR-0005 rev. 3 and D-6…D-10; approval of any of
+  them does not approve this document as a whole or authorize P3-M3
+  implementation.
 
 ### D-4. Protocol-version negotiation
 
@@ -2625,7 +2636,7 @@ remains the gate).
   wire representation, the "hash-only persistence" wording that conflicted
   with the P3-M2 "no persistence" exclusion, expiry semantics, and the
   failed-assignment/concurrency test matrix were all unspecified.
-- **Proposed resolution (bounded P3-M2 scope):**
+- **Resolution (approved 2026-12-15; bounded P3-M2 scope):**
   - **Entropy:** ≥128 bits CSPRNG floor (contract, §9.6); **recommend 256
     bits** for issuance (no documented constraint justifies the floor); the
     §9.6 hashing contract (Stage 2.6) specifies **32 random bytes (256
@@ -2711,7 +2722,7 @@ remains the gate).
   an existing game — and P3-M2 acks (`MoveAccepted`, `DrawClaimResult`,
   `CommandAccepted`) carry reconstructed data (SAN, FEN, draw reason) that a
   minimal column set could not reproduce.
-- **Proposed resolution (§7.3b):** add `game_commands.ack_payload TEXT NOT
+- **Resolution (approved 2026-12-15; §7.3b):** add `game_commands.ack_payload TEXT NOT
   NULL` holding a **versioned JSON envelope** (`{"v": 1, …}`) serialized
   from the full accepted `CommandAck`. Rules: strict deserialization;
   unknown version ⇒ fail closed (`INTERNAL_ERROR`/`persistence`); the ack's
@@ -2732,7 +2743,9 @@ remains the gate).
   version discriminator keeps future ack-shape changes forward-compatible.
 - **Blocks P3-M3:** yes — the replay path cannot be implemented without a
   stored-ack representation.
-- **Approval status:** **proposed** (Stage 3.0).
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (round 45), together with ADR-0005 rev. 3. No implementation is authorized
+  by this approval; P3-M3 remains gated by the roadmap entry.
 
 ### D-7. Rejected-command policy (Stage 3.0)
 
@@ -2741,7 +2754,7 @@ remains the gate).
   commands were persisted and replayable — which contradicts the P3-M2
   implementation (`RecordedCommand` records **accepted** commands only) and
   the §8.2 sequence (rejections return `Error`, never a stored ack).
-- **Proposed resolution (§7.3c):** **remove** `outcome` and `error_code`.
+- **Resolution (approved 2026-12-15; §7.3c):** **remove** `outcome` and `error_code`.
   Every recorded row is an accepted/processed command; a retried ordinary
   rejection is re-validated against current state (not persisted, not
   permanently replayable); accepted no-ops are persisted with the unchanged
@@ -2758,14 +2771,16 @@ remains the gate).
   exactly match P3-M2; a future rejection-replay feature is an additive
   decision, not a migration back.
 - **Blocks P3-M3:** yes — the migration shape depends on this choice.
-- **Approval status:** **proposed** (Stage 3.0).
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (round 45), together with ADR-0005 rev. 3. No implementation is authorized
+  by this approval; P3-M3 remains gated by the roadmap entry.
 
 ### D-8. File-adapter CreateGame idempotency (Stage 3.0)
 
 - **Current state:** §7.7 specified per-game documents but left CreateGame
   idempotency (a `create_requests` record with **no** `game_id` at receipt
   time) and post-restart token recovery unimplemented for the file adapter.
-- **Proposed resolution (§7.7):** add an index entry at
+- **Resolution (approved 2026-12-15; §7.7):** add an index entry at
   `<data>/create_requests/<player_id>/<command_id>.json` mirroring the
   `create_requests` row (payload hash as lowercase hex, `game_id`,
   timestamp); creation runs under a per-`(player_id, command_id)` mutex:
@@ -2789,7 +2804,9 @@ remains the gate).
   orphan-file risk (crash window) with a documented, safe quarantine path;
   lookup stays O(1) by key.
 - **Blocks P3-M3:** yes — restart-recovery acceptance requires it.
-- **Approval status:** **proposed** (Stage 3.0).
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (round 45), together with ADR-0005 rev. 3. No implementation is authorized
+  by this approval; P3-M3 remains gated by the roadmap entry.
 
 ### D-9. Repository transaction ownership and method boundaries (Stage 3.0)
 
@@ -2798,7 +2815,7 @@ remains the gate).
   owns the state-dependent checks — leaving open the (incorrect) reading
   that the registry could validate against stale pre-lock state and record
   command results separately.
-- **Proposed resolution (§7.2):** the **repository owns the complete
+- **Resolution (approved 2026-12-15; §7.2):** the **repository owns the complete
   state-dependent transaction**: `commit_transition` executes the full §8.2
   sequence (idempotency lookups, row lock, membership/lifecycle/legality/
   expected-version checks against the locked row, atomic persistence of
@@ -2819,7 +2836,9 @@ remains the gate).
   sequence lives in SQL); the registry loses authoritative-store status (it
   already documents this direction); P4 lobby work is untouched by P3-M3.
 - **Blocks P3-M3:** yes — the trait shape is the P3-M3.1 deliverable.
-- **Approval status:** **proposed** (Stage 3.0).
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (round 45), together with ADR-0005 rev. 3. No implementation is authorized
+  by this approval; P3-M3 remains gated by the roadmap entry.
 
 ### D-10. Raw payload-hash storage (Stage 3.0)
 
@@ -2827,7 +2846,7 @@ remains the gate).
   `create_requests.payload_hash` were `TEXT` with no encoding pinned, while
   `invitation_token_hash` was pinned to raw 32-byte `BYTEA` (Stage 2.8) —
   an inconsistency with no security meaning either way.
-- **Proposed resolution (§7.3a):** both columns become **`BYTEA NOT NULL
+- **Resolution (approved 2026-12-15; §7.3a):** both columns become **`BYTEA NOT NULL
   CHECK (octet_length = 32)`** holding the raw canonical SHA-256 digest
   (existing `conv::payload_hash` canonicalization **unchanged** — only the
   storage representation moves). File adapter: lowercase hex (64 chars);
@@ -2841,7 +2860,9 @@ remains the gate).
   JSON gains a defined hex encoding; zero change to hashing behavior or
   duplicate-detection semantics.
 - **Blocks P3-M3:** yes — the migration depends on the column type.
-- **Approval status:** **proposed** (Stage 3.0).
+- **Approval status:** **approved** — owner decision recorded 2026-12-15
+  (round 45), together with ADR-0005 rev. 3. No implementation is authorized
+  by this approval; P3-M3 remains gated by the roadmap entry.
 
 **No architecture-level change to the token-recovery contract is proposed.**
 The §9.6 token contract and §8.8 envelope/key lifecycle (approved via D-5)
@@ -3047,3 +3068,12 @@ key provisioning, or fail-closed behavior.
   bump. Decision statuses unchanged (D-1/D-2/D-4/D-5 approved; ADR-0005
   rev. 3, D-3, D-6…D-10 proposed); no technical contract or
   implementation changed. Round history: review-notes.md round 43.)*
+  *(**Round 45 owner-approval record, 2026-12-15 — within rev. 9:** the owner
+  approved **ADR-0005 rev. 3** together with §14A **D-3** and **D-6…D-10**
+  (documentation only). Recorded here and in ADR-0005, the implementation
+  roadmap (P3-M3 gate/dependencies/M3.0/approval list), and review-notes
+  round 45. All §14A decisions D-1…D-10 are now approved. No technical
+  substance of D-3 or D-6…D-10 changed; the overall document architecture
+  remains **Proposed** pending separate owner approval, and **no
+  implementation is authorized** — the roadmap P3-M3 gate still applies.
+  Round history: review-notes.md round 45.)*

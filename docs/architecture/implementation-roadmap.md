@@ -6,9 +6,11 @@
 > repository abstraction → PostgreSQL adapter + migrations → file adapter +
 > restart recovery → registry integration → integration/concurrency/failure/
 > recovery acceptance); dependencies updated to **ADR-0005 rev. 3 approval**
-> plus the proposed §14A decisions **D-6…D-10** (durable ack representation,
+> plus the §14A decisions **D-6…D-10** (durable ack representation,
 > rejected-command policy, file-adapter CreateGame idempotency, repository
-> transaction ownership, raw payload-hash storage); real-PostgreSQL
+> transaction ownership, raw payload-hash storage — all **owner-approved
+> 2026-12-15**, round 45, together with ADR-0005 rev. 3 and D-3);
+> real-PostgreSQL
 > integration testing pinned as a P3-M3 acceptance requirement (multiplayer.
 > md §12.1); no milestone is authorized by the design stage — builds on
 > rev. 8 (Stage 2.8 invitation-recovery cryptography and idempotency-
@@ -206,7 +208,7 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > Contract: [multiplayer.md](multiplayer.md) **rev. 9** (authoritative;
 > Stage 3.0 P3-M3 persistence design finalization — rev. 4's owner-approved
 > decisions are preserved in its §14/§15; §14A proposals updated in place,
-> D-6…D-10 added as proposed). Milestone IDs `P3-M1…P3-M4` are the
+> D-6…D-10 added — all §14A decisions approved 2026-12-15, round 45). Milestone IDs `P3-M1…P3-M4` are the
 > canonical server-milestone labels already referenced by multiplayer.md
 > (§4.6, §9.5, §12.1) and by ADR-0005 / ADR-0009; see
 > [Milestone mapping](#milestone-mapping-rev-2--rev-3) for how the rev. 2
@@ -244,9 +246,10 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > protoc pinned in `docs/protobuf-build.md`; CI protobuf-check job in
 > `.github/workflows/ci.yml`. `GameSummary`, `GameRecord`, and
 > `ConnectionId` are deferred (no contract-fixed shape — the Stage 2.5
-> reconciliation assigns ownership **as a proposal**: `GameSummary`/
+> reconciliation assigns ownership, **approved as §14A D-3 on 2026-12-15**:
+> `GameSummary`/
 > `GameRecord` → `chess-models` at P4/P3-M3, `ConnectionId` →
-> `game-server`; §14A D-3 remains **proposed / unapproved**);
+> `game-server`; round 45);
 > the §5.1/§5.3 `CancelGame` documentation inconsistency is flagged for
 > P3-M2 (resolved via §14A D-1 — **approved 2026-12-15**, ref `0a3ddab`;
 > landed at P3-M2).
@@ -396,7 +399,8 @@ game online from two browsers, with reconnect. P5–P8 extend it.
       fields only (additive 1.0 → 1.1 minor bump).
 - **Dependencies:** P3-M1; **ADR-0009 rev. 2 approved 2026-12-15** (commit
   ref `0a3ddab`; this milestone's gate is now closed) and §14A D-1/D-2/D-4/D-5
-  **approved 2026-12-15** (same commit ref; D-3 remains proposed). ADR-0003
+  **approved 2026-12-15** (same commit ref; D-3 **approved 2026-12-15**,
+  round 45). ADR-0003
   rev. 3 / ADR-0006 rev. 4 were **Approved 2026-12-14** (carried from P3-M1).
   The real auth provider is **not** required at this milestone (§9.5,
   owner-approved decision #1). No Redis or other persistence mechanism is
@@ -466,10 +470,13 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 ### P3-M3 — Persistence (PostgreSQL + file adapter)
 
-> **Gate (Stage 3.0):** P3-M3 is **not authorized** by the design stage.
-> Before any code lands, the owner must approve ADR-0005 **rev. 3** (still
-> **Proposed**) and the proposed §14A decisions **D-6…D-10** (each blocks
-> P3-M3 per its entry; D-3's `GameRecord` placement is also load-bearing).
+> **Gate (Stage 3.0, updated Round 45):** P3-M3 is **not authorized** by the
+> design stage, and this documentation update does **not** authorize
+> implementation either. The design-stage approvals — ADR-0005 **rev. 3** and
+> §14A decisions **D-6…D-10** (each blocks P3-M3 per its entry; D-3's
+> `GameRecord` placement is also load-bearing) — were **owner-approved
+> 2026-12-15** (round 45); the approval deliverable (M3.0) is complete, but
+> starting P3-M3 code still requires **separate owner authorization**.
 > SQL-driver/tooling, async-trait, AES-GCM crate, and CI PostgreSQL
 > provisioning are **implementation choices** for these milestones (AGENTS.
 > md dependency-evaluation rule), not owner decisions.
@@ -557,14 +564,17 @@ game online from two browsers, with reconnect. P5–P8 extend it.
    record or the ciphertext — redemption validity and recovery retention
    are distinct; PG test
    policy §12.1.
-- **Dependencies:** P3-M2; **ADR-0005 rev. 3 approval** (still **Proposed**)
-  and owner approval of the proposed §14A decisions **D-6…D-10** (durable
+- **Dependencies:** P3-M2; **ADR-0005 rev. 3 approval** and owner approval of
+  the §14A decisions **D-6…D-10** (durable
   ack representation, rejected-command policy, file-adapter CreateGame
   idempotency, repository transaction ownership/method boundaries, raw
-  payload-hash storage — all proposed; D-3 `GameRecord` placement is also
-  load-bearing). Approval of ADR-0009 / D-1 / D-2 / D-4 / D-5 does **not**
-  imply approval of ADR-0005 or D-3. **No milestone below is authorized by
-  the Stage 3.0 design work.**
+  payload-hash storage — all **owner-approved 2026-12-15**, round 45;
+  D-3 `GameRecord` placement is also load-bearing and approved the same
+  day). Approval of ADR-0009 / D-1 / D-2 / D-4 / D-5 did **not** imply
+  approval of ADR-0005 or D-3; the 2026-12-15 round-45 approval covers
+  ADR-0005 rev. 3, D-3, and D-6…D-10 as a package. **No milestone below is
+  authorized by the Stage 3.0 design work or by the round-45 approval —
+  P3-M3 implementation still requires separate owner authorization.**
 - **Acceptance:** §12 rows 3, 6 green: transaction atomicity (any
   mid-transaction failure ⇒ no rows visible, no broadcast, no accepted
   ack — §8.5); seat uniqueness; idempotency-key replay returns the stored
@@ -631,10 +641,14 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 - **Milestone breakdown (Stage 3.0 proposal — nothing below is authorized
   until the P3-M3 gate above clears):**
-  - **M3.0 — Design & contract approval.** Scope: owner approval of ADR-0005
+  - **M3.0 — Design & contract approval (complete, 2026-12-15).** Scope:
+    owner approval of ADR-0005
     rev. 3 + D-6…D-10 (+ D-3 type placement); this roadmap rev. 9 P3-M3
-    entry. Exclusions: no code, no schemas, no dependencies. Deliverable:
-    approved decisions. **Gate: P3-M3 blocked until this completes.**
+    entry. **Deliverable met: owner-approved 2026-12-15 (review-notes round
+    45)** — recorded in ADR-0005, multiplayer.md §14A, and this roadmap.
+    Exclusions: no code, no schemas, no dependencies. **Gate: P3-M3
+    implementation (M3.1+) still requires separate owner authorization;
+    the approvals alone do not start it.**
   - **M3.1 — Persistence types + repository abstraction.** Scope:
     `GameRecord` (chess-models, D-3), `Transition`/`CommitResult`/
     `RepoError`, the four-method `GameRepository` trait (§7.2), §10 error
@@ -875,39 +889,46 @@ acceptance criteria.
   (`prompts/02-phase-execution.md`).
 - **Owner-approval gate (all phases):** no phase or milestone — including
   P2, P4, P7, and P8 — starts without explicit project-owner approval;
-   the rev. 8 architecture documents as a whole remain Proposed / pending
-   owner approval (Stage 2.8 updated the references from rev. 7; no status
-   changed). The seven Phase 2 owner decisions in multiplayer.md §14
+   the rev. 9 architecture documents as a whole remain Proposed / pending
+   owner approval (no status changed at Round 45). The seven Phase 2 owner
+   decisions in multiplayer.md §14
   were **approved 2026-12-14** (recorded in this roadmap rev. 4 and the
   ADR revisions below); that approval covers the decisions, **not** the
   ADRs or the documents themselves. Separately, **ADR-0003 rev. 3 and
   ADR-0006 rev. 4 were explicitly approved 2026-12-14** (round 21),
    satisfying the P3-M1 architecture-decision gate. The Stage 2.5 proposals
-   in multiplayer.md §14A (D-1…D-5) are **not** owner-approved and do not
-   gate any milestone — they refine P3-M2 scope and become binding there
-    only with owner approval (Stage 2.6 updated D-2/D-4/D-5 in place with
-    the ack contract, event envelope, first-frame ordering, and bearer
-    token semantics; Stage 2.7 amended D-5 in place with the §8.8
-    recovery-column note and reconciled the §9.6 bearer wording; still
-    proposed).
+   in multiplayer.md §14A (D-1…D-5) became binding **only with owner
+   approval**: D-1/D-2/D-4/D-5 were **approved 2026-12-15** (ref
+   `0a3ddab`; Stages 2.6/2.7 had updated D-2/D-4/D-5 in place with the ack
+   contract, event envelope, first-frame ordering, and bearer token
+   semantics, and amended D-5 with the §8.8 recovery-column note), and D-3
+   was **approved 2026-12-15** (round 45). The Stage 3.0 additions D-6…D-10
+   were likewise **approved 2026-12-15** (round 45), together with ADR-0005
+   rev. 3. These approvals cover the decisions and ADR-0005 rev. 3 — **not**
+   the overall documents, and **not** P3-M3 implementation, which still
+   requires separate owner authorization.
 - Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
   time); **P1** required the ADR-0002 library decision specifically;
   **P3** requires, per milestone: M1 — ADR-0003 rev. 3 + ADR-0006 rev. 4
   (**both Approved 2026-12-14** — gate satisfied);
    M2 — ADR-0009 rev. 2 (+ ADR-0003 rev. 3 / ADR-0006 rev. 4 carried);
-   M3 — ADR-0005 rev. 3 **and** the proposed §14A decisions D-6…D-10
-   (Stage 3.0 gate; D-3 `GameRecord` placement load-bearing); M4 — ADR-0001;
+   M3 — ADR-0005 rev. 3 **and** the §14A decisions D-6…D-10
+   (**both approved 2026-12-15**, round 45 — design-approval gate
+   satisfied; D-3 `GameRecord` placement load-bearing and approved the same
+   day; implementation still requires separate owner authorization); M4 — ADR-0001;
    **P3-M4 production readiness**
    additionally requires the resolved real auth provider (owner-approved
    decision #1, multiplayer.md §9.5/§14, ADR-0009) **and** the operational
    limits of owner-approved decision #7 (§11.1); **P5** requires the
     provider-selection decision (§14 decision #1 — deferral approved,
     selection open); **P6** requires the ADR-0008 engine decision
-    specifically. Current ADR statuses (2026-12-15): 0002, 0003 (rev. 3),
-    0006 (rev. 4), 0007, and 0009 (rev. 2) **Approved**; 0001, 0004, 0005
-    (rev. 3 — Stage 3.0), 0008 **Proposed**; §14A D-1/D-2/D-4/D-5 approved
-    2026-12-15, D-3 and D-6…D-10 proposed — recorded in review-notes
-    round 41 (round 21 for the earlier decision-approval snapshot; round
+    specifically. Current ADR statuses (2026-12-15, Round 45): 0002, 0003
+    (rev. 3), 0005 (rev. 3), 0006 (rev. 4), 0007, and 0009 (rev. 2)
+    **Approved**; 0001, 0004, 0008 **Proposed**; §14A D-1…D-10 **all
+    approved 2026-12-15** (D-1/D-2/D-4/D-5 ref `0a3ddab`; D-3 and D-6…D-10
+    round 45) — recorded in review-notes
+    round 45 (round 41 for the earlier snapshot; round 21 for the earlier
+    decision-approval snapshot; round
     12 for the 2026-12-13 snapshot; Stage 2.5 confirmed the same set, no
     status changed). No
    licensing or engine decision may be assumed from earlier documents.
@@ -949,4 +970,4 @@ already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
 | 6 | 2026-12-14 | Stage 2.6 — protocol-contract consistency review (multiplayer.md rev. 6): P3-M2 scope/acceptance updated with the unified ack contract (every accepted command acks exactly once with `command_id` + post-transition `version`; `GameCreated`/`DrawClaimResult` gain both fields, `MoveApplied` payload `version` reserved; rejection ⇒ `Error`; replay ⇒ stored ack — §4.4), the `GameEvent` envelope identity (outer `game_id` + `version`; payloads carry actor/transition fields only; fan-out assembles the envelope — §4.2/§6.4), bearer invitation redemption + hashing contract (32 random bytes, URL-safe base64 without padding, SHA-256 over the raw decoded bytes with the `"chess.invitation-token.v1"` prefix, no slow password hash — §9.6/§14A D-5), and the first-frame validation sequence (undecodable frame ⇒ close with no `Error`; absent version ⇒ major 0; major mismatch terminal; minor mismatch accepted; pre-`ConnectionReady` frame processed — §4.5 rules 6–7/§14A D-4); §14A D-2/D-4/D-5 updated in place in multiplayer.md — all still proposed; contract references updated to multiplayer.md rev. 6; P3-M1 gate note extended. Status unchanged: Proposed / pending owner approval. |
 | 7 | 2026-12-15 | Stage 2.7 — CreateGame idempotency and state-transition consistency review (multiplayer.md rev. 7): P3-M2 scope/acceptance add the CreateGame idempotency path (in-memory `create_requests` map keyed by `(player_id, command_id)`, recovery-only encrypted token element, byte-for-byte ack replay without re-issuance — multiplayer.md §8.8), the draw-decline transition (decline clears `pending_draw_offer`, version +1, `DrawOfferResponded { accepted: false }`, stored-ack retry — §5.5 rule 9), and terminal-move delivery (`MoveApplied` followed by the authoritative `Snapshot` at the same version; snapshot is the sole authoritative source of `result`; no client-side finalization — §4.4/§6.2/§6.4); P3-M3 scope/acceptance add the `create_requests` table, the `invitation_token_hash` + recovery-only `invitation_token_encrypted` columns (AES-256-GCM, server-managed data key, never plaintext), and create-replay recovery testing incl. after restart (§7.3/§8.8); §9.6 bearer-wording residue (rev. 5 "not the one being seated" clause) marked superseded and the domain-separation wording corrected (cross-domain-confusion resistance; collision resistance remains a SHA-256 property); §14A D-5 amended in place (recovery column), still proposed; stale `§8.2 steps 3, 6` references corrected to steps 3, 5; contract references updated to multiplayer.md rev. 7. Status unchanged: Proposed / pending owner approval. |
 | 8 | 2026-12-15 | Stage 2.8 — invitation-recovery cryptography and idempotency-contract finalization (multiplayer.md rev. 8): P3-M3 scope/acceptance pin the AES-256-GCM encryption envelope for `games.invitation_token_encrypted` (61-byte `BYTEA` = 1-byte key version ‖ 12-byte CSPRNG nonce (96 bits) ‖ 32-byte ciphertext ‖ 16-byte tag; AAD binds the ciphertext to `game_id` + creator `player_id` + `command_id` + key-version byte, reconstructed at decryption, not stored) and the key lifecycle (externally provisioned via config/secret store, stable across restarts, never silently replaced at startup, fail-closed on missing/invalid key when durable recovery is enabled, never in the database or logs, backup/recovery an operator responsibility, rotation deferred but envelope-ready; honest boundary — AES-GCM does not protect against compromise of both the database and the key; single-instance deployment); the `invitation_token_hash` representation pinned as PostgreSQL `BYTEA NOT NULL CHECK (octet_length = 32)` (raw SHA-256 output at rest) with the explicit §9.6 verification procedure (decode URL-safe base64 → 32-byte length check → prefixed SHA-256 → constant-time fixed-size compare → raw token never stored/logged); the rev. 7 "byte-for-byte" ack-replay wording replaced everywhere by the **semantic replay** contract (identical `command_id`, creation `version = 0`, `game_id`, and original `invitation_token` value; serialized bytes not guaranteed; outer `request_id` reflects the current request) — wire-byte replay evaluated and rejected (multiplayer.md §8.8 alternative 4); new P3-M3 acceptance item: encryption-envelope tests (layout round-trip, tag/AAD failure ⇒ recovery error not re-issuance, fail-closed key config). P3-M2 remains in-memory; P3-M3 owns durable encrypted-token recovery and the PostgreSQL schema — milestone boundaries unchanged. Contract references updated to multiplayer.md rev. 8. Status unchanged: Proposed / pending owner approval. *(**Stage 2.9 amendments, 2026-12-15 — within rev. 8:** AAD creator-identity reconstruction pinned to `create_requests.player_id` with fail-closed consistency checks and a byte-for-byte AAD-identity requirement (multiplayer.md §8.8; P3-M3 scope/acceptance); encrypted-token retention coordinated with the `create_requests` idempotency record and the semantic-replay guarantee, redemption validity distinguished from recovery retention (multiplayer.md §7.3/§7.8/§8.8; P3-M3 scope/acceptance); `BYTEA(32)` notation corrected to the normative §7.3 DDL reference; stale rev. 7 live references updated to rev. 8. Documents remain at rev. 8; status unchanged. Round history: review-notes.md round 28.)* |
-| 9 | 2026-12-15 | Stage 3.0 — P3-M3 persistence design finalization (multiplayer.md rev. 9, documentation only): P3-M3 restructured into the gated milestone breakdown **M3.0–M3.5** (design/contract approval → persistence types + repository abstraction → PostgreSQL adapter + migrations → file adapter + restart recovery → registry integration → integration/concurrency/failure/recovery acceptance), each with scope, exclusions, dependencies, acceptance, deliverables, and a stop-and-review gate — **no milestone is authorized by this design stage**; dependencies updated from "ADR-0005 rev. 2 approval" to **ADR-0005 rev. 3 approval** plus the proposed §14A decisions **D-6…D-10** (durable ack representation — versioned-JSON `game_commands.ack_payload`, accepted no-ops record the unchanged version, `GameCreated` never stored; rejected-command policy — `outcome`/`error_code` removed, recorded rows = accepted/processed commands, P3-M2 parity; file-adapter CreateGame idempotency — `<data>/create_requests/<player_id>/<command_id>.json` index, ordered writes, orphan quarantine; repository transaction ownership — the adapter owns the full §8.2 sequence, `record_command_result` removed, `list_open_games`/`GameSummary` deferred to P4; raw payload-hash storage — `BYTEA(32)` in both tables, file adapter lowercase hex, canonicalization unchanged) and D-3 `GameRecord` placement; the P3-M3 scope/acceptance updated to the rev. 9 §7.3 columns and §7.2 four-method trait; **real-PostgreSQL integration testing pinned as a P3-M3 acceptance requirement** (§12.1 — CI provisioning is an implementation choice the milestone must specify; mocks never prove PG locking/transaction semantics); SQL-driver/async-trait/AES-GCM-crate selection explicitly classified as an implementation choice, not an owner decision; the §9.6/§8.8 invitation-token contract is preserved verbatim (no architecture-level token-recovery change is proposed); approval-gate list and ADR status snapshot updated (0009 rev. 2 / D-1 / D-2 / D-4 / D-5 Approved 2026-12-15; 0005 rev. 3, D-3, D-6…D-10 Proposed); contract references updated to multiplayer.md rev. 9. Status unchanged: Proposed / pending owner approval. Round history: review-notes.md round 41. |
+| 9 | 2026-12-15 | Stage 3.0 — P3-M3 persistence design finalization (multiplayer.md rev. 9, documentation only): P3-M3 restructured into the gated milestone breakdown **M3.0–M3.5** (design/contract approval → persistence types + repository abstraction → PostgreSQL adapter + migrations → file adapter + restart recovery → registry integration → integration/concurrency/failure/recovery acceptance), each with scope, exclusions, dependencies, acceptance, deliverables, and a stop-and-review gate — **no milestone is authorized by this design stage**; dependencies updated from "ADR-0005 rev. 2 approval" to **ADR-0005 rev. 3 approval** plus the proposed §14A decisions **D-6…D-10** (durable ack representation — versioned-JSON `game_commands.ack_payload`, accepted no-ops record the unchanged version, `GameCreated` never stored; rejected-command policy — `outcome`/`error_code` removed, recorded rows = accepted/processed commands, P3-M2 parity; file-adapter CreateGame idempotency — `<data>/create_requests/<player_id>/<command_id>.json` index, ordered writes, orphan quarantine; repository transaction ownership — the adapter owns the full §8.2 sequence, `record_command_result` removed, `list_open_games`/`GameSummary` deferred to P4; raw payload-hash storage — `BYTEA(32)` in both tables, file adapter lowercase hex, canonicalization unchanged) and D-3 `GameRecord` placement; the P3-M3 scope/acceptance updated to the rev. 9 §7.3 columns and §7.2 four-method trait; **real-PostgreSQL integration testing pinned as a P3-M3 acceptance requirement** (§12.1 — CI provisioning is an implementation choice the milestone must specify; mocks never prove PG locking/transaction semantics); SQL-driver/async-trait/AES-GCM-crate selection explicitly classified as an implementation choice, not an owner decision; the §9.6/§8.8 invitation-token contract is preserved verbatim (no architecture-level token-recovery change is proposed); approval-gate list and ADR status snapshot updated (0009 rev. 2 / D-1 / D-2 / D-4 / D-5 Approved 2026-12-15; 0005 rev. 3, D-3, D-6…D-10 Proposed); contract references updated to multiplayer.md rev. 9. Status unchanged: Proposed / pending owner approval. Round history: review-notes.md round 41. *(**Round 45 owner-approval record, 2026-12-15 — within rev. 9:** the owner approved **ADR-0005 rev. 3** together with §14A **D-3** and **D-6…D-10** (documentation only). Recorded in ADR-0005, multiplayer.md (§14A + §15), and this roadmap (P3-M3 gate, dependencies, M3.0 marked complete, owner-approval gate, approval-gate list, ADR status snapshot). All §14A decisions D-1…D-10 are now approved. **P3-M3 implementation remains unauthorized** — the milestone still requires separate owner authorization; the overall multiplayer architecture and this roadmap remain **Proposed**. No technical substance of ADR-0005 rev. 3 or D-3/D-6…D-10 changed; no code, dependencies, migrations, schemas, or `.proto` files touched. Round history: review-notes.md round 45.)* |

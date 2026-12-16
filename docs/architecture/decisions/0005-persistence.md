@@ -1,7 +1,8 @@
 # ADR-0005 — Persistence: PostgreSQL Authoritative; File Adapter Dev/Test Only; No Redis
 
-- **Status:** Proposed — Pending Owner Approval (rev. 3: P3-M3 persistence
-  design finalization; documentation only — no implementation authorized)
+- **Status:** **Approved** (rev. 3: P3-M3 persistence design finalization;
+  owner-approved 2026-12-15 — documentation only, no implementation
+  authorized; the roadmap P3-M3 entry remains the implementation gate)
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
@@ -12,10 +13,12 @@
   Stage 2.7–2.9 schema elements (`create_requests`, token columns, §8.8
   envelope) into the normative text and resolves the design-review blockers
   B1–B6 recorded in the P3-M3 design review (review-notes round 41). The
-  elements below that are **not** yet owner-approved are explicitly marked
-  and correspond to §14A proposals **D-6, D-7, D-8, D-9, D-10** — approval of
-  this ADR, of ADR-0009, or of D-1/D-2/D-4/D-5 does **not** imply approval of
-  any of them.
+  elements that correspond to §14A decisions **D-6, D-7, D-8, D-9, D-10**
+  were marked *proposed* at rev. 3 design time; they were **owner-approved
+  on 2026-12-15** together with this ADR (review-notes round 45), and the
+  *proposed* markers in the text below are historical. Approval of this ADR
+  does not authorize implementation — the milestone gate is the roadmap
+  P3-M3 entry, which still requires separate owner authorization.
 
 ## Context
 
@@ -49,7 +52,7 @@ consolidation landed at rev. 3) supersedes the rev. 1 model:
 
 ## Decision
 
-### 1. Repository abstraction in `game-server` (proposed — D-9)
+### 1. Repository abstraction in `game-server` (approved — D-9)
 
 ```text
 trait GameRepository: Send + Sync {
@@ -64,7 +67,7 @@ trait GameRepository: Send + Sync {
 }
 ```
 
-**Transaction ownership (normative intent — D-9, proposed).** The
+**Transaction ownership (normative intent — D-9, approved 2026-12-15).** The
 repository owns the **complete** state-dependent transaction. All
 state-dependent checks — membership/authorization, lifecycle preconditions,
 legality, expected-version — execute **inside** the adapter's transaction
@@ -91,7 +94,7 @@ as opaque repository errors.
 Async trait (`async-trait` or AFIT — implementation choice); domain/session
 code depends only on the trait. Domain models (`chess-models`) are kept
 separate from any DB row types inside the adapters; `GameRecord` is a
-`chess-models` type per §14A D-3 (proposed). Both adapters implement the
+`chess-models` type per §14A D-3 (approved 2026-12-15). Both adapters implement the
 same trait; session logic never learns which adapter is active. With
 durable persistence the in-memory `GameRegistry` becomes a **post-commit
 projection/cache** rebuilt from the repository at startup (§7.7 restart
@@ -102,15 +105,15 @@ recovery) — it is no longer the authoritative store.
 **Five tables** — `games`, `game_players`, `game_moves`, `game_commands`,
 `create_requests` — with the exact DDL, constraints, and invariant-
 enforcement table in `multiplayer.md` §7.3–§7.4 (rev. 9), which is
-authoritative. Summary of the rev. 9 changes folded in here (all marked in
-§14A as proposed):
+authoritative. Summary of the rev. 9 changes folded in here (each corresponds
+to a §14A decision owner-approved on 2026-12-15 — round 45):
 
 | Change | Decision |
 |---|---|
-| `game_commands.payload_hash` is `BYTEA NOT NULL CHECK (octet_length = 32)` (raw digest at rest; file adapter stores lowercase hex), matching `invitation_token_hash`'s representation; `create_requests.payload_hash` likewise | D-10 (proposed) |
-| `game_commands` drops `outcome` and `error_code`; every recorded row is an **accepted/processed** command (P3-M2 parity: `RecordedCommand` records accepted commands only; ordinary rejections are re-validated, never permanently replayable) | D-7 (proposed) |
-| `game_commands.resulting_version` becomes `BIGINT NOT NULL CHECK (>= 0)` — accepted no-op commands (e.g. a processed-but-not-granted draw claim) record the **unchanged** current version, so the ack's `version` always equals `resulting_version` | D-6/D-7 (proposed) |
-| `game_commands.ack_payload TEXT NOT NULL` — a **versioned JSON envelope** (`{"v":1, …}`) serialized from the full accepted `CommandAck`; the §8.2 replay path reconstructs the stored ack from it; strict decoding, unknown version ⇒ fail closed | D-6 (proposed) |
+| `game_commands.payload_hash` is `BYTEA NOT NULL CHECK (octet_length = 32)` (raw digest at rest; file adapter stores lowercase hex), matching `invitation_token_hash`'s representation; `create_requests.payload_hash` likewise | D-10 (approved) |
+| `game_commands` drops `outcome` and `error_code`; every recorded row is an **accepted/processed** command (P3-M2 parity: `RecordedCommand` records accepted commands only; ordinary rejections are re-validated, never permanently replayable) | D-7 (approved) |
+| `game_commands.resulting_version` becomes `BIGINT NOT NULL CHECK (>= 0)` — accepted no-op commands (e.g. a processed-but-not-granted draw claim) record the **unchanged** current version, so the ack's `version` always equals `resulting_version` | D-6/D-7 (approved) |
+| `game_commands.ack_payload TEXT NOT NULL` — a **versioned JSON envelope** (`{"v":1, …}`) serialized from the full accepted `CommandAck`; the §8.2 replay path reconstructs the stored ack from it; strict decoding, unknown version ⇒ fail closed | D-6 (approved) |
 
 Enforcement model (unchanged from `multiplayer.md` §7.4, restated):
 `Finished ⇔ result` `CHECK`; unique seats; `UNIQUE (game_id, ply)`;
@@ -154,7 +157,7 @@ stored ack payload contains a token.
   unique constraints; the in-memory milestone (P3-M2) uses a process-local
   per-game keyed mutex instead (§8.7) — neither uses distributed locks.
 
-### 3. Durable ack representation (proposed — D-6)
+### 3. Durable ack representation (approved — D-6)
 
 The idempotency contract (§4.4) requires a same-payload retry to return the
 **stored result** — the original accepted ack — before *and* after a restart.
@@ -187,7 +190,7 @@ row itself:
   (c) not persisting acks and re-running the command — rejected: a replay
   must return the *original* result, not a newly computed one.
 
-### 4. Rejected-command policy (proposed — D-7)
+### 4. Rejected-command policy (approved — D-7)
 
 **Rev. 3 removes `outcome` and `error_code` from `game_commands`.** The
 recorded-command store keeps P3-M2 parity (`registry/state.rs`
@@ -249,7 +252,7 @@ persistence design is auditable against it:
 The file adapter **reuses the same AES-256-GCM envelope**; it never stores
 the plaintext token, and its dev/test status does not relax the contract.
 
-### 6. Payload-hash representation (proposed — D-10)
+### 6. Payload-hash representation (approved — D-10)
 
 `game_commands.payload_hash` and `create_requests.payload_hash` are
 **`BYTEA NOT NULL CHECK (octet_length = 32)`** holding the raw 32-byte
@@ -267,7 +270,7 @@ canonical SHA-256 digest, consistent with `invitation_token_hash`:
   detection — **not** a security comparison, so constant-time comparison is
   not required (unlike the token-digest check, §5).
 
-### 7. File adapter (dev/test only) — CreateGame idempotency (proposed — D-8)
+### 7. File adapter (dev/test only) — CreateGame idempotency (approved — D-8)
 
 - **Layout:** one JSON document per game at `<data>/games/<game_id>.json`
   containing the game record, players, ordered moves, command records
@@ -431,9 +434,10 @@ real PG vs the fallback).
   dev-dependency for E2E test clients (`multiplayer.md` §12).
 - Risk: file-adapter single-process limitation is a real constraint, accepted
   because it is dev/test only and config-gated away from production.
-- The rev. 3 changes (D-6…D-10) are **proposals**: P3-M3 implementation is
-  not authorized until the owner approves this ADR (or at least D-6…D-10)
-  and explicitly starts the milestone.
+- The rev. 3 changes (D-6…D-10) were **proposals** at design time and were
+  **owner-approved 2026-12-15** (review-notes round 45), together with this
+  ADR. P3-M3 implementation remains **not authorized** until the owner
+  explicitly starts the milestone.
 
 ## Revision history
 
@@ -479,3 +483,11 @@ real PG vs the fallback).
   Pending Owner Approval** — approval of this ADR does not authorize
   implementation; the milestone gate is the roadmap P3-M3 entry. Recorded in
   review-notes round 41.
+- **Approval (2026-12-15, review-notes round 45):** ADR-0005 **rev. 3
+  owner-approved 2026-12-15**, together with §14A decisions **D-3** and
+  **D-6…D-10** (all recorded as approved in `multiplayer.md` and the
+  implementation roadmap at the same time). No revision bump: the approved
+  text is the rev. 3 text exactly as reviewed. The *proposed* markers in the
+  body above are historical (design-time state). **Documentation-only
+  approval** — it does not authorize implementation; the P3-M3 milestone
+  still requires separate owner authorization per the roadmap gate.

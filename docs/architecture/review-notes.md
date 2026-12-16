@@ -3843,3 +3843,109 @@ contract, implementation, or owner-decision status changed.
 
 **Round 43 complete.** Package suitable for explicit owner approval.
 **No implementation authorized; P3-M3 remains stopped before M3.0.**
+
+---
+
+## 44. Round 44 — Minor version bump attribution clarification (documentation only)
+
+Recorded as a within-rev. 9 amendment to `multiplayer.md` (commit `4639eb3`,
+parent `900080d`): the D-4 **Baseline vs current version** and **Approval
+status** entries now attribute the protocol 1.0 → 1.1 minor bump jointly to
+the approved D-1 (`CancelGame`) and D-2 (`CommandAccepted`, lifecycle
+events, ack fields) additive changes; the current pinned protocol version
+remains major 1, minor 1 (`PROTOCOL_MINOR = 1`). No technical contract,
+decision status, or code changed; `multiplayer.md` only.
+
+---
+
+## 45. Round 45 — Record owner approval of ADR-0005 rev. 3 and D-3, D-6…D-10 (documentation only)
+
+The owner explicitly approved, dated **2026-12-15**:
+
+1. **ADR-0005 rev. 3** — Persistence Architecture (five-table schema,
+   repository abstraction, durable acks, accepted-command policy, file
+   adapter, payload hashes).
+2. **§14A D-3** — Deferred domain type placement (`GameSummary`/
+   `GameRecord` → `chess-models`; `ConnectionId` → `game-server`).
+3. **§14A D-6** — Durable acknowledgement replay (versioned JSON
+   `ack_payload`; `GameCreated` never stored; accepted no-ops record the
+   unchanged version).
+4. **§14A D-7** — Accepted-command persistence policy (`outcome`/
+   `error_code` removed; recorded rows = accepted/processed commands).
+5. **§14A D-8** — File adapter CreateGame idempotency (`<data>/create_requests/
+   <player_id>/<command_id>.json` index; ordered writes; orphan quarantine).
+6. **§14A D-9** — Repository transaction boundary (repository owns the full
+   §8.2 transaction; `record_command_result` removed; `list_open_games`
+   deferred to P4).
+7. **§14A D-10** — Payload-hash representation (`BYTEA(32)` in PostgreSQL;
+   lowercase hex in the file adapter; canonicalization unchanged).
+
+### 45.1 Files changed (documentation only)
+
+- `docs/architecture/decisions/0005-persistence.md` — header **Status** →
+  **Approved** (rev. 3, owner-approved 2026-12-15; documentation only, no
+  implementation authorized); authoritative-contract note updated (the
+  *proposed* markers for D-6…D-10 are historical); §1/§2/§3/§4/§6/§7
+  headings and the §2 change-table decision labels updated to
+  approved/approved-2026-12-15; revision-history entry appended recording
+  the approval with **no revision bump** (the approved text is the rev. 3
+  text exactly as reviewed). Technical content unchanged.
+- `docs/architecture/multiplayer.md` (within rev. 9) — header status block
+  and Date line updated; sections list updated; authority-map row for
+  ADR-0005 rev. 3 → Approved 2026-12-15; §1.3 gains a Round 45 status
+  update; §2 crate-boundary blockquote for D-3 → approved; §7.2
+  `GameRecord` marker → approved; rev. 9 summary paragraph annotates
+  ADR-0005 rev. 3 as Approved; §14A header and preamble updated (D-3 and
+  D-6…D-10 approved 2026-12-15; all of D-1…D-10 now approved; no
+  implementation authorized); D-3 resolution relabeled
+  "Resolution (approved 2026-12-15)" and approval status updated; D-6…D-10
+  resolutions relabeled "Resolution (approved 2026-12-15; …)" and approval
+  statuses updated; D-5's stale "Proposed resolution" label corrected to
+  "Resolution (approved 2026-12-15; bounded P3-M2 scope)"; §15 gains a
+  Round 45 within-rev. 9 note. Technical substance of every decision
+  unchanged.
+- `docs/architecture/implementation-roadmap.md` (within rev. 9, status
+  remains **Proposed**) — header dependency note updated; P3 intro note
+  updated; P3-M1 dependency note (D-3 approved); P3-M3 gate rewritten
+  (approvals recorded 2026-12-15; **implementation still requires separate
+  owner authorization**); P3-M3 dependencies updated; **M3.0 marked
+  complete (2026-12-15, round 45)** with the implementation gate preserved;
+  owner-approval-gate paragraph reconciled (D-1…D-10 all approved;
+  documents remain Proposed); approval-gate list M3 row updated; ADR status
+  snapshot updated (0005 rev. 3 Approved; D-1…D-10 all approved; 0001/
+  0004/0008 remain Proposed); revision-history row 9 gains a Round 45
+  within-rev. 9 note.
+- `docs/architecture/decisions/0003-crate-layout.md` — the authoritative-
+  contract parenthetical about §14A D-3 updated from "*proposal*, to be
+  folded into this ADR only if approved" to approved 2026-12-15 with the
+  fold-in deferred to this ADR's next revision (status note only; the D-3
+  assignments are not folded into the ADR body this round).
+- `docs/architecture/review-notes.md` — this record appended.
+
+### 45.2 Preserved distinctions
+
+- **Approved (unchanged):** §14 decisions 1–7 (2026-12-14); ADR-0002,
+  ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0007, ADR-0009 rev. 2; §14A
+  D-1/D-2/D-4/D-5 (2026-12-15, ref `0a3ddab`).
+- **Newly approved (this round, 2026-12-15):** ADR-0005 rev. 3; §14A D-3,
+  D-6, D-7, D-8, D-9, D-10 — documentation-only approvals.
+- **Still Proposed:** ADR-0001, ADR-0004, ADR-0008; `multiplayer.md` rev. 9
+  (architecture as a whole); `implementation-roadmap.md` rev. 9.
+- **Not authorized:** P3-M3 implementation (M3.1+), and every later
+  milestone. The P3-M3 gate in the roadmap still requires separate owner
+  authorization before any code lands.
+
+### 45.3 Verification
+
+- Stale-reference scan: no live text describes ADR-0005 rev. 3 or D-3/
+  D-6…D-10 as Proposed/pending; remaining "proposed" occurrences are
+  historical revision-history entries or unrelated usages ("not proposed",
+  ADR-0006/ADR-0009 internal D-numbers).
+- No unrelated Proposed ADR or decision was marked Approved (0001/0004/
+  0008 untouched).
+- Only the five documentation files above changed; no Rust source, tests,
+  manifests, dependencies, migrations, schemas, `.proto`, generated code,
+  CI workflows, or configuration touched.
+
+**Round 45 complete.** Documentation-only status record. **No
+implementation authorized; P3-M3 remains stopped before M3.1.**

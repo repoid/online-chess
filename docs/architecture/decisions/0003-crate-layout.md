@@ -12,8 +12,8 @@
   rev. 6 → rev. 7; Stage 2.9: rev. 7 → rev. 8 — reference-only; the crate
   boundaries themselves are unchanged; §14A D-3 assigns the three deferred
   types (`GameSummary`/`GameRecord` → `chess-models`, `ConnectionId` →
-  `game-server`) as a *proposal*, to be folded into this ADR only if
-  approved.)
+  `game-server`) — **owner-approved 2026-12-15** (review-notes round 45);
+  the fold-in into this ADR is deferred to its next revision.)
 
 ## Context
 
