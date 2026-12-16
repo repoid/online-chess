@@ -833,9 +833,12 @@ game online from two browsers, with reconnect. P5–P8 extend it.
        restart is durable-adapter acceptance evidence of **M3.2/M3.3**
        (§12.1 real-PG matrix; file adapter, §7.7), integrated in
        **M3.5**.
-    Workspace `cargo fmt`/`clippy`/`test` green. **Gate: requires
-    explicit owner authorization after Round 49 review; M3.2 is gated on
-    M3.1b review.**
+    Workspace `cargo fmt`/`clippy`/`test` green. **Gate (Round 54): M3.1b
+     was explicitly authorized after the Round 49 review, implemented in
+     commit `9ec0761d332beaa09774e215697849dbc30e0d3e`, independently
+     reviewed, and accepted in Round 52 — M3.1b is complete and accepted.
+     Acceptance of M3.1b does not authorize M3.2; M3.2 remains NOT
+     AUTHORIZED and requires separate explicit owner authorization.**
   - **M3.2 — PostgreSQL adapter + migrations.** Scope: schema migrations
     for the **rev. 10 §7.3 schema** (raw 32-byte `BYTEA` payload hashes
     with `CHECK (octet_length(...) = 32)`, `ack_payload`,
