@@ -4294,3 +4294,147 @@ accepted**; P3-M3.1b and P3-M3.2 remain **unauthorized**.
 **Round 49 complete. Stopped for owner review of ADR-0005 rev. 4 and the
 documentation changes; a separate implementation authorization will be
 required for P3-M3.1b.**
+
+---
+
+## 49. Round 50 — P3-M3 documentation reconciliation after Round 49 (documentation only)
+
+*(Section numbering note: this is section 49 and records **Round 50**;
+section 48 records Round 49 — Round 48 was a read-only review round with
+no record of its own.)*
+
+Reconciliation of the remaining P3-M3 documentation inconsistencies
+identified after Round 49 (commit `974c1cd`) against the authoritative
+ADR-0005 rev. 4 / `multiplayer.md` rev. 10 contracts. Documentation
+only; no revision bumps — recorded as within-rev. 10 amendments; no
+owner decision, schema, or technical contract changed.
+
+### 49.1 Correction A — M3.1b acceptance reconciled with the documented fake-repository limitations (`implementation-roadmap.md`)
+
+Round 49's M3.1b acceptance list included items the in-memory fake
+(`crates/game-server/src/repository/fake.rs`, `#[cfg(test)]`-gated,
+deterministic, transient) cannot prove, contradicting the Round 47
+limitations record (§47.3). Restated:
+
+- M3.1b acceptance is now **fake-only**: repository-generated `GameId` +
+  invitation token; same-key/same-payload replay returns the original
+  semantic result and original token within the fake's in-memory
+  lifetime; `DUPLICATE_COMMAND` on payload mismatch; no plaintext token
+  in `GameRecord`/stored representations/logs/snapshots; pending-offer
+  persistence + `load_game`/`load_active_games` reconstruction; offerer
+  always seated; atomic set/clear with version bump and accepted-command
+  record; simulated reload over explicitly shared in-memory backing
+  state — **not a restart-durability claim**.
+- The durable-adapter evidence moved out of M3.1b: AES-256-GCM envelope
+  round-trip + layout validation, AAD/tag verification failures ⇒
+  recovery error (never re-issuance), missing/invalid durable-recovery
+  key ⇒ fail closed, original-token recovery after an **actual**
+  restart, and PostgreSQL/file pending-draw-offer persistence tests are
+  now M3.2/M3.3 acceptance requirements, integrated end-to-end in M3.5.
+- The M3.1b scope's transaction-flow wording changed from "envelope
+  persistence" to "digest persistence" (envelope work belongs to the
+  durable adapters); exclusions now explicitly include "no encryption
+  implementation".
+- **Gates unchanged:** M3.1b requires explicit owner authorization
+  after Round 49 review; M3.2 is gated on M3.1b review; both remain
+  **unauthorized**; M3.1 remains **delivered but not accepted**.
+
+### 49.2 Correction B — superseded token-recovery statement replaced (`multiplayer.md` §14A)
+
+The §14A D-6…D-10 area still carried the pre-rev. 4 statement "No
+architecture-level change to the token-recovery contract is proposed",
+superseded by ADR-0005 rev. 4 §11. Replaced with a **Round 50
+correction** block stating:
+
+- the §9.6/§8.8 cryptographic contract is **unchanged** (256-bit token,
+  hash-only verification, AES-256-GCM envelope + key lifecycle via D-5,
+  AAD/key-version binding, fail-closed; D-6 forbids persisting
+  `GameCreated` acks; D-8's envelope rules are reused by the file
+  adapter);
+- the **repository API and recovery responsibility changed** (ADR-0005
+  rev. 4 §11, D-9 amended in place): `create_game` returns
+  `CreatedGame { record, invitation_token }` (repository-boundary type —
+  no `registry::CommandAck` dependency, no persistence serialization of
+  the token-bearing result); a same-key/same-payload retry recovers the
+  original result **and original token**, including after restart; the
+  registry maps it to the external `GameCreated` — explicitly **not
+  merely a clarification of the cryptographic contract**;
+- D-6…D-10 remain **approved**, subject only to the in-place
+  D-3/D-5/D-9 amendments approved 2026-12-16 together with rev. 4 (of
+  D-6…D-10, only D-9 was amended);
+- D-11 (durable pending draw-offer, §12) is unaffected.
+
+### 49.3 Correction C — live companion references reconciled to rev. 10
+
+Live authoritative references updated rev. 8/rev. 9 → **rev. 10**:
+
+- `overview.md`: header reconciliation note (rev. 8 **and subsequently
+  rev. 10**), companions list, §1 contract line ("rev. 10 controls";
+  progression: rev. 8 through Stage 3.0 (rev. 9, 2026-12-15), rev. 9
+  through Round 48), §7 cross-reference, §10 decision-index rows
+  (ADR-0005 → Approved rev. 3 2026-12-15 round 45 / rev. 4 2026-12-16
+  round 49; ADR-0009 → Approved 2026-12-15 rev. 2, ref `0a3ddab` —
+  approved in **round 29**, per this file's section 34), approval-status
+  paragraph relabeled "(2026-12-14, updated 2026-12-16)", historical
+  record tail extended with the Round 49/50 reconciliation sentence and
+  the pointer extended to rounds 45, 49–50.
+- `decisions/0003-crate-layout.md`: authoritative-contract reference
+  (rev. 9 §2 → rev. 10 §2; progression parenthetical extended "Round
+  50: rev. 9 → rev. 10 — reference-only" — §2 content is unchanged
+  rev. 9 → rev. 10) and the §4 wiring-rules source reference.
+- `decisions/0006-protocol-and-auth.md`: companion line → rev. 10 with
+  rev. 10/rev. 9 progression entries.
+- `decisions/0009-auth-abstraction.md`: companion line → rev. 10 §9
+  (normative; §9.6 amended by the Round 49 rev. 4 amendments), §14,
+  §14A "D-1…D-11 — all approved, 2026-12-15/16; D-3/D-5/D-9 amended in
+  place with ADR-0005 rev. 4" (replacing the stale "not owner-approved"
+  wording).
+
+The overview §10 decision-index alignment mirrors the roadmap's ADR
+status snapshot (verified accurate against this file); no new approval
+status was invented. This index alignment goes slightly beyond the
+enumerated correction list and is flagged here as a stale live-reference
+correction within Correction C's intent.
+
+Historical references **preserved** (per the round's historical-reference
+rule): `overview.md` §10 Stage 2.8/2.9 records; `0003` Context Phase-2
+citation; `0005` Phase-2/rev. 3/rev. 9 historical citations; `0006`
+Phase-2 note and rev. 4-era history; `0009` rev. 2 note;
+`multiplayer.md` §1.3 stage summaries, §14A D-9 history, §15 rev. 8/9
+entries; `implementation-roadmap.md` revision-history rows and "Builds
+on rev. 9" progression.
+
+### 49.4 Correction D — `created_at_version` wording clarified (`multiplayer.md` §5.5)
+
+§5.5 rule 8's ambiguous "version at which the offer" wording replaced
+with: `created_at_version` is the game version **immediately before**
+the accepted `OfferDraw` transition incremented the version (the
+resulting version is one greater), persisted with the pending offer
+(rule 10; ADR-0005 rev. 4 §12, §14A D-11); clearing the offer adds no
+version transition beyond the clearing command's normal one. Matches
+ADR-0005 §12 and the roadmap rev. 10 history row.
+
+### 49.5 Explicitly preserved
+
+- `multiplayer.md` §12.1 (real-PG test policy) untouched — the roadmap
+  real-PG matrix is a superset; §12.1 remains the Stage 3.0 baseline and
+  was not weakened.
+- The stage-level "Rev. 10 acceptance additions" block (roadmap)
+  untouched — stage-level scope, no fake-capability overclaims,
+  consistent with rule 8.
+- ADR-0005 unchanged (rev. 4 normative text intact); no other ADR
+  statuses changed.
+
+### 49.6 Audit
+
+Post-edit greps: no fake AES-GCM/restart-durability claims remain
+outside historical records; no ambiguous "version at which the offer"
+wording; no superseded "no architecture-level change" statement outside
+the Round 50 correction's quoted supersession; no live rev. 8/rev. 9
+authoritative references remain (all remaining hits classified
+historical); `create_game` caller-supplied-token wording appears only in
+divergence/supersession descriptions; M3.1b/M3.2 gates intact and
+**unauthorized**; M3.1 remains **not accepted**.
+
+**Round 50 complete. Documentation-only reconciliation; no implementation
+authorized; P3-M3 remains stopped before M3.1b.**

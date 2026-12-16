@@ -11,10 +11,14 @@
   per-session ack cache, and concrete auth mechanisms (Argon2id, session
   cookies, JWT discussion); rev. 3 (2026-12-13): Protobuf mandated for
   Phase 2. Neither is authoritative; rev. 4 is.
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 8 §4 (protocol),
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 10 §4 (protocol),
   §6 (sync), §8 (idempotency), §9 (auth), §10 (errors) — the authoritative
-  contract (rev. 8: Stage 2.8 invitation-recovery cryptography + Stage 2.9
-  in-rev. 8 corrections; rev. 7: Stage 2.7 CreateGame idempotency and
+  contract (rev. 10: Round 49 persistence amendments per ADR-0005 rev. 4 —
+  repository-generated `GameId` + recoverable `CreatedGame`
+  (§7.2/§8.8/§9.6) and durable pending draw-offer (§5.5/§6.2/§7.3/§14A
+  D-11); rev. 9: Stage 3.0 P3-M3 persistence-design finalization
+  (§7.2/§7.3); rev. 8: Stage 2.8 invitation-recovery cryptography + Stage
+  2.9 in-rev. 8 corrections; rev. 7: Stage 2.7 CreateGame idempotency and
   state-transition consistency; rev. 6: Stage 2.6 protocol-contract
   consistency review; rev. 5: Stage 2.5 documentation reconciliation;
   rev. 4's owner-approved decisions preserved). [ADR-0009](0009-auth-abstraction.md) rev. 2 for the auth

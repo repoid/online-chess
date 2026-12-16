@@ -4,11 +4,13 @@
 > approval of the documents and the remaining ADRs — ADR-0003 rev. 3 and
 > ADR-0006 rev. 4 approved 2026-12-14; the contract documents have since
 > been reconciled to multiplayer.md rev. 8 / roadmap rev. 8 — Stages 2.5
-> through 2.9, see §10 approval status)
+> through 2.9 — and subsequently to multiplayer.md rev. 10 / roadmap
+> rev. 10 (Round 49 persistence amendments, ADR-0005 rev. 4), see §10
+> approval status)
 > Date: 2026-12-13 (rev. 4: 2026-12-14 — records the owner-approved
 > Phase 2 decisions of multiplayer.md §14) · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
-> Companions: [multiplayer.md](multiplayer.md) rev. 8,
-> [implementation-roadmap.md](implementation-roadmap.md) rev. 8,
+> Companions: [multiplayer.md](multiplayer.md) rev. 10,
+> [implementation-roadmap.md](implementation-roadmap.md) rev. 10,
 > [platform-support.md](platform-support.md), [decisions/](decisions/),
 > [review-notes.md](review-notes.md) (corrections, open items, approvals)
 
@@ -30,11 +32,12 @@ note in §1); nothing below claims otherwise.
 **Document status convention.** Documents in this repository fall into five
 classes; where they appear to conflict, the earlier class wins:
 
-1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 8 controls the
+1. **Authoritative** — [multiplayer.md](multiplayer.md) rev. 10 controls the
    Phase 2 server contract (protocol, sync, persistence, errors,
    deployment); rev. 4 was the authoritative revision through Stage 2.0,
-   rev. 5 through Stage 2.5, and its owner-approved decisions are
-   preserved in every later revision.
+   rev. 5 through Stage 2.5, rev. 8 through Stage 3.0 (rev. 9,
+   2026-12-15), and rev. 9 through Round 48; its owner-approved decisions
+   are preserved in every later revision.
 2. **Supporting** — this overview,
    [implementation-roadmap.md](implementation-roadmap.md), and
    [platform-support.md](platform-support.md) elaborate the authoritative
@@ -285,7 +288,7 @@ option analysis: ADR-0002.
 ## 4. Domain model
 
 Core concepts (wire shapes live in `chess-protocol`; DTOs in
-`chess-models`; authoritative contract: multiplayer.md rev. 8 §5–§7):
+`chess-models`; authoritative contract: multiplayer.md rev. 10 §5–§7):
 
 | Concept | Description |
 |---|---|
@@ -579,20 +582,24 @@ config (fail fast); `GET /healthz`.
 | [0002](decisions/0002-chess-rules-library.md) | Chess rules library: `cozy-chess 0.3.4 (MIT)` behind facade | **Approved — 2026-12-12** |
 | [0003](decisions/0003-crate-layout.md) | Add `chess-core`, `chess-models`, `chess-protocol`, `game-server` (rev. 3) | **Approved — 2026-12-14** (rev. 3; P3-M1 gate satisfied). Partially implemented — `chess-core` landed in Phase 1; rest pending (P3-M1) |
 | [0004](decisions/0004-rendering-strategy.md) | 2D DOM first; Bevy 3D gated behind renderer seam (P8) | Proposed |
-| [0005](decisions/0005-persistence.md) | PostgreSQL authoritative; file adapter dev/test only; no Redis (rev. 2) | Proposed |
+| [0005](decisions/0005-persistence.md) | PostgreSQL authoritative; file adapter dev/test only; no Redis (rev. 4) | **Approved** — rev. 3 2026-12-15 (round 45); rev. 4 2026-12-16 (round 49) |
 | [0006](decisions/0006-protocol-and-auth.md) | Protobuf WebSocket protocol (`chess.v1.protobuf`); upgrade-time auth (cookie/ticket); invitation-token join secret (rev. 4) | **Approved — 2026-12-14** (rev. 4; P3-M1 gate satisfied) |
 | [0007](decisions/0007-dioxus-version.md) | Dioxus version strategy (0.7.1 vs 0.7.10) | **Approved — 2026-12-12** |
 | [0008](decisions/0008-ai-opponent-engine.md) | AI opponent engine: Arasan 26.1 as server-side UCI process | **Proposed — requires explicit owner approval (license + engine)** |
-| [0009](decisions/0009-auth-abstraction.md) | `SessionVerifier`/`AuthProvider` abstraction; in-memory dev/test impl; real provider deferred (rev. 2) | Proposed |
+| [0009](decisions/0009-auth-abstraction.md) | `SessionVerifier`/`AuthProvider` abstraction; in-memory dev/test impl; real provider deferred (rev. 2) | **Approved — 2026-12-15** (rev. 2; ref `0a3ddab`) |
 
-**Approval status (2026-12-14):** the seven Phase 2 owner decisions
+**Approval status (2026-12-14, updated 2026-12-16):** the seven Phase 2 owner decisions
 (1–7) in [multiplayer.md](multiplayer.md) §14 were **approved
 2026-12-14** (round 19) and are recorded across the documents.
 Separately, **ADR-0003 rev. 3 and ADR-0006 rev. 4 were explicitly
 approved 2026-12-14** (round 21), satisfying the P3-M1
-architecture-decision gate. **All other ADRs remain Proposed** (0001,
-0004, 0005 rev. 2, 0008, 0009 rev. 2) and still require explicit owner
-approval before their milestones start. ADR-0008 (AI engine / license
+architecture-decision gate; **ADR-0009 rev. 2 was approved 2026-12-15**
+(round 29, ref `0a3ddab`), closing the P3-M2 gate; and **ADR-0005 rev. 3
+(2026-12-15, round 45) and rev. 4 (2026-12-16, round 49) were approved**,
+satisfying the P3-M3 design-approval gate — implementation still requires
+separate owner authorization per milestone. **All other ADRs remain
+Proposed** (0001, 0004, 0008) and still require explicit owner approval
+before their milestones start. ADR-0008 (AI engine / license
 question) must not be assumed approved. Provider *selection* remains an
 open decision resolved in P5 (deferral approved, decision #1).
 Separately, **Stage 2.5** (round 24) reconciled the contract documents to
@@ -618,4 +625,12 @@ from `create_requests.player_id` (§8.8), encrypted-token/idempotency
 retention coordination (§7.3/§7.8/§8.8), and stale-reference +
 `BYTEA(32)` notation fixes — with none of §14A's entries owner-approved,
 and §14A approval does not approve the documents, any ADR, or P3-M2.
-See [review-notes.md](review-notes.md) (rounds 12–13, 19, 21, 24–28).
+**Round 49** (2026-12-16) subsequently reconciled the contract documents
+to `multiplayer.md` rev. 10 / `implementation-roadmap.md` rev. 10 —
+ADR-0005 rev. 4 §§11–12 (repository-generated `GameId` + recoverable
+`CreatedGame` result; durable pending draw-offer state), §14A D-3/D-5/D-9
+amended in place, D-11 added — and **round 50** reconciled stale live
+references and acceptance wording (M3.1b fake-repository evidence limits;
+D-6…D-10 token-recovery scope; `created_at_version` wording). See
+[review-notes.md](review-notes.md) (rounds 12–13, 19, 21, 24–28, 45,
+49–50).

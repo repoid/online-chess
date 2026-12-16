@@ -7,7 +7,7 @@
 > §14A D-1…D-10 were **approved 2026-12-15**; ADR-0005 rev. 4 §11/§12 and
 > §14A D-11 were **approved 2026-12-16** (Round 49); **no implementation
 > authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -721,8 +721,13 @@ Draw offers are **application state** in `game-server` — not chess-core.
 7. **No time expiry** — an offer persists until cancelled, declined,
    superseded by a move, or the game ends.
 8. The snapshot carries `pending_draw_offer { offerer_player_id,
-   created_at_version }` — the version at which the offer was created, so a
-   resyncing client can tell whether its pending-offer view is current.
+   created_at_version }` — `created_at_version` is the game version
+   **immediately before** the accepted `OfferDraw` transition incremented
+   the version (the resulting version is one greater), persisted with the
+   pending offer (rule 10; ADR-0005 rev. 4 §12, §14A D-11), so a resyncing
+   client can tell whether its pending-offer view is current. Clearing the
+   offer creates no additional version transition beyond the clearing
+   command's normal one.
 9. **Responses are state-changing transitions (Stage 2.7):**
    - **Accept** ⇒ game `Finished(draw)` in the same transaction as the
      response; `version` +1; `DrawOfferResponded { accepted: true }` is
@@ -3033,12 +3038,37 @@ persistence contract, and all lifecycle/draw-offer version semantics are
   (round 45), together with ADR-0005 rev. 3. No implementation is authorized
   by this approval; P3-M3 remains gated by the roadmap entry.
 
-**No architecture-level change to the token-recovery contract is proposed.**
-The §9.6 token contract and §8.8 envelope/key lifecycle (approved via D-5)
-are preserved verbatim by D-6…D-10: D-6 forbids storing `GameCreated` acks
-(exactly the §8.8 reconstruction path), D-8 reuses the same envelope and key
-rules in the file adapter, and no decision alters hashing, encoding, AAD,
-key provisioning, or fail-closed behavior.
+**Token-recovery scope (Round 50 correction).** The pre-Rev. 4 statement
+"No architecture-level change to the token-recovery contract is proposed"
+is superseded — it described the pre-Rev. 4 world, where callers supplied
+the invitation token and there was nothing to recover. Two distinct things
+must not be conflated:
+
+- **The cryptographic token contract is unchanged.** The 256-bit random
+  token (§9.6), hash-only verification storage, the AES-256-GCM recovery
+  envelope and key lifecycle (§8.8, approved via D-5), the existing AAD
+  and key-version semantics, and fail-closed recovery behavior remain as
+  approved. D-6 forbids storing `GameCreated` acks (exactly the §8.8
+  reconstruction path); D-8 reuses the same envelope and key rules in the
+  file adapter; no decision alters hashing, encoding, AAD, key
+  provisioning, or fail-closed behavior.
+- **The repository API and the responsibility for creation-result recovery
+  have changed** (ADR-0005 rev. 4 §11; D-9 amended in place): the
+  repository generates the `GameId` and invitation token; `create_game`
+  returns a transient `CreatedGame { record, invitation_token }` (no
+  `registry::CommandAck` dependency, no persistence serialization on the
+  token-bearing result); a same-key/same-payload retry recovers the
+  **original** token-bearing result — including after a restart, via the
+  durable encrypted envelope; the registry constructs the external
+  `CommandAck::GameCreated` ack from it. This is a repository-API and
+  recovery-responsibility change — **not** merely a clarification of the
+  cryptographic contract.
+- **D-6…D-10 remain approved**, subject only to the explicit Round 49
+  in-place amendments (multiplayer.md §14A D-3/D-5/D-9, approved
+  2026-12-16 with ADR-0005 rev. 4); of D-6…D-10, only D-9 was amended,
+  and nothing else in them changed.
+- **D-11** records the durable pending draw-offer decision (§12;
+  ADR-0005 rev. 4 §12).
 
 ### D-11. Durable pending draw-offer state (Round 49 / rev. 10)
 
@@ -3326,3 +3356,22 @@ key provisioning, or fail-closed behavior.
   separate owner approval. ADR-0005 → rev. 4 in lockstep; roadmap → rev. 10
   in lockstep (P3-M3.1b, revision history). Round history: review-notes.md
   round 49.
+  *(**Round 50 reconciliation, 2026-12-16 — within rev. 10:**
+  documentation-only reconciliation after Round 49: §5.5 rule 8's
+  `created_at_version` wording clarified to the version **immediately
+  before** the accepted `OfferDraw` transition's bump (matching ADR-0005
+  rev. 4 §12); the §14A D-6…D-10 area's superseded "no architecture-level
+  change to the token-recovery contract is proposed" statement replaced
+  with the Round 50 correction (crypto contract unchanged; the repository
+  API and recovery responsibility changed by ADR-0005 rev. 4 §11 / D-9
+  amendment — `CreatedGame { record, invitation_token }`, original-token
+  recovery including after restart; D-6…D-10 remain approved subject only
+  to the in-place D-3/D-5/D-9 amendments); live companion references in
+  overview.md, ADR-0003, ADR-0006, and ADR-0009 reconciled from rev. 8/
+  rev. 9 to rev. 10 (historical references preserved); the overview §10
+  decision-index rows aligned with the roadmap ADR status snapshot
+  (ADR-0005 rev. 3/rev. 4 and ADR-0009 rev. 2 Approved — the latter
+  recorded as approved in round 29, ref `0a3ddab`). Documentation only;
+  no decision, schema, or technical contract changed; all approval
+  statuses and the P3-M3.1b/M3.2 implementation gates are unchanged.
+  Round history: review-notes.md round 50.)*

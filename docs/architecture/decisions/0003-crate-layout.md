@@ -5,11 +5,12 @@
 - **Date:** 2026-12-08 (rev. 3: 2026-12-14; approval recorded 2026-12-14)
 - **Supersedes:** rev. 1 (2026-12-08) — three-crate layout; `chess-models`
   depended on `chess-core` and owned wire types.
-- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 9 §2
+- **Authoritative contract:** `docs/architecture/multiplayer.md` rev. 10 §2
   (crate boundaries) and §4.6 (protocol tooling). Where this ADR and
   `multiplayer.md` disagree, `multiplayer.md` wins. (Stage 2.5: reference
   updated from rev. 4 to rev. 5; Stage 2.6: rev. 5 → rev. 6; Stage 2.7:
-  rev. 6 → rev. 7; Stage 2.9: rev. 7 → rev. 8; Round 46: rev. 8 → rev. 9 —
+  rev. 6 → rev. 7; Stage 2.9: rev. 7 → rev. 8; Round 46: rev. 8 → rev. 9;
+  Round 50: rev. 9 → rev. 10 —
   reference-only; the crate
   boundaries themselves are unchanged; §14A D-3 assigns the three deferred
   types (`GameSummary`/`GameRecord` → `chess-models`, `ConnectionId` →
@@ -80,7 +81,7 @@ graph TD
 | `crates/chess-protocol` | prost only — **no internal dependencies** | Generated Protobuf types from `proto/*.proto` (`ClientMessage`, `ServerMessage`, `CommandAck`, `GameEvent`, `Snapshot`, `Error` envelope), built by `prost-build` in `build.rs`. Importable by any client crate. |
 | `crates/game-server` | chess-core, chess-models, chess-protocol, axum, tokio, sqlx (feat) | `GameRegistry`, per-game session tasks, command pipeline, `security` module (`SessionVerifier`/`AuthProvider` abstraction, ADR-0009), repository traits + file/PG adapters, WS handler, **all conversions** between core types and protocol/models types. No matchmaker (excluded, multiplayer.md §13). |
 
-Wiring rules (from `multiplayer.md` rev. 9 §2; unchanged since rev. 3):
+Wiring rules (from `multiplayer.md` rev. 10 §2; unchanged since rev. 3):
 
 - `packages/ui` may depend on `chess-core`, `chess-models`, and
   `chess-protocol`. It must **never** depend on `game-server`.
