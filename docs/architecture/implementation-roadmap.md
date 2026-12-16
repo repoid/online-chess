@@ -231,8 +231,8 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > Status: **P3-M1 complete (2026-12-14); P3-M2 complete (2026-12-15)** —
 > `crates/chess-models` and `crates/chess-protocol` landed (see the P3-M1
 > completion note) and `crates/game-server` landed (see the P3-M2
-> completion note); P3-M3.1 delivered 2026-12-16 (commit `8341afd`) but
-> **not accepted** — correction gated behind **M3.1b** (Round 49); P3-M3.2…
+> completion note); P3-M3.1 (commit `8341afd`) and P3-M3.1b (commit
+> `9ec0761`) **accepted** 2026-12-16 (Round 52); P3-M3.2…
 > M4 not started. Each milestone begins only with
 > the approvals listed under
 > Cross-phase rules.
@@ -497,28 +497,31 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > provisioning are **implementation choices** for these milestones (AGENTS.
 > md dependency-evaluation rule), not owner decisions.
 >
-> **Gate (Round 49, updated 2026-12-16):** P3-M3.1 landed (commit
-> `8341afd`, 2026-12-16) but is **not accepted** — the independent review
-> found the delivered contract diverges from the persistence design in two
-> places: (a) the caller supplies the invitation token and `create_game`
-> returns a bare `GameRecord` (ADR-0005 rev. 4 §11 now requires the
-> repository to generate the `GameId` and token and to return a
-> recoverable `CreatedGame` result); (b) `GameRecord` carries no pending
-> draw-offer field (ADR-0005 rev. 4 §12 / multiplayer.md rev. 10 require
-> durable pending-offer state with restart reconstruction). Both
-> divergences are resolved by the **owner-approved** ADR-0005 rev. 4 /
-> multiplayer.md rev. 10 amendments; the correction is scoped to the new
-> gated stage **P3-M3.1b — Contract Conformance Corrections** below.
-> **M3.1b is not authorized by this round** — it requires explicit owner
-> authorization after Round 49 review, and **M3.2 remains unauthorized**,
-> gated on M3.1b review. The overall multiplayer architecture and this
-> roadmap remain **Proposed**.
+> **Gate (Round 49, updated 2026-12-16 — *historical; superseded by Round 52*):**
+> At the time of this gate, P3-M3.1 landed (commit `8341afd`, 2026-12-16) but
+> was **not accepted** — the independent review found the delivered contract
+> diverges from the persistence design in two places: (a) the caller supplies
+> the invitation token and `create_game` returns a bare `GameRecord`
+> (ADR-0005 rev. 4 §11 now requires the repository to generate the `GameId`
+> and token and to return a recoverable `CreatedGame` result); (b)
+> `GameRecord` carries no pending draw-offer field (ADR-0005 rev. 4 §12 /
+> multiplayer.md rev. 10 require durable pending-offer state with restart
+> reconstruction). Both divergences were resolved by the **owner-approved**
+> ADR-0005 rev. 4 / multiplayer.md rev. 10 amendments; the correction was
+> scoped to the new gated stage **P3-M3.1b — Contract Conformance
+> Corrections** below. **M3.1b was not authorized by Round 49** — it required
+> explicit owner authorization after Round 49 review, and **M3.2 remained
+> unauthorized**, gated on M3.1b review. *Current status (Round 52): P3-M3.1
+> and P3-M3.1b are both accepted; M3.2 and subsequent milestones remain
+> unauthorized.* The overall multiplayer architecture and this roadmap remain
+> **Proposed**.
 >
 > **Gate (Round 52, updated 2026-12-16):** The owner has accepted **P3-M3.1**
-> and **P3-M3.1b** following independent review of commit
-> `9ec0761d332beaa09774e215697849dbc30e0d3e` (parent `aab3c62`, 2026-12-16).
-> Both divergences identified in the Round 49 review have been resolved by
-> the M3.1b corrections: `create_game` now returns `CreatedGame { record,
+> (delivered in commit `8341afd`) and **P3-M3.1b** (delivered in commit
+> `9ec0761d332beaa09774e215697849dbc30e0d3e`, parent `aab3c62`, 2026-12-16)
+> following independent review. The two divergences identified in the Round 49
+> review of the original M3.1 delivery have been resolved by the M3.1b
+> corrections: `create_game` now returns `CreatedGame { record,
 > invitation_token }` with repository-generated identity, and `GameRecord`
 > carries the pending-draw-offer field. **P3-M3.2 remains NOT AUTHORIZED** —
 > PostgreSQL adapter implementation and all subsequent milestones require
@@ -644,15 +647,14 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   idempotency, repository transaction ownership/method boundaries, raw
   payload-hash storage — all **owner-approved 2026-12-15**, round 45),
   **D-11** (durable pending draw-offer state — owner-approved 2026-12-16,
-  round 49), and the in-place rev. 4 amendments to D-3/D-5/D-9;
-  D-3 `GameRecord` placement is also load-bearing and approved the same
-  day. Approval of ADR-0009 / D-1 / D-2 / D-4 / D-5 did **not** imply
-  approval of ADR-0005 or D-3; the 2026-12-15 round-45 approval covers
-  ADR-0005 rev. 3, D-3, and D-6…D-10 as a package; the 2026-12-16
-  round-49 approval covers ADR-0005 rev. 4 and D-11. **No milestone below
-  is authorized by the Stage 3.0 design work, the round-45 approval, or
-  the round-49 documentation amendment — P3-M3.1b implementation and
-  P3-M3.2 still require separate owner authorization.**
+   round 49), and the in-place rev. 4 amendments to D-3/D-5/D-9;
+   D-3 `GameRecord` placement is also load-bearing and approved the same
+   day. Approval of ADR-0009 / D-1 / D-2 / D-4 / D-5 did **not** imply
+   approval of ADR-0005 or D-3; the 2026-12-15 round-45 approval covers
+   ADR-0005 rev. 3, D-3, and D-6…D-10 as a package; the 2026-12-16
+   round-49 approval covers ADR-0005 rev. 4 and D-11. **P3-M3.1b was
+   implemented and accepted in Round 52; P3-M3.2 and all subsequent
+   milestones still require separate owner authorization.**
 - **Acceptance:** §12 rows 3, 6 green: transaction atomicity (any
   mid-transaction failure ⇒ no rows visible, no broadcast, no accepted
   ack — §8.5); seat uniqueness; idempotency-key replay returns the stored
@@ -748,20 +750,22 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     Exclusions: no code, no schemas, no dependencies. **Gate: P3-M3
     implementation (M3.1+) still requires separate owner authorization;
     the approvals alone do not start it.**
-  - **M3.1 — Persistence types + repository abstraction (accepted
-    2026-12-16, commit `9ec0761d332beaa09774e215697849dbc30e0d3e`).** Scope:
+  - **M3.1 — Persistence types + repository abstraction (delivered
+    2026-12-16, commit `8341afd`; accepted 2026-12-16 following M3.1b
+    completion).** Scope:
     `GameRecord` (chess-models, D-3), `Transition`/`CommitResult`/
     `RepoError`, the four-method `GameRepository` trait (§7.2), §10 error
     mapping, unit tests against a fake in-memory repository. Exclusions: no
     real DB, no file I/O, no registry rewiring. Acceptance: trait + types
     compile clean under workspace clippy; fake-backed unit tests green.
-    **Status (Round 52):** the delivered contract initially diverged from
-    ADR-0005 rev. 4 in two places — `create_game` took a caller-supplied
-    token and returned a bare `GameRecord` (§11 requires repository-generated
-    identity + a recoverable `CreatedGame` result), and `GameRecord` carried
-    no `pending_draw_offer` field (§12). Both divergences were resolved by
-    the M3.1b corrections in commit `9ec0761`; the owner accepted P3-M3.1
-    following independent review of that commit.
+    **Status (Round 53):** the original delivery diverged from ADR-0005
+    rev. 4 in two places — `create_game` took a caller-supplied token and
+    returned a bare `GameRecord` (§11 requires repository-generated
+    identity + a recoverable `CreatedGame` result), and `GameRecord`
+    carried no `pending_draw_offer` field (§12). Both divergences were
+    resolved by the M3.1b corrections in commit
+    `9ec0761d332beaa09774e215697849dbc30e0d3e`; the owner accepted P3-M3.1
+    following independent review of that correction.
   - **M3.1b — Contract Conformance Corrections (accepted 2026-12-16, commit
     `9ec0761d332beaa09774e215697849dbc30e0d3e`).** Scope — narrow
     corrections of the delivered P3-M3.1 code to the ADR-0005 rev. 4
@@ -854,7 +858,8 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     **actual server restart** (rev. 4 §11); PostgreSQL persistence and
     recovery tests for the pending-draw-offer pair (rev. 4 §12 — restart
     reconstruction, offerer-is-seated, atomic set/clear). **Gate:
-    unauthorized — requires separate owner approval after M3.1b review.**
+    unauthorized — M3.1b was reviewed and accepted in Round 52; M3.2 still
+    requires separate owner authorization.**
   - **M3.3 — File adapter + restart recovery.** Scope: per-game documents,
     the CreateGame idempotency index with ordered writes + orphan
     quarantine (D-8), corruption quarantine, `load_active_games` startup
@@ -1108,9 +1113,9 @@ acceptance criteria.
    **D-11**, and the in-place rev. 4 amendments to D-3/D-5/D-9 — were
    **approved 2026-12-16** (round 49, documentation only). These approvals
    cover the decisions and ADR-0005 rev. 3/rev. 4 — **not**
-   the overall documents, and **not** P3-M3 implementation (including the
-   new P3-M3.1b correction stage), which still
-   requires separate owner authorization.
+   the overall documents, and **not** P3-M3 implementation. **P3-M3.1b was
+   implemented and accepted in Round 52; P3-M3.2 and subsequent milestones
+   still require separate owner authorization.**
 - Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
   time); **P1** required the ADR-0002 library decision specifically;
   **P3** requires, per milestone: M1 — ADR-0003 rev. 3 + ADR-0006 rev. 4
