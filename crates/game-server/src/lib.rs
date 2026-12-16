@@ -48,6 +48,7 @@
 
 pub mod conv;
 pub mod error;
+pub mod repository;
 pub mod security;
 pub mod session;
 pub mod time;
@@ -58,3 +59,4 @@ mod tokens;
 
 pub use registry::publisher::{EventPublisher, Publication};
 pub use registry::{CommandAck, GameRegistry, GameRegistryConfig, Submission};
+pub use repository::{CommitResult, CreateGameRequest, GameRepository, RepoError, Transition};

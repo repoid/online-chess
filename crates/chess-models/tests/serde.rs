@@ -276,6 +276,81 @@ fn snapshot_serde_cannot_carry_the_token() {
     }
 }
 
+fn sample_record() -> GameRecord {
+    GameRecord {
+        game_id: game_id(),
+        version: GameVersion(3),
+        lifecycle_state: LifecycleState::Active,
+        initial_fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1".into(),
+        seats: vec![
+            PlayerSeat {
+                player_id: player_id(1),
+                color: Color::White,
+            },
+            PlayerSeat {
+                player_id: player_id(2),
+                color: Color::Black,
+            },
+        ],
+        result: None,
+        result_reason: None,
+        created_at: "2026-12-14T12:00:00Z".into(),
+        updated_at: "2026-12-14T12:02:00Z".into(),
+        finished_at: None,
+        archived_at: None,
+        invitation_token_hash: [0xab; 32],
+        invitation_token_encrypted: None,
+        moves: vec![
+            GameMove {
+                ply: 1,
+                uci: "e2e4".into(),
+                san: Some("e4".into()),
+                created_at: "2026-12-14T12:01:00Z".into(),
+            },
+            GameMove {
+                ply: 2,
+                uci: "e7e5".into(),
+                san: Some("e5".into()),
+                created_at: "2026-12-14T12:02:00Z".into(),
+            },
+        ],
+    }
+}
+
+#[test]
+fn game_record_round_trips_through_json() {
+    let record = sample_record();
+    let json = serde_json::to_value(&record).unwrap();
+    let back: GameRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(back, record);
+}
+
+#[test]
+fn game_record_finished_variant_round_trips_and_carries_no_token() {
+    // §7.4: Finished ⇔ result IS NOT NULL; the record still carries only
+    // the digest and (here) no encrypted envelope — never a plaintext
+    // token.
+    let mut record = sample_record();
+    record.version = GameVersion(12);
+    record.lifecycle_state = LifecycleState::Finished;
+    record.result = Some(GameResult::Draw);
+    record.result_reason = Some("threefold_repetition".into());
+    record.finished_at = Some("2026-12-14T12:30:00Z".into());
+    record.invitation_token_encrypted = Some(vec![0x01u8; 61]);
+    // SAN is derived and NULL-able (§7.3, §7.5): reconstruction never
+    // needs it, so the shape must survive its absence.
+    record.moves[1].san = None;
+    let json = serde_json::to_value(&record).unwrap();
+    let back: GameRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(back, record);
+    // No plaintext-token field exists on the type; the serialized form
+    // carries only the hex digest bytes.
+    let text = serde_json::to_string(&record).unwrap();
+    assert!(!text.contains("secret"), "no token leaked: {text}");
+    assert!(text.contains("invitation_token_hash"));
+    assert!(text.contains("invitation_token_encrypted"));
+}
+
 #[test]
 fn event_round_trips_through_json() {
     let event = GameEvent::MoveApplied(MoveAcceptance {

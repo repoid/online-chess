@@ -138,3 +138,16 @@ pub fn internal() -> GameError {
         current_version: None,
     }
 }
+
+/// `INTERNAL_ERROR` with the stable `persistence` subcode (§10, §7.2):
+/// the §10 mapping of a repository persistence failure
+/// ([repository::RepoError::Persistence]). Retryable, never a client
+/// fault (§8.5).
+pub fn persistence() -> GameError {
+    GameError {
+        code: ErrorCode::InternalError,
+        subcode: Some("persistence".into()),
+        classification: ErrorClassification::Retryable,
+        current_version: None,
+    }
+}

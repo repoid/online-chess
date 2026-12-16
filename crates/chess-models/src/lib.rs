@@ -34,8 +34,6 @@
 //! - `GameSummary` — named in §2 and the §7.2 `list_open_games` signature,
 //!   but no field list exists anywhere in the contract. It lands with the
 //!   lobby/read-model work (P4) or whenever the contract fixes its fields.
-//! - `GameRecord` — the persisted aggregate (§7); a repository concern for
-//!   P3-M2/P3-M3, not a cross-stack DTO.
 //! - `ConnectionId` — named in overview.md §4 but its format is unspecified
 //!   anywhere; the wire `ConnectionReady` message carries it as an opaque
 //!   string until the contract fixes a shape.
@@ -86,6 +84,7 @@ mod event;
 mod game;
 mod id;
 mod invitation;
+mod record;
 
 pub use command::{Command, DrawRule};
 pub use error::{ErrorClassification, ErrorCode, GameError};
@@ -95,3 +94,4 @@ pub use game::{
 };
 pub use id::{CommandId, GameId, GameVersion, PlayerId};
 pub use invitation::InvitationToken;
+pub use record::{GameMove, GameRecord};

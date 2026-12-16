@@ -4012,3 +4012,134 @@ implementation (M3.1+) still requires separate owner authorization**.
 
 **Round 46 complete.** Documentation-only notation/reference corrections.
 **No implementation authorized; P3-M3 remains stopped before M3.1.**
+
+## 47. Round 47 — P3-M3.1: persistence types and repository abstraction
+
+Owner-authorized **M3.1 only** (types + interface boundary; no adapters).
+Baseline `9a9940d` (Round 46). No architecture-document changes; no
+dependency changes; P3-M2 registry behaviour untouched (registry not
+rewired — the repository is additive and not yet consumed by the
+registry).
+
+### 47.1 `GameRecord` / `GameMove` (chess-models)
+
+New `crates/chess-models/src/record.rs`: the §7.2 repository read model,
+pure data, mapping the §7.3 schema one-to-one (`games.id`→`game_id`,
+`current_version`→`version`, `lifecycle_state`, `initial_fen`,
+`result`/`result_reason`, `created_at`/`updated_at`/`finished_at`/
+`archived_at` as RFC 3339 strings, `invitation_token_hash` as the raw
+32-byte SHA-256 digest, `invitation_token_encrypted` as the optional
+§8.8 envelope bytes, `game_players` rows→`seats`, `game_moves` rows→
+`moves`). `GameMove { ply, uci, san: Option<String>, created_at }`:
+`uci` is the authoritative reconstruction record (§7.5); `san` is
+derived/display-only and NULL-able. Derives `Debug, Clone, PartialEq, Eq,
+Serialize, Deserialize` within the §2 allow-list (`serde`, `uuid` only).
+No `InvitationToken` field exists — the type cannot carry a plaintext or
+redacting token object; only the digest and envelope bytes. Command
+idempotency rows stay repository-internal (§8.2/§8.8), not part of the
+read model. Crate docs updated: `GameRecord` removed from the
+"deliberately deferred" list (`GameSummary`, `ConnectionId` remain
+deferred). `chess-models` gains no dependency on `chess-core`,
+`chess-protocol`, or any infrastructure crate (enforced by
+`tests/dependency_boundary.rs`).
+
+### 47.2 Repository abstraction (game-server)
+
+New `crates/game-server/src/repository/` (`mod.rs` + test-only
+`fake.rs`), re-exported from `lib.rs`. Four methods per §7.2 / ADR-0005
+rev.3 §1: `create_game(CreateGameRequest) -> GameRecord`,
+`load_game(GameId) -> Option<GameRecord>`, `load_active_games() ->
+Vec<GameRecord>` (non-terminal states only, §7.8), and
+`commit_transition(Transition) -> CommitResult`. No
+`record_command_result`; no `list_open_games`/`GameSummary` (P4).
+
+**Async design:** RPITIT with explicit `+ Send` future bounds — the
+desugared form of async-fn-in-trait that states auto-trait bounds for
+public traits. The workspace has no async runtime dependency, so neither
+`async-trait` nor any runtime crate was added (AGENTS.md dependency
+rule). Consequences: every future is `Send` (required by real
+runtime-backed adapters in M3.2+); the trait is **not object-safe** —
+adapters are used generically (`impl GameRepository` /
+`Arc<R> where R: GameRepository`), never as `dyn GameRepository`.
+
+**Transaction ownership (§14A D-9):** `commit_transition` is documented
+and shaped so the repository owns the complete §8.2 sequence — idempotency
+lookups, row lock, membership/lifecycle/legality/turn/expected-version
+checks **against locked rows**, candidate transition computed inside the
+transaction, atomic persistence of transition + move rows + command
+record + ack + resulting version + notification intent, committed before
+caller-visible publication. `Transition` carries only `{ actor, command,
+payload_hash }` — no caller-supplied candidate state; the repository
+re-derives the canonical payload hash and fails closed on mismatch
+(§7.3a, D-10). `create_game` owns the whole §8.8 transaction (game row,
+creator seat, `create_requests` idempotency record, token digest).
+
+**Types:** `CommitResult::{Committed { version, ack }, Replayed { ack }}`
+— the ack version always equals the persisted resulting version (D-6);
+accepted no-ops carry the unchanged version. `RepoError::{Rejected
+(GameError), Persistence(String)}` — ordinary §10 rejections (incl.
+`DUPLICATE_COMMAND`/`STALE_VERSION`/conflicting payload) travel through
+`Rejected` unchanged; persistence failures map to `INTERNAL_ERROR`
+subcode `persistence` (new `error::persistence()`, retryable). Neither
+variant may ever contain a plaintext token: `Transition` is transient and
+never stored; the join token inside a `JoinGame` command is verified by
+digest and dropped.
+
+### 47.3 Fake repository and tests
+
+`repository/fake.rs` (`#[cfg(test)]`-gated): deterministic in-memory
+implementation mirroring the §8.2 orderings exactly (seat/token/lifecycle
+checks before version checks; turn before version for `MakeMove`; pending-
+offer checks before version). Stores token digests only, `san` derived via
+chess-core SAN at the move ply, `result_reason`/encrypted envelope `None`
+(documented limitation), transient pending-offer side map, stored command
+records with payload hash + ack + resulting version. 31 unit tests cover:
+create/load round-trip; digest-only storage and `Debug` redaction;
+`(actor, command_id)` idempotency incl. cross-actor scoping and
+conflicting-payload rejection; malformed token wire form ⇒ persistence
+class; non-mutating commands ⇒ `internal()`; payload-hash mismatch fails
+closed with nothing recorded; move commit (version, `MoveAccepted`, SAN,
+FEN, move rows); replay of an identical command; stale version; unseated
+actor; out-of-turn; malformed/illegal moves; start-requires-Ready and
+no-repeat; join flow (seat + `Ready`); indistinguishable join token
+failures; rejoin ⇒ `seat_taken`; cancel flow; resign; terminal move
+(fool's mate ⇒ `BlackWin`); `load_game` unknown ⇒ `None`;
+`load_active_games` excludes Finished and sorts by `game_id`; threefold
+claim granted; failed draw claim = accepted no-op without version bump;
+draw-offer full cycle; a move clears the pending offer (§5.5); cancel-draw
+flow; draw commands require Active; stored command records the resulting
+version (D-6 invariant read directly from repository state). The fake is
+a **test implementation only** — no PostgreSQL locking, isolation,
+atomicity, uniqueness, or restart-durability claim is made or implied.
+Two `GameRecord` serde round-trip tests added to
+`chess-models/tests/serde.rs` (active and finished variants, incl.
+`san: None` and envelope bytes; no-token assertion).
+
+### 47.4 Quality gates (actual results)
+
+- `cargo fmt --all -- --check` — pass (after applying `cargo fmt --all`).
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  — exit 0. The four pre-existing root-manifest warnings (unused
+  workspace deps `axum`, `game-server`, `tokio`, `tower`) are cargo
+  manifest lints, unrelated to this round, and do not affect the exit
+  status; root `Cargo.toml` untouched.
+- `cargo test --workspace` — exit 0, all suites green.
+- Focused: `cargo test -p chess-models` 16/16 (incl. both new record
+  tests, trybuild compile-fail fixtures, dependency-boundary tests
+  3/3); `cargo test -p game-server` all suites green (lib 50, incl. the
+  31 fake-repository tests; integration suites 8/6/10/12/4 — P3-M2
+  regression tests intact).
+
+### 47.5 Scope confirmation
+
+Files changed: `crates/chess-models/src/record.rs` (new),
+`crates/chess-models/src/lib.rs`, `crates/chess-models/tests/serde.rs`,
+`crates/game-server/src/repository/mod.rs` (new),
+`crates/game-server/src/repository/fake.rs` (new),
+`crates/game-server/src/lib.rs`, `crates/game-server/src/error.rs`.
+No SQLx/PostgreSQL/migrations/file adapter/AES-GCM/Redis; no registry
+rewiring, transport, protobuf, or frontend changes; no
+`GameSummary`/`ConnectionId`/`record_command_result`; no dependency
+changes. **No M3.2+ work started.**
+
+**Round 47 complete. P3-M3.1 delivered; stopped for owner review.**
