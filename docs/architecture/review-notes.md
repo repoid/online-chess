@@ -5131,3 +5131,162 @@ and implementation plan.**
 no revision bump and no owner decision changed. P3-M3.2 implementation remains
 unauthorized pending the owner's review and approval of the corrected contract
 and implementation plan.**
+
+## 54. Round 58 (2026-12-19) — P3-M3.2 retry-ordering, writer-termination, and wake-up consistency corrections (documentation only)
+
+> Numbering convention (carried from §53): §49 = Round 50, §50 = Round 52,
+> §51 = Round 55, §52 = Round 56, §53 = Round 57, **§54 = Round 58**.
+
+### 54.1 Scope and baseline
+
+- Baseline verified before editing: `HEAD` == `origin/main` ==
+  `5d5493c85ff8eac9f740e88dc988452b3e262f41` (Round 57 commit); working tree
+  clean before edits; no divergence requiring a stop-and-report.
+- Documentation only. Three **contract-detail** corrections to the Round 56/57
+  retry and completion design, made before implementation starts.
+- **No owner decision changed.** OD-1 (Option A, transactional outbox) and
+  AM-1…AM-4 are preserved verbatim. AM-1 and AM-4 **decision texts are
+  unchanged**; their **applications are clarified** (R58-1: the ordering
+  invariant now rests on the one-outstanding-message invariant; R58-3: the AM-4
+  init snapshot is the channel's first frame).
+- Recorded as an **in-revision reconciliation** ("Round 58 correction,
+  2026-12-19") within ADR-0005 rev. 5, multiplayer.md rev. 11, and roadmap
+  rev. 11 — following the Round 50, Round 56, and Round 57 precedent. **No
+  revision bumps.**
+- Rationale for not requiring a new owner decision: retry ordering,
+  disconnection classification, and writer wake-up were never owner decisions —
+  they were Round 55/56/57 *contract details* recorded in plan §3.3/§3.4/§7.2
+  and ADR-0005 §13. Correcting them therefore changes no owner-approved outcome.
+
+### 54.2 R58-1 — retry ordering made implementable
+
+- **Defect.** The contract said: a failed message is removed from the queue and
+  resolved `Failed`; successors remain queued and unresolved; retry uses `push`
+  (FIFO append); yet retry "must land ahead of successors". These cannot all be
+  true — ordinary `push` appends and can never overtake an already-queued
+  successor.
+- **Correction (preferred resolution — one-outstanding-message invariant).**
+  The production invariant is made explicit and **normative**: **at most one
+  outstanding outbox message per `(physical connection, game subscription)`
+  channel.** It is enforced by three rules:
+  1. **Head-only outbox claim** — a new message for a row already queued under a
+     connection does not exist; the queue holds at most one message per
+     `(row, connection)`.
+  2. **The completion barrier** — a message leaves the queue and its handle
+     resolves only at a terminal completion.
+  3. **One message per `(row, connection)` per dispatch attempt.**
+  The "retry lands ahead of successors" claim is **retracted**. A retry is the
+  **sole** entry for its row while the row's earlier message is unresolved or a
+  successor is queued, so FIFO `push` is sufficient and no `push_front` is
+  added.
+- **Concurrent-worker reclaim case.** The only two-message state is the
+  overlap where worker A enqueues `msg_A`, its lease expires before completion,
+  and worker B reclaims and enqueues the duplicate `msg_B`. This is fenced by
+  the §3.1 step-3 claim-token read-back and the §6.2 mark fencing, deduplicated
+  per AM-2, and FIFO-safe because the retry is the sole entry.
+- **AM-4 init snapshot.** The per-physical-connection init snapshot is the
+  channel's **first frame** — it precedes every outbox row message and is not an
+  outbox row message — so "retry ahead of successors" never applies to it.
+  AM-4's application is *clarified*, not changed.
+- **Tests.** The artificial-successor retry sequence (plan §8.3a sequence 5) is
+  rewritten to the actual permitted single-entry state; failure, retry,
+  duplicate-delivery, and writer-halt tests are retained; a concurrent-worker
+  reclaim-overlap concurrency test is added (plan §14).
+
+### 54.3 R58-2 — disconnection and writer termination distinguished
+
+- **Defect.** The contract treated a dropped `oneshot::Sender` as
+  `Disconnected`. Sender drop alone proves only that the channel/writer is gone;
+  writer cancellation or panic can also drop it, so it cannot prove the physical
+  connection was unregistered or disconnected.
+- **Correction.** The three cases are defined separately:
+  - **Actual physical disconnect:** the connection lifecycle removes the
+    connection under `L_game`; pending queued **and** in-flight completion
+    handles resolve exactly once as `Disconnected` (queued via `resolve_all`,
+    the in-flight handle via the writer observing the close). This is the **only**
+    case in which `Disconnected` is a terminal success outcome.
+  - **Unexpected writer cancellation or panic while still registered:** resolves
+    the in-flight handle **`Failed`** (non-terminal, blocks the mark) and leaves
+    queued handles unresolved until the lifecycle — the owner of the writer's
+    join handle — either restarts the writer (queued handles retained; drain
+    resumes) or removes the connection (all handles resolve `Disconnected`).
+  - **Normal writer termination:** the lifecycle performs the registry cleanup
+    and the completion sequence above.
+- **Coordination guarantees.** No notification is silently lost (wake-up is
+  race-free, R58-3); no completion handle resolves twice (lifecycle is the sole
+  actor for disconnection classification); a connection cannot remain registered
+  after its writer terminated without a defined recovery path (lifecycle
+  restart-or-remove); `Disconnected` is terminal only when the
+  reconnect/fresh-snapshot contract actually applies.
+- The all-eligible-terminal barrier and the `Failed`-blocks-marking rule are
+  **unchanged**; no new owner decision.
+
+### 54.4 R58-3 — writer wake-up defined race-free
+
+- **Defect.** The writer is required to resume after a retry installs a new
+  message, but the contract did not define how a halted or waiting writer is
+  awakened; a lost-wakeup race and undocumented polling were possible.
+- **Correction.** `ConnectionChannel` carries two **internal** fields,
+  `closed: bool` and `wakeup: Notify` — state guarded by the queue mutex and
+  **not a fourth public operation** (the public interface remains exactly
+  `push` / `take_one` / `resolve_all`). Normative rules:
+  1. `push` enqueues under the queue mutex and then calls `notify_one`.
+  2. The writer checks the queue, takes one message when present, and otherwise
+     blocks on `wakeup.wait().await` and re-checks on wake.
+  3. The close path sets `closed` under the mutex and then calls `notify_one`.
+  4. The writer drains until the queue is empty before waiting, so one stored
+     permit per notification suffices; there is no lost-wakeup race and a halted
+     writer resumes on a retry install.
+- Disconnect and cancellation while the writer is waiting follow the R58-2
+  lifecycle rules (the writer observes the close flag and resolves in-flight
+  `Disconnected` only under the lifecycle path).
+
+### 54.5 Files changed
+
+- `docs/architecture/plans/p3-m3.2-postgres-outbox.md` — header (Round 58
+  corrections paragraph); §2.6 (new, Round 58 recording conventions); §3.3
+  (one-outstanding-message invariant, disconnect vs writer termination, IC-9
+  bound adjustment); §3.4 (interface struct `closed`/`wakeup`, wake-up
+  semantics subsection, items 5/7/8/9 rewritten); §7.2 (`Disconnected` arises
+  only from the lifecycle); §8.1 (init snapshot is the first frame); §8.3
+  (one-outstanding-message bullet); §8.3a (sequences 4/5/6 rewritten); §9.2
+  (disconnect and writer-failure bullets); §14 (retry/wake-up unit tests,
+  reclaim-overlap test, R58-2 termination tests).
+- `docs/architecture/decisions/0005-persistence.md` — header/status + Date
+  (Round 58 note); §13 (one-outstanding-message invariant; disconnection vs
+  writer termination; writer wake-up); revision history (Round 58 entry).
+- `docs/architecture/multiplayer.md` — header/status + Date (Round 58 note);
+  §6.4 (per-connection delivery contract, R58-1/R58-2/R58-3 corrected); §7.4
+  (invariant rows updated + new disconnection row); revision history (Round 58
+  entry).
+- `docs/architecture/implementation-roadmap.md` — status block (Round 58 note);
+  P3-M3 **Gate (Round 58)**; M3.2 scope (Round 58 scope additions) and M3.2
+  **Gate (Round 58)**; revision history row.
+- `docs/architecture/review-notes.md` — this §54 entry.
+
+### 54.6 Verification performed
+
+- Consistency greps over the touched files for stale wording (`push_front`,
+  `take_all`, `notify`, `Sender` drop, `Disconnected`, `NOT AUTHORIZED`,
+  `Round 58`). Remaining hits are descriptive (the retraction text, the
+  `resolve_all`/lifecycle rules, and historical Round 55/56/57 entries).
+- Confirmation that no owner decision text changed: OD-1, AM-1…AM-4, D-1…D-12
+  verified unchanged; AM-1/AM-4 applications clarified without editing their
+  decision text.
+- Confirmation that the three-operation channel interface is preserved
+  (`push`/`take_one`/`resolve_all`) and no fourth public operation was added.
+
+### 54.7 Remaining open items
+
+- **IC-1…IC-14** remain open (unchanged from Round 56/57). **IC-1 gates the
+  P3-M4 design.** Implementation choices, not owner decisions.
+- The one-outstanding-message invariant, the disconnect/writer-termination
+  classification, and the wake-up rules are clarifications within AM-1/AM-4; if
+  the owner considers any of them a change to an existing decision's semantics,
+  it should be re-approved as a new amendment. Recorded here as within the
+  existing decisions.
+
+**Round 58 complete. Documentation only, recorded within rev. 11 / rev. 5 with
+no revision bump and no owner decision changed. P3-M3.2 implementation remains
+unauthorized pending the owner's review and approval of the corrected contract
+and implementation plan.**

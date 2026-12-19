@@ -8,10 +8,15 @@
   delivery contract, and "outbox is not an event log"; no revision bump.
   **Round 57 corrections recorded within rev. 5 on 2026-12-19** — channel
   drain interface (`take_one`/`resolve_all`) and watermark-only eligibility;
-  no revision bump)
+  no revision bump.
+  **Round 58 corrections recorded within rev. 5 on 2026-12-19** — retry
+  ordering (one outstanding outbox message per channel), disconnect vs
+  writer-termination classification, and writer wake-up semantics; no revision
+  bump)
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15; rev. 4:
   2026-12-16; rev. 5: 2026-12-19; Round 56 corrections within rev. 5:
-  2026-12-19; Round 57 corrections within rev. 5: 2026-12-19)
+  2026-12-19; Round 57 corrections within rev. 5: 2026-12-19; Round 58
+  corrections within rev. 5: 2026-12-19)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
@@ -125,6 +130,43 @@
   duplicate-tolerant retry is the sole recovery path). The Round 55/56 revision
   history and the rev. 3/rev. 4 text below are preserved as history.
   **Implementation is still not authorized** — the roadmap P3-M3.2 gate applies.
+- **Round 58 corrections (2026-12-19 — documentation only, *within* rev. 5;
+  no revision bump; no owner decision changed).** Three corrections to the Round
+  56/57 **contract detail**, recorded in place in **§13** and mirrored in
+  `multiplayer.md` rev. 11 §6.4/§7.4 and `plans/p3-m3.2-postgres-outbox.md`:
+  - **R58-1** — retry ordering: the Round 56/57 "retry lands **ahead of** any
+    successors" claim is **retracted**. The normative rule is **at most one
+    outstanding outbox message per (connection, game) channel** — the AM-4
+    initial snapshot is the channel's first frame and always precedes any outbox
+    message. The invariant is enforced by head-only claim, the completion
+    barrier, and one message per (row, connection) per dispatch attempt; a retry
+    is the **sole** entry on a halted channel (the queue is provably empty at
+    retry time). The only transient two-message window is the concurrent-worker
+    reclaim overlap, fenced by the claim-token read-back and the mark fencing,
+    FIFO-safe and deduplicated per AM-2.
+  - **R58-2** — disconnection vs writer termination: a dropped `oneshot::Sender`
+    alone does **not** prove disconnection. `Disconnected` is a terminal success
+    only when the connection lifecycle establishes an actual physical disconnect
+    (queued handles resolved `Disconnected` under `L_game`; the in-flight handle
+    resolved `Disconnected` by the writer observing the close). An unexpected
+    writer cancellation while the connection stays registered drops the in-flight
+    `Sender` **without** a lifecycle disconnect, so that drop is classified
+    **`Failed`** (non-terminal, blocks the mark) until the lifecycle restarts the
+    writer (queued messages retained) or removes the connection under `L_game`
+    with `resolve_all(Disconnected)`.
+  - **R58-3** — writer wake-up semantics: the channel carries a private internal
+    `Notify` (not a fourth public operation). `push` enqueues under the channel
+    mutex then `notify_one()`; the writer checks the close flag, drains via
+    `take_one`, and waits on the notify when the queue is empty; the close path
+    sets the flag under the mutex then notifies. Enqueue-before-notify makes the
+    race free; the writer drains until empty before waiting, so a single stored
+    permit suffices.
+  OD-1 and AM-1…AM-4 are **unchanged** (AM-1's application restated exactly —
+  the ordering invariant now rests on the one-outstanding-message invariant;
+  AM-4's application clarified — the initial snapshot is the first frame). The
+  Round 55/56/57 revision history and the rev. 3/rev. 4 text below are preserved
+  as history. **Implementation is still not authorized** — the roadmap P3-M3.2
+  gate applies.
 
 ## Context
 
@@ -878,21 +920,47 @@ and `claim_expires_at` (IC-10). **M3.2's test doubles must therefore support a
 "stuck" mode.** Duplicates on retry are deduped client-side per **AM-2**
 (event `V <= last_applied_version` ⇒ discard; snapshot `V >=
 last_applied_version` ⇒ re-apply idempotently; `V < last_applied_version` ⇒
-discard stale). An in-flight row holds **at most one queued message per
-(row, connection)**; a retry installs a fresh message and a fresh handle at the
-same queue position, before any successor.
+discard stale). An in-flight row holds **at most one outstanding outbox message
+per (connection, game) channel** (R58-1): the AM-4 initial snapshot is the
+channel's first frame and always precedes any outbox message, and the invariant
+is enforced by head-only claim, the completion barrier, and one message per
+(row, connection) per dispatch attempt. A retry installs a fresh message and a
+fresh handle as the **sole** entry on a halted channel — the queue is provably
+empty at retry time, so there is no successor to overtake (the Round 56/57
+"before any successor" wording is **retracted**). The only transient two-message
+window is the concurrent-worker reclaim overlap, fenced by the claim-token
+read-back and the mark fencing, FIFO-safe and deduplicated per AM-2.
 
-**Per-connection delivery contract (normative; R57-1 correction).** Each
-connection's queue is strictly FIFO and drained **one message at a time**
-(`take_one`); every completion handle is resolved **exactly once**. Success
-resolves `Written` and the drain continues. A failure resolves `Failed` and
-**halts that connection's drain**: the writer takes no further message until a
-retry installs a new one or the connection closes, and the connection remains
-registered. Close, client disconnect, or writer termination resolves every
-pending handle **exactly once** as `Disconnected` — queued handles via
-`resolve_all`, the in-flight handle via the writer path or its `Sender` drop —
-and that device recovers by reconnecting and receiving a fresh authoritative
-snapshot at a version ≥ the interrupted one.
+**Per-connection delivery contract (normative; R57-1 corrected, R58-2/R58-3
+clarified).** Each connection's queue is strictly FIFO and drained **one message
+at a time** (`take_one`); every completion handle is resolved **exactly once**.
+Success resolves `Written` and the drain continues. A failure resolves `Failed`
+and **halts that connection's drain**: the writer takes no further message until
+a retry installs a new one or the connection closes, and the connection remains
+registered.
+
+**Disconnection vs writer termination (R58-2).** A dropped `oneshot::Sender`
+alone does **not** prove disconnection. `Disconnected` is a terminal success
+**only** when the connection lifecycle establishes an actual physical disconnect:
+queued handles are resolved `Disconnected` under `L_game` via `resolve_all`, and
+the in-flight handle is resolved `Disconnected` by the writer observing the
+close — and that device recovers by reconnecting and receiving a fresh
+authoritative snapshot at a version ≥ the interrupted one. An **unexpected
+writer cancellation while the connection stays registered** drops the in-flight
+`Sender` **without** a lifecycle disconnect, so that drop is classified
+**`Failed`** (non-terminal, blocks the mark) — not `Disconnected` — and the row
+stays undispatched until the lifecycle (owner of the writer join handle) either
+restarts the writer (queued messages retained, drain resumes) or removes the
+connection under `L_game` with `resolve_all(Disconnected)`. Each handle is
+resolved exactly once.
+
+**Writer wake-up (R58-3).** The channel carries a private internal `Notify` (not
+a fourth public operation). `push` enqueues under the channel mutex then
+`notify_one()`; the writer checks the close flag, drains via `take_one`, and
+waits on the notify when the queue is empty; the close path sets the flag under
+the mutex then notifies. Enqueue-before-notify makes the race free; the writer
+drains until empty before waiting, so a single stored permit suffices and no
+wake-up is lost.
 
 **Ordering (both levels, normative).** *Outbox-row level:* head-only claim
 ordering delivers the event row before the snapshot row becomes head.
@@ -1198,3 +1266,61 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
   recovery path; the client-side AM-2 version rule is the only deduplication
   mechanism). No code, migration, dependency, protobuf, or CI change; **no
   implementation authorized**. Recorded in review-notes round 57 (§53).
+- **Round 58 corrections (2026-12-19 — documentation only, *within* rev. 5;
+  no revision bump; no owner decision changed).** Three contradictions inside
+  the Round 56/57 **contract detail** are corrected in place, all recorded in
+  **§13** and mirrored in `multiplayer.md` rev. 11 §6.4/§7.4 and
+  `docs/architecture/plans/p3-m3.2-postgres-outbox.md`:
+  - **R58-1 — retry ordering made implementable.** The "retry lands **ahead
+    of** any successors" claim is **retracted**: with ordinary FIFO `push` a
+    retry can only append, never overtake an already-queued successor. The
+    invariant is made explicit and normative instead: **at most one outstanding
+    outbox message per `(physical connection, game subscription)` channel**,
+    enforced by (1) head-only outbox claim (a new message for a row already
+    queued under a connection does not exist — the queue holds at most one
+    message per row per connection), (2) the completion barrier (a message is
+    removed from the queue and its handle resolved only when the message
+    reaches a terminal completion), and (3) one message per `(row,
+    connection)` per dispatch attempt. The two-message case is therefore the
+    **concurrent-worker reclaim overlap** (worker A enqueues, its lease expires
+    before completion, worker B reclaims and enqueues the duplicate), fenced by
+    the claim-token read-back and mark fencing, deduplicated per AM-2, and
+    FIFO-safe because the retry **is** the sole entry. The AM-4 init snapshot is
+    the channel's **first frame** — it precedes every outbox row message and is
+    not an outbox row message, so "retry ahead of successors" never applies to
+    it. The artificial-successor retry sequence in the plan is rewritten to use
+    the actual permitted state; failure, retry, duplicate-delivery, and writer-
+    halt tests are retained. No `push_front` or fourth channel operation is
+    added.
+  - **R58-2 — disconnection and writer termination distinguished.** The
+    Round 56/57 identification of a dropped `oneshot::Sender` with disconnection
+    is **withdrawn**: sender drop alone proves only that the channel/writer is
+    gone (cancellation or panic can also drop it). **Actual physical
+    disconnect** is defined as the connection lifecycle removing the connection
+    under `L_game`, resolving all queued and in-flight completion handles
+    exactly once as `Disconnected` — this is the only case in which
+    `Disconnected` is a terminal success outcome. An **unexpected writer
+    cancellation or panic while the connection is still registered** resolves
+    the in-flight handle `Failed` (non-terminal, blocks the mark) and leaves the
+    queued handles unresolved until the lifecycle either restarts the writer
+    (queued handles retained; drain resumes) or removes the connection (all
+    handles resolve `Disconnected`). The writer's join handle is owned by the
+    connection lifecycle, which is the only actor that may classify
+    disconnection. The all-eligible-terminal barrier is unchanged.
+  - **R58-3 — writer wake-up defined race-free.** `ConnectionChannel` carries
+    two internal fields, `closed: bool` and a `wakeup: Notify` (state guarded by
+    the queue mutex; **not** a fourth public operation — the public interface
+    remains exactly `push` / `take_one` / `resolve_all`). Normative rules:
+    `push` enqueues under the mutex and then calls `notify_one`; the writer
+    checks the queue, takes one message when present, and otherwise blocks on
+    `wakeup.wait().await` and re-checks; the close path sets `closed` under the
+    mutex and then calls `notify_one`; the writer drains until the queue is
+    empty before waiting, so one stored permit per notification suffices and
+    there is no lost-wakeup race. Disconnect and cancellation while the writer
+    is waiting follow the R58-2 lifecycle rules.
+  **OD-1 and AM-1…AM-4 are unchanged** — AM-1's decision text is preserved and
+  its application is *clarified* (the ordering invariant now rests on the
+  one-outstanding-message invariant rather than a retraction of ordering
+  itself); AM-4's application is *clarified* (the init snapshot is the channel's
+  first frame). No code, migration, dependency, protobuf, or CI change; **no
+  implementation authorized**. Recorded in review-notes round 58 (§54).
