@@ -3,7 +3,9 @@
 > Status: **Proposed — rev. 11 (Round 55 P3-M3.2 outbox contract
 > finalization; ADR-0005 rev. 5; **Round 56 corrections within rev. 11** —
 > completion barrier, per-connection ordering, delivered watermark,
-> delivery contract, outbox-is-not-an-event-log)** (awaiting owner approval
+> delivery contract, outbox-is-not-an-event-log; **Round 57 corrections
+> within rev. 11** — channel drain interface and watermark-only eligibility)**
+> (awaiting owner approval
 > of the architecture as a whole; the seven §14 owner decisions were
 > **approved 2026-12-14**; ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2,
 > ADR-0005 rev. 3, and §14A D-1…D-10 were **approved 2026-12-15**; ADR-0005
@@ -11,7 +13,7 @@
 > §14A **D-12** (transactional outbox notification intent) and the §14B
 > amendments **AM-1…AM-4** were **approved 2026-12-19** (Round 55); **no
 > implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19; Round 57 corrections within rev. 11: 2026-12-19**)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -983,18 +985,20 @@ loses nothing durable — the client resyncs by version gap on reconnect.
     claim order.
   - **Invariant: no later snapshot may be written on a connection while an
     earlier terminal event for that connection is unresolved.**
-- **Per-connection delivery contract (Round 56, normative):** each
-  connection's delivery queue is drained **strictly FIFO, one message at a
-  time**, and every completion handle is resolved **exactly once**. A write
-  failure resolves that message as **retryable-failed** and **halts that
-  connection's queue**: later messages stay queued and unresolved until the
-  earlier message resolves, and the connection remains registered. A retry
-  installs a fresh message at the same queue position before any successor.
-  Connection close (client disconnect or writer termination) resolves every
-  pending handle **exactly once** as **disconnected**. A disconnected device
-  recovers by reconnecting and receiving a fresh authoritative snapshot at a
-  version ≥ the interrupted one. Full contract: ADR-0005 §13 and
-  `plans/p3-m3.2-postgres-outbox.md` §3.3/§3.4.
+- **Per-connection delivery contract (Round 56, R57-1 corrected, normative):**
+  each connection's delivery queue is drained **strictly FIFO, one message at a
+  time** (`take_one`), and every completion handle is resolved **exactly once**.
+  A write failure resolves that message as **retryable-failed** and **halts that
+  connection's drain**: the writer takes no further message until a retry
+  installs a new one or the connection closes, later messages stay queued and
+  unresolved, and the connection remains registered. A retry installs a fresh
+  message ahead of any successor (provably the sole entry under head-only
+  claim). Connection close (client disconnect or writer termination) resolves
+  every pending handle **exactly once** as **disconnected** — queued handles via
+  `resolve_all`, the in-flight handle via the writer path or its `Sender` drop.
+  A disconnected device recovers by reconnecting and receiving a fresh
+  authoritative snapshot at a version ≥ the interrupted one. Full contract:
+  ADR-0005 §13 and `plans/p3-m3.2-postgres-outbox.md` §3.3/§3.4.
 
 ### 6.5 Why no durable `game_events` table initially
 
@@ -1428,7 +1432,7 @@ the `game_commands` record (§8.2 step 11). Consequences:
 | Notification intent is atomic with the transition (rev. 11, D-12) | outbox rows inserted in the **same transaction** as the transition and command record (§8.2 step 11, §7.3d); `UNIQUE (game_id, version, kind)` + `CHECK (version <> 0 OR kind = 'event')` + FK to `games` (§7.3); version-0 rows exclusively `GameCreatedEvent` (repository-enforced, tested) |
 | One event row and one snapshot row per version at most | `UNIQUE (game_id, version, kind)` (§7.3) |
 | Terminal event delivered before same-version snapshot (rev. 11, AM-1) | two rows inserted in one transaction (§5.1/§8.2 step 11); head-only claim ordering delivers the event row before the snapshot row becomes head (§7.3d); no `SKIP LOCKED`, no cross-row locking. **Per-connection (Round 56):** the snapshot row is not claimed until the event row is dispatched, and dispatch requires every eligible connection to be terminal (§7.3d) — so no connection can observe the snapshot before its event |
-| No later snapshot written on a connection while an earlier terminal event for that connection is unresolved (Round 56) | head-only claim + the corrected barrier (§7.3d) + the per-connection delivery contract (§6.4): each connection's queue is FIFO, owned by one process, and halted on a write failure until the earlier message resolves |
+| No later snapshot written on a connection while an earlier terminal event for that connection is unresolved (Round 56, R57-1 corrected) | head-only claim + the corrected barrier (§7.3d) + the per-connection delivery contract (§6.4): each connection's queue is FIFO, owned by one process, and halted on a write failure until a retry re-installs a message or the connection closes |
 | No stale snapshot replaces newer state (rev. 11, AM-2) | client contract §6.2: snapshot with `version < last_applied_version` is discarded |
 | No plaintext token in any outbox payload | payloads are versioned JSON of the `ServerMessage` payload (§7.3d); the v0 row carries only `{ creator_player_id, color }` (§9.6) |
 
@@ -3767,3 +3771,37 @@ applied in place below. No implementation is authorized by this recording.
   §6.3 subscribe-then-snapshot race mechanism, the §6.4 subscription-lifetime
   rule, and R13 single-instance process-local locking. **No P3-M3.2
   implementation authorized.** Round history: review-notes.md round 56 (§52).
+- *(rev. 11, **Round 57 reconciliation**, 2026-12-19 — **within rev. 11, no
+  revision bump.** Corrections to the Round 56 contract detail; no owner
+  decision changed; documentation only.)* **Round 57 corrections
+  (R57-1…R57-2):**
+  - **R57-1 — channel drain interface and writer contract made exact.** The
+    Round 56 `take_all` wording is replaced by a three-operation interface —
+    `push` (append under `L_game`), `take_one` (the writer takes exactly one
+    message, no lock held), and `resolve_all(completion)` (resolve every queued
+    handle exactly once) — and the nine-item per-connection writer contract is
+    made explicit: obtain-one, in-flight isolation, success ⇒ `Written` and
+    continue, failure ⇒ resolve `Failed` and **halt that connection's drain**
+    (resume only on a retry install or close), successors stay queued and
+    unresolved, the retry lands ahead of any successors (provably the sole entry
+    under head-only claim, so no `push_front` is added), disconnect resolves
+    in-flight + queued exactly once `Disconnected`, and cancellation/termination
+    resolves in-flight + queued exactly once. Applied: §6.4 delivery contract,
+    §7.4 invariant row; ADR-0005 §13; plan §3.2/§3.4.
+  - **R57-2 — eligibility is the delivered watermark alone.** The Round 56
+    "exclude a connection with a recorded terminal completion for the row being
+    dispatched" rule is **withdrawn**. Eligibility is `E = { c : c registered
+    AND W_c < V }` **alone**; a connection `Written` for a terminal version's
+    event row still has `W_c = V - 1 < V` and remains in the retry set for
+    **both** the event row (a duplicate deduplicated per AM-2) and the snapshot
+    row. Duplicate-tolerant retry is the sole recovery path. The per-connection
+    ordering invariant is enforced by head-only claim, the corrected barrier,
+    and the writer halt — **not** by exclusion. Concrete per-connection
+    operation sequences are added to the plan (§8.3a) and the test matrix is
+    extended (plan §14). multiplayer.md carried **no** exclusion claim, so only
+    the writer-drain wording in §6.4/§7.4 needed tightening.
+  Cross-cutting content preserved verbatim: OD-1, AM-1…AM-4 (§14A/§14B), the
+  §8.2 transaction sequence, §8.4/§8.5, the §6.2 client contract, the §6.3
+  subscribe-then-snapshot race mechanism, the §6.4 subscription-lifetime rule,
+  and R13 single-instance process-local locking. **No P3-M3.2 implementation
+  authorized.** Round history: review-notes.md round 57 (§53).

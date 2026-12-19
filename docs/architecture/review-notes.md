@@ -4975,3 +4975,159 @@ the finalized contract and implementation plan.**
 no revision bump and no owner decision changed. P3-M3.2 implementation remains
 unauthorized pending the owner's review and approval of the corrected contract
 and implementation plan.**
+
+## 53. Round 57 (2026-12-19) — P3-M3.2 outbox queue and retry consistency corrections (documentation only)
+
+> Numbering convention (carried from §52): §49 = Round 50, §50 = Round 52,
+> §51 = Round 55, §52 = Round 56, **§53 = Round 57**.
+
+### 53.1 Scope and baseline
+
+- Baseline verified before editing: `git fetch origin`; `git status -sb` →
+  `## main...origin/main` (clean); `HEAD` == `origin/main` ==
+  `ae2fee386972423d57236dd5a11a2ac8ffc8c593` (Round 56 commit); no stashes. No
+  divergence requiring a stop-and-report.
+- Documentation only. Two **contract-detail** corrections to the Round 56
+  channel-drain and retry design, made before implementation starts.
+- **No owner decision changed.** OD-1 (Option A, transactional outbox) and
+  AM-1…AM-4 are preserved verbatim. AM-2's **decision text is unchanged**; its
+  **application is strengthened** (duplicate-tolerant retry is the sole recovery
+  path; the client-side AM-2 version rule is the only deduplication mechanism).
+- Recorded as an **in-revision reconciliation** ("Round 57 correction,
+  2026-12-19") within ADR-0005 rev. 5, multiplayer.md rev. 11, and roadmap
+  rev. 11 — following the Round 50 and Round 56 precedent. **No revision
+  bumps.**
+- Rationale for not requiring a new owner decision: the channel-drain interface
+  and the retry-eligibility rule were never owner decisions — they were Round 55/
+  56 *contract details* recorded in plan §3.3/§3.4/§7.3 and ADR-0005 §13.
+  Replacing `take_all` with `take_one`/`resolve_all` and withdrawing the
+  "exclude an already-delivered row" rule therefore changes no owner-approved
+  outcome.
+
+### 53.2 R57-1 — channel drain interface and writer contract made exact
+
+- **Defect.** The Round 56 contract described the writer draining the queue and
+  used a `take_all`-style batch operation, which contradicted the "later
+  messages stay queued and unresolved" invariant: `take_all` removes *every*
+  queued message at once, so a failure could not leave the successors queued and
+  unresolved while the in-flight message is held. The interface was also left
+  unspecified (no named operations), so the per-connection writer contract was
+  under-determined.
+- **Correction.** The `NotificationSink` per-connection channel exposes exactly
+  three synchronous operations:
+  - `push(msg, done)` — append to the tail under `L_game` (the sole enqueue
+    path; under head-only claim the queue is provably empty at retry time, so no
+    `push_front` is added).
+  - `take_one() -> Option<(OutboxMessage, oneshot::Sender<Completion>)>` — the
+    writer takes **exactly one** message, holding **no lock**.
+  - `resolve_all(completion)` — resolve **every queued** handle exactly once
+    (the in-flight handle is resolved by the writer path, not by `resolve_all`).
+  **No `push_front`, no `take_all`.**
+- **Nine-item per-connection writer contract (normative):**
+  1. `take_one` obtains exactly one message; no lock is held while writing.
+  2. The in-flight message is isolated; all remaining queued messages stay
+     untouched and unresolved.
+  3. Success ⇒ mark `Written`, then take the next message.
+  4. Failure ⇒ resolve `Failed` and **halt that connection's drain**; the
+     connection remains registered.
+  5. The halt is **per-connection** and resumes only on a retry install or on
+     connection close.
+  6. Successor messages stay queued and unresolved while the drain is halted.
+  7. A retry lands **ahead of** any successors (provably the sole entry under
+     head-only claim, so the general rule is stated defensively).
+  8. Disconnect: the critical section removes the channel under `L_game` and
+     calls `resolve_all(Disconnected)` for **queued** handles; the **in-flight**
+     handle is resolved by the writer path (writer detects close, or drops the
+     `Sender` ⇒ `Disconnected`) — the disconnect critical section cannot resolve
+     the in-flight handle because the writer owns the `Sender`.
+  9. Cancellation / termination resolves the in-flight handle **and** all queued
+     handles exactly once.
+- This supersedes the loose "halts until the earlier message resolves" wording
+  in `multiplayer.md` §6.4/§7.4 and ADR-0005 §13, and replaces the Round 56
+  `take_all` wording in plan §3.4.
+- **IC-9 barrier wait bound refinement:** on expiry the worker calls
+  `resolve_all(Completion::Failed)` (resolving queued handles); an in-flight
+  handle held by a stuck writer is resolved when that connection closes; the
+  cycle aborts without marking, the row is undispatched and reclaimable.
+- Concrete per-connection operation sequences are added to the plan (§8.3a),
+  covering: (1) single non-terminal message; (2) single terminal message;
+  (3) A `Written` + B `Failed` with duplicate-and-retry; (4) disconnect
+  mid-write; (5) writer failure halting with successors held; (6) writer
+  cancellation/termination; (7) IC-9 bound expiry.
+
+### 53.3 R57-2 — eligibility is the delivered watermark alone
+
+- **Defect.** The Round 56 rule "a connection with a recorded terminal
+  completion for the row being dispatched is excluded from that row's retry set"
+  contradicted the delivered-watermark definition: a connection `Written` for a
+  terminal version's **event** row has `W_c = V - 1 < V`, so it is *eligible*
+  for that version's **snapshot** row — but the exclusion rule removed it from
+  the retry set, so it could never receive the snapshot carrying `result`. The
+  two rules could not both hold.
+- **Correction (Option A — duplicate-tolerant retry).** Eligibility is
+  `E = { c : c registered AND W_c < V }` **alone**. There is **no** "exclude an
+  already-delivered row" rule. A connection `Written` on the event row but not
+  the snapshot has `W_c = V - 1 < V` and **remains in `E`** for both the event
+  retry (a duplicate, deduplicated client-side per AM-2 `V <= last_applied_version`)
+  and the snapshot row.
+- **Ordering is preserved without exclusion:** head-only claim marks the event
+  row before the snapshot row becomes claimable, so the event retry and the
+  snapshot delivery cannot interleave out of order on a connection. The
+  per-connection ordering invariant is enforced by head-only claim, the corrected
+  barrier, and the writer halt — **not** by exclusion.
+- **Retry enqueues to the whole recomputed `E`** (no skip of connections already
+  `Written` on the row being dispatched). Duplicate delivery is idempotent under
+  AM-2; this closes the partial-success retry hole without any exclusion rule.
+- This withdraws the Round 56 exclusion sentence in §52.4 (R56-3) and the
+  exclusion wording in plan §3.3/§7.3, ADR-0005 §13, and the roadmap.
+- `multiplayer.md` carried **no** exclusion claim (grep confirmed only unrelated
+  clocks/leaderboard lines), so only the writer-drain wording in §6.4/§7.4 needed
+  tightening for R57-1.
+
+### 53.4 Files changed
+
+- `docs/architecture/plans/p3-m3.2-postgres-outbox.md` — header (Round 57
+  corrections paragraph); §2.5 (new, Round 57 recording conventions); §3.2
+  boundary bullet; §3.3 (eligibility, one-queued-message invariant, disconnect
+  vs pending completion, IC-9 bound); §3.4 (rewritten — three-op interface,
+  nine-item contract); §7.3 (delivered-watermark paragraph); §8.3 (case matrix
+  cases 2 and 4); §8.3a (new, per-connection operation sequences); §9.2 (two
+  bullets); §14 (test matrix).
+- `docs/architecture/decisions/0005-persistence.md` — header/status (Round 57
+  note); §13 (eligibility watermark-only; per-connection delivery contract
+  R57-1 correction); revision history (Round 57 entry).
+- `docs/architecture/multiplayer.md` — header/status + Date (Round 57 note);
+  §6.4 (per-connection delivery contract, R57-1 corrected); §7.4 (invariant
+  row); revision history (Round 57 entry).
+- `docs/architecture/implementation-roadmap.md` — status block (Round 57 note);
+  P3-M3 **Gate (Round 57)**; M3.2 scope (R57-1/R57-2 corrections + Round 57
+  scope additions) and M3.2 **Gate (Round 57)**; revision history row.
+- `docs/architecture/review-notes.md` — this §53 entry.
+
+### 53.5 Verification performed
+
+- Consistency greps over the touched files for stale wording (`take_all`,
+  `push_front`, `excluded`, `already delivered`, `already-delivered`,
+  `one message at a time`, `earlier message resolves`, `NOT AUTHORIZED`).
+  Remaining `take_all` hits are descriptive (the R57-1 replacement text);
+  remaining `excluded` hits are correct (registration-protocol `W_c < V`
+  semantics, Redis/clock exclusions, the applied-version defect rationale).
+- Confirmation that no owner decision text changed: OD-1, AM-1…AM-4, D-1…D-12
+  verified unchanged; AM-2's application strengthened without editing its
+  decision.
+- Confirmation that `multiplayer.md` carried no exclusion claim, so no
+  eligibility wording there required withdrawal.
+
+### 53.6 Remaining open items
+
+- **IC-1…IC-14** remain open (unchanged from Round 56). **IC-1 gates the P3-M4
+  design.** Implementation choices, not owner decisions.
+- The delivered-watermark definition and the duplicate-tolerant retry rule are
+  clarifications within AM-1/AM-2/AM-4; if the owner considers either a change to
+  an existing decision's semantics, it should be re-approved as a new amendment.
+  Recorded here as within the existing decisions.
+
+**Round 57 complete. Documentation only, recorded within rev. 11 / rev. 5 with
+no revision bump and no owner decision changed. P3-M3.2 implementation remains
+unauthorized pending the owner's review and approval of the corrected contract
+and implementation plan.**

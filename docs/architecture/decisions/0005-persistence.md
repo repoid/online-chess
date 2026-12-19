@@ -5,10 +5,13 @@
   authorized; the roadmap P3-M3 entry remains the implementation gate.
   **Round 56 corrections recorded within rev. 5 on 2026-12-19** — completion
   barrier, claim-token read-back fencing, delivered watermark, per-connection
-  delivery contract, and "outbox is not an event log"; no revision bump)
+  delivery contract, and "outbox is not an event log"; no revision bump.
+  **Round 57 corrections recorded within rev. 5 on 2026-12-19** — channel
+  drain interface (`take_one`/`resolve_all`) and watermark-only eligibility;
+  no revision bump)
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15; rev. 4:
   2026-12-16; rev. 5: 2026-12-19; Round 56 corrections within rev. 5:
-  2026-12-19)
+  2026-12-19; Round 57 corrections within rev. 5: 2026-12-19)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
@@ -95,6 +98,33 @@
   OD-1 and AM-1…AM-4 are **unchanged**; the Round 55 revision history and the
   rev. 3/rev. 4 text below are preserved as history. **Implementation is still
   not authorized** — the roadmap P3-M3.2 gate applies.
+- **Round 57 corrections (2026-12-19 — documentation only, *within* rev. 5;
+  no revision bump; no owner decision changed).** Two corrections to the Round 56
+  **contract detail**, recorded in place in **§13** and mirrored in
+  `multiplayer.md` rev. 11 §6.4/§7.4 and `plans/p3-m3.2-postgres-outbox.md`:
+  - **R57-1** — the channel drain interface and writer contract are made exact:
+    the Round 56 `take_all` wording is replaced by a three-operation interface —
+    `push` (append under `L_game`), `take_one` (the writer takes exactly one
+    message, no lock held), and `resolve_all(completion)` (resolve every queued
+    handle exactly once) — and the nine-item per-connection writer contract is
+    made explicit (obtain-one, in-flight isolation, success ⇒ `Written` and
+    continue, failure ⇒ resolve `Failed` and **halt that connection's drain**,
+    successors queued and unresolved, retry lands ahead of successors, disconnect
+    resolves in-flight + queued exactly once `Disconnected`, cancellation/
+    termination resolves in-flight + queued exactly once). This supersedes the
+    loose "halts until the earlier message resolves" wording.
+  - **R57-2** — eligibility is the **delivered watermark alone**: the Round 56
+    "exclude a connection with a recorded terminal completion for the row being
+    dispatched" rule is **withdrawn**; eligibility is `E = { c : c registered
+    AND W_c < V }` **alone**, so a connection `Written` for a terminal version's
+    event row remains in the retry set for **both** the event row (a duplicate
+    deduplicated per AM-2) and the snapshot row. Duplicate-tolerant retry is the
+    sole recovery path; the ordering invariant is enforced by head-only claim,
+    the corrected barrier, and the writer halt — **not** by exclusion.
+  OD-1 and AM-1…AM-4 are **unchanged** (AM-2's application strengthened —
+  duplicate-tolerant retry is the sole recovery path). The Round 55/56 revision
+  history and the rev. 3/rev. 4 text below are preserved as history.
+  **Implementation is still not authorized** — the roadmap P3-M3.2 gate applies.
 
 ## Context
 
@@ -825,9 +855,14 @@ terminally completed for `c`. This is required: with `W_c` defined by *applied*
 version, a connection already `Written` for a terminal version's **event** row
 would satisfy `W_c = V` and be excluded from the **same version's snapshot**
 row — it would apply the terminal event but never receive the authoritative
-snapshot carrying `result`. A connection with a recorded terminal completion
-for the row being dispatched is excluded from that row's retry set, which also
-keeps the per-connection ordering invariant trivially true.
+snapshot carrying `result`. **Eligibility is determined by the delivered
+watermark alone (R57-2 correction):** there is **no separate exclusion** for a
+connection with a recorded terminal completion for the row being dispatched. A
+connection `Written` for a terminal version's event row still has `W_c =
+V - 1 < V`, so it remains in the retry set for **both** the event row (a
+duplicate it deduplicates per AM-2) and the snapshot row. The per-connection
+ordering invariant is enforced by head-only claim, the corrected barrier, and
+the writer halt — not by exclusion.
 
 **`Failed` is non-terminal and retryable while the connection remains
 registered**, and it **blocks the mark**. There is no partial-success mark:
@@ -847,15 +882,17 @@ discard stale). An in-flight row holds **at most one queued message per
 (row, connection)**; a retry installs a fresh message and a fresh handle at the
 same queue position, before any successor.
 
-**Per-connection delivery contract (normative).** Each connection's queue is
-strictly FIFO and drained **one message at a time**; every completion handle is
-resolved **exactly once**. Success resolves `Written` and the drain continues.
-A failure resolves `Failed` and **halts that connection's queue**: no further
-message is taken or written until the earlier message resolves, and the
-connection remains registered. Close, client disconnect, or writer termination
-resolves every pending handle **exactly once** as `Disconnected`; that device
-recovers by reconnecting and receiving a fresh authoritative snapshot at a
-version ≥ the interrupted one.
+**Per-connection delivery contract (normative; R57-1 correction).** Each
+connection's queue is strictly FIFO and drained **one message at a time**
+(`take_one`); every completion handle is resolved **exactly once**. Success
+resolves `Written` and the drain continues. A failure resolves `Failed` and
+**halts that connection's drain**: the writer takes no further message until a
+retry installs a new one or the connection closes, and the connection remains
+registered. Close, client disconnect, or writer termination resolves every
+pending handle **exactly once** as `Disconnected` — queued handles via
+`resolve_all`, the in-flight handle via the writer path or its `Sender` drop —
+and that device recovers by reconnecting and receiving a fresh authoritative
+snapshot at a version ≥ the interrupted one.
 
 **Ordering (both levels, normative).** *Outbox-row level:* head-only claim
 ordering delivers the event row before the snapshot row becomes head.
@@ -1127,3 +1164,37 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
   its application is *strengthened* (the ordering now also holds per
   connection). No code, migration, dependency, protobuf, or CI change; **no
   implementation authorized**. Recorded in review-notes round 56 (§52).
+- **Round 57 corrections (2026-12-19 — documentation only, *within* rev. 5;
+  no revision bump; no owner decision changed).** Two contradictions inside the
+  Round 56 **contract detail** are corrected in place, all recorded in **§13**
+  and mirrored in `multiplayer.md` rev. 11 §6.4/§7.4 and
+  `docs/architecture/plans/p3-m3.2-postgres-outbox.md`:
+  - **R57-1 — channel drain interface and writer contract made exact.** The
+    Round 56 `take_all` wording is replaced by a three-operation interface —
+    `push` (append under `L_game`), `take_one` (the writer takes exactly one
+    message, no lock held), and `resolve_all(completion)` (resolve every queued
+    handle exactly once) — and the nine-item per-connection writer contract is
+    made explicit: obtain-one, in-flight isolation, success ⇒ `Written` and
+    continue, failure ⇒ resolve `Failed` and **halt that connection's drain**
+    (resume only on a retry install or close), successors stay queued and
+    unresolved, the retry lands ahead of any successors (provably the sole
+    entry under head-only claim, so no `push_front` is added), disconnect
+    resolves in-flight + queued exactly once `Disconnected`, and
+    cancellation/termination resolves in-flight + queued exactly once. This
+    supersedes the loose "halts until the earlier message resolves" wording.
+  - **R57-2 — eligibility is the delivered watermark alone.** The Round 56
+    "exclude a connection with a recorded terminal completion for the row being
+    dispatched" rule (R56-3's exclusion sentence) is **withdrawn**. Eligibility
+    is `E = { c : c registered AND W_c < V }` **alone**; a connection `Written`
+    for a terminal version's event row still has `W_c = V - 1 < V` and remains
+    in the retry set for **both** the event row (a duplicate deduplicated per
+    AM-2) and the snapshot row. Duplicate-tolerant retry is the sole recovery
+    path. The per-connection ordering invariant is enforced by head-only claim,
+    the corrected barrier, and the writer halt — **not** by exclusion. Concrete
+    per-connection operation sequences are added to the plan (§8.3a) and the
+    test matrix is extended (plan §14).
+  **OD-1 and AM-1…AM-4 are unchanged** — AM-2's decision text is preserved and
+  its application is *strengthened* (duplicate-tolerant retry is the sole
+  recovery path; the client-side AM-2 version rule is the only deduplication
+  mechanism). No code, migration, dependency, protobuf, or CI change; **no
+  implementation authorized**. Recorded in review-notes round 57 (§53).
