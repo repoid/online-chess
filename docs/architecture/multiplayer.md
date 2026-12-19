@@ -1,15 +1,17 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
 > Status: **Proposed — rev. 11 (Round 55 P3-M3.2 outbox contract
-> finalization; ADR-0005 rev. 5)** (awaiting owner approval of the architecture
-> as a whole; the seven §14 owner decisions were **approved 2026-12-14**;
-> ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2, ADR-0005 rev. 3, and
-> §14A D-1…D-10 were **approved 2026-12-15**; ADR-0005 rev. 4 §11/§12 and
-> §14A D-11 were **approved 2026-12-16** (Round 49); §14A **D-12**
-> (transactional outbox notification intent) and the §14B amendments
-> **AM-1…AM-4** were **approved 2026-12-19** (Round 55); **no implementation
-> authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19)
+> finalization; ADR-0005 rev. 5; **Round 56 corrections within rev. 11** —
+> completion barrier, per-connection ordering, delivered watermark,
+> delivery contract, outbox-is-not-an-event-log)** (awaiting owner approval
+> of the architecture as a whole; the seven §14 owner decisions were
+> **approved 2026-12-14**; ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2,
+> ADR-0005 rev. 3, and §14A D-1…D-10 were **approved 2026-12-15**; ADR-0005
+> rev. 4 §11/§12 and §14A D-11 were **approved 2026-12-16** (Round 49);
+> §14A **D-12** (transactional outbox notification intent) and the §14B
+> amendments **AM-1…AM-4** were **approved 2026-12-19** (Round 55); **no
+> implementation authorized by this document**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19**)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -940,46 +942,99 @@ loses nothing durable — the client resyncs by version gap on reconnect.
   snapshot is a read of the committed state — it issues no new version and
   no second event.
 - **Per-connection initialization (rev. 11 / §14B AM-4 — approved
-  2026-12-19):** every **physical** connection is initialized on its own
-  boundary, independently of the subscription's other connections:
+  2026-12-19; Round 56 clarification):** every **physical** connection is
+  initialized on its own boundary, independently of the subscription's other
+  connections:
   (1) register the connection (its delivery channel is created under the
   per-game lock); (2) capture **its own** authoritative snapshot at a
   defined serialization boundary; (3) establish **that connection's own**
   watermark from the captured snapshot version; (4) enqueue the initial
   snapshot to that connection's channel as its first frame; (5) activate
-  normal event delivery for that connection. Guarantee: **no event that
-  should follow the snapshot is delivered before the snapshot is
-  enqueued** — later events are enqueued to the channel only after
-  registration completes. A second device joining an existing subscription
-  gets **its own** boundary (it does not reuse the existing device's
-  watermark), and its initialization does not block already-initialized
-  connections. The subscription lifetime rule above is unchanged: the
-  subscription survives while ≥1 connection remains and is dropped when
-  the last disconnects — no persistent empty-audience subscriptions exist.
-- **Ordering guarantee (rev. 11 / §14B AM-1 — approved 2026-12-19):** for
-  a terminal transition, the terminal event is delivered **before** the
-  authoritative snapshot at the same version. This is enforced by the
-  transactional outbox (§7.3d): the terminal transition inserts the event
-  row and the snapshot row in one transaction, and the head-only claim
-  ordering (§7.3d) delivers the event row before the snapshot row becomes
-  head — under any worker interleaving. No cross-row locking is required.
+  normal event delivery for that connection.
+  Steps (1)–(5) are **one atomic critical section** under the per-game lock:
+  channel creation, snapshot read, and watermark establishment cannot be
+  observed separately. A concurrent recipient-set recomputation therefore
+  observes either "not registered" or "registered with its own snapshot
+  version", never an intermediate — so a device that registers while an
+  outbox row is in flight is either included (its watermark is below the row
+  version) or subsumed by its own fresh snapshot.
+  Guarantee: **no event that should follow the snapshot is delivered before
+  the snapshot is enqueued** — later events are enqueued to the channel only
+  after registration completes. A second device joining an existing
+  subscription gets **its own** boundary (it does not reuse the existing
+  device's watermark), and its initialization does not block
+  already-initialized connections. The subscription lifetime rule above is
+  unchanged: the subscription survives while ≥1 connection remains and is
+  dropped when the last disconnects — no persistent empty-audience
+  subscriptions exist.
+- **Ordering guarantee (rev. 11 / §14B AM-1 — approved 2026-12-19; Round 56
+  extended):** for a terminal transition, the terminal event is delivered
+  **before** the authoritative snapshot at the same version — **both at the
+  outbox-row level and on every individual connection**.
+  - *Outbox-row level:* the terminal transition inserts the event row and the
+    snapshot row in one transaction, and head-only claim ordering (§7.3d)
+    delivers the event row before the snapshot row becomes head — under any
+    worker interleaving. No cross-row locking is required.
+  - *Per-connection level:* the snapshot row is not claimed until the event
+    row is dispatched, and dispatch requires **every** eligible connection to
+    reach a terminal outcome (§7.3d), so no connection can be sent the
+    snapshot before its event is resolved. Each connection's delivery channel
+    is FIFO and owned by exactly one process, with messages enqueued in
+    claim order.
+  - **Invariant: no later snapshot may be written on a connection while an
+    earlier terminal event for that connection is unresolved.**
+- **Per-connection delivery contract (Round 56, normative):** each
+  connection's delivery queue is drained **strictly FIFO, one message at a
+  time**, and every completion handle is resolved **exactly once**. A write
+  failure resolves that message as **retryable-failed** and **halts that
+  connection's queue**: later messages stay queued and unresolved until the
+  earlier message resolves, and the connection remains registered. A retry
+  installs a fresh message at the same queue position before any successor.
+  Connection close (client disconnect or writer termination) resolves every
+  pending handle **exactly once** as **disconnected**. A disconnected device
+  recovers by reconnecting and receiving a fresh authoritative snapshot at a
+  version ≥ the interrupted one. Full contract: ADR-0005 §13 and
+  `plans/p3-m3.2-postgres-outbox.md` §3.3/§3.4.
 
 ### 6.5 Why no durable `game_events` table initially
 
 A durable per-event log is **not required** for the initial release:
 
-1. Every transition is **durably committed before it is published** (§8.2
-   step 12), so the durable record is the game record + move history +
-   command records (§7) — not an event stream.
+1. Every transition is **durably committed before it is published**: with the
+   transactional outbox the notification intent is inserted **inside** the
+   transition transaction (§8.2 step 11, §7.3d), and in-memory state advances
+   only after the commit (§8.2 step 13). The durable record is the game record
+   + move history + command records (§7) — not an event stream.
 2. Clients detect any gap by **version comparison** and recover with an
    authoritative **snapshot** (§6.2); the subscribe-then-snapshot mechanism
    (§6.3) closes the only race that could otherwise lose an event.
 3. The events themselves are **derived** from the durable record (replay of
-   `initial_fen` + ordered UCI), so persisting them separately would be
+   `initial_fen` + ordered UCI), so a durable *event history* would be
    redundant storage with no new guarantee.
 4. **Durable replay/audit is a future extension**: if event history must
    survive beyond snapshot recovery (e.g. audit, analytics), a `game_events`
    table is added then — explicitly deferred, not assumed now.
+
+**Clarification (rev. 11, Round 56): the outbox is not an event log.** The
+`notification_outbox` table is a **durable notification-delivery coordination
+mechanism** that stores delivery and recovery payloads. It is **not** the
+canonical chess-game history and **not** an event-sourcing model:
+
+- the authoritative game state and move history remain `games` +
+  `game_moves` + `initial_fen` (§7.5); canonical reconstruction reads those,
+  never the outbox;
+- the outbox is **keyed by delivery state** (`dispatched_at`, `claimed_at`,
+  `claim_owner`, `claim_token`, `claim_expires_at`), not by an append-only
+  event sequence;
+- it holds at most one event row and one snapshot row per version, and is not
+  an append-only log of the game's event history;
+- **no replay-from-outbox recovery path exists** — recovery reads the durable
+  game record (§7.5).
+
+So event payloads **are** stored in the outbox, as delivery records, not as
+history. Points 1–4 above are unchanged by this: the rationale is that a
+durable *event history* is not required, not that no event payload is ever
+persisted. See ADR-0005 §13 and `plans/p3-m3.2-postgres-outbox.md` §15.
 
 ### 6.6 Client state machine
 
@@ -1311,20 +1366,26 @@ the `game_commands` record (§8.2 step 11). Consequences:
   `CommandAck::GameCreated`. The withdrawn version-zero broadcast proposal
   (§14B AM-3) leaves no text behind — version-zero semantics are unchanged
   (§6.1: `CreateGame` starts `version = 0`).
-- **Delivery (P3-M3.2, transport-neutral):** a worker claims the **head**
-  undispatched row per game (`ORDER BY version ASC,
+- **Delivery (P3-M3.2, transport-neutral; Round 56 corrected):** a worker
+  claims the **head** undispatched row per game (`ORDER BY version ASC,
   (kind = 'snapshot')::int ASC, id ASC LIMIT 1 FOR UPDATE`), leases it with
-  a fencing token (`claim_token`), recomputes the eligible recipient set
-  **under the per-game lock** (`version > W_c` for each registered
-  connection — claim-time membership is advisory only), pushes to each
-  connection's channel, awaits per-connection completions, and marks the
-  row dispatched only when **≥1 completion is terminal** (`Written` or
-  `Disconnected`); **all-`Failed` leaves the row undispatched** for
-  reclaim with a recomputed recipient set. Duplicates on retry are deduped
-  by the client's version rules (§6.2, AM-2). A stale worker's mark fails
-  on token/lease mismatch — no double mark, no stale overwrite. Head-only
-  claim serializes same-version event-before-snapshot without `SKIP LOCKED`
-  or cross-row locking.
+  a fencing token (`claim_token`, returned by the claim `UPDATE`), **validates
+  the token by read-back before any registry mutation or enqueue**, then
+  recomputes the eligible recipient set **under the per-game lock**
+  (`version > W_c` for each registered connection — claim-time membership is
+  advisory only, and `W_c` is the connection's **delivered** watermark), pushes
+  to each connection's channel, and awaits per-connection completions with no
+  lock held. The row is marked dispatched **only when every eligible
+  recipient has reached a terminal outcome** (`Written` or `Disconnected`)
+  **and none is `Failed`**, or when the eligible set is empty. **Any `Failed`
+  recipient leaves the row undispatched** for reclaim with a recomputed
+  recipient set. Duplicates on retry are deduped by the client's version
+  rules (§6.2, AM-2). A stale worker's mark fails on token/lease mismatch —
+  no double mark; its **registry write and enqueue** are fenced separately by
+  the pre-mutation token validation, because the enqueue precedes the mark.
+  Head-only claim serializes same-version event-before-snapshot without
+  `SKIP LOCKED` or cross-row locking. Full protocol:
+  `plans/p3-m3.2-postgres-outbox.md` §3.1/§3.3/§6.
 - **Empty eligible set:** when every registered connection is covered
   (`W_c ≥ V`) or none is registered, the intent's information is already
   contained in the connections' snapshots (or no connection can need it);
@@ -1332,10 +1393,13 @@ the `game_commands` record (§8.2 step 11). Consequences:
   future registration captures a fresh snapshot at version ≥ V (§6.3), so
   nothing is lost for later subscribers either.
 - **Non-claims:** durable intent does **not** guarantee client receipt;
-  mark-dispatched means socket-write completion for ≥1 connection, never
-  client receipt-processing. The in-memory claim registry is
-  **process-local** (single-instance, R13); all fencing is enforced in
-  PostgreSQL.
+  mark-dispatched means socket-write completion for **every eligible
+  connection**, never client receipt-processing. The in-memory claim registry
+  is **process-local** (single-instance, R13); all durable fencing is
+  enforced in PostgreSQL, and the process-local lock additionally serializes
+  registry mutation, recipient recomputation, enqueue, registration, and
+  disconnect **within one process only** — no multi-instance ordering claim
+  is made.
 - **Payload:** versioned JSON envelope (`{"v":1, …}`) of the `ServerMessage`
   payload, following the `ack_payload` convention (§7.3b). **No payload
   contains a token** — the v0 row carries only `{ creator_player_id, color }`
@@ -1363,7 +1427,8 @@ the `game_commands` record (§8.2 step 11). Consequences:
 | Pending draw offer: offerer is a seated player; the column pair is set/cleared atomically (rev. 4) | composite FK `games(id, pending_draw_offer_player_id) → game_players(game_id, player_id)` + pair `CHECK` (§7.3); set/cleared in the same transaction as the version bump and command record (§5.5 rule 10, ADR-0005 §12) |
 | Notification intent is atomic with the transition (rev. 11, D-12) | outbox rows inserted in the **same transaction** as the transition and command record (§8.2 step 11, §7.3d); `UNIQUE (game_id, version, kind)` + `CHECK (version <> 0 OR kind = 'event')` + FK to `games` (§7.3); version-0 rows exclusively `GameCreatedEvent` (repository-enforced, tested) |
 | One event row and one snapshot row per version at most | `UNIQUE (game_id, version, kind)` (§7.3) |
-| Terminal event delivered before same-version snapshot (rev. 11, AM-1) | two rows inserted in one transaction (§5.1/§8.2 step 11); head-only claim ordering delivers the event row before the snapshot row becomes head (§7.3d); no `SKIP LOCKED`, no cross-row locking |
+| Terminal event delivered before same-version snapshot (rev. 11, AM-1) | two rows inserted in one transaction (§5.1/§8.2 step 11); head-only claim ordering delivers the event row before the snapshot row becomes head (§7.3d); no `SKIP LOCKED`, no cross-row locking. **Per-connection (Round 56):** the snapshot row is not claimed until the event row is dispatched, and dispatch requires every eligible connection to be terminal (§7.3d) — so no connection can observe the snapshot before its event |
+| No later snapshot written on a connection while an earlier terminal event for that connection is unresolved (Round 56) | head-only claim + the corrected barrier (§7.3d) + the per-connection delivery contract (§6.4): each connection's queue is FIFO, owned by one process, and halted on a write failure until the earlier message resolves |
 | No stale snapshot replaces newer state (rev. 11, AM-2) | client contract §6.2: snapshot with `version < last_applied_version` is discarded |
 | No plaintext token in any outbox payload | payloads are versioned JSON of the `ServerMessage` payload (§7.3d); the v0 row carries only `{ creator_player_id, color }` (§9.6) |
 
@@ -3284,15 +3349,21 @@ unchanged. Two distinct things must not be conflated:
   inside the §8.8 creation transaction. The new `notification_outbox`
   table (§7.3) carries: head-only claim (`ORDER BY version ASC, (kind =
   'snapshot')::int ASC, id ASC LIMIT 1 FOR UPDATE` — no `SKIP LOCKED`),
-  fencing token (`claim_token`), lease with post-lock server-time sampling,
-  completion barrier (mark dispatched only when ≥1 per-connection completion
-  is `Written`/`Disconnected`; all-`Failed` leaves the row undispatched for
-  reclaim with a recomputed recipient set), empty-eligible-set rule (mark
-  dispatched without delivery; no-loss proof in §7.3d), and per-connection
-  initialization watermarks (§14B AM-4). AM-1 (terminal event before
-  same-version snapshot), AM-2 (stale-snapshot rejection), and AM-4
-  (per-connection boundaries) are recorded in **§14B** and applied in
-  §6.2/§6.4/§7.3d/§8.2/§8.8.
+  fencing token (`claim_token`, returned by the claim `UPDATE` and validated
+  by read-back before any registry mutation or enqueue), lease with post-lock
+  server-time sampling, completion barrier (**Round 56 correction:** the mark
+  is issued only when **every** eligible per-connection completion is
+  `Written`/`Disconnected` and none is `Failed`, or when the eligible set is
+  empty; **any `Failed` recipient leaves the row undispatched** for reclaim
+  with a recomputed recipient set — this supersedes the Round 55 "≥1 terminal
+  completion" rule), empty-eligible-set rule (mark dispatched without
+  delivery; no-loss proof in §7.3d), and per-connection initialization
+  watermarks (§14B AM-4). AM-1 (terminal event before same-version snapshot),
+  AM-2 (stale-snapshot rejection), and AM-4 (per-connection boundaries) are
+  recorded in **§14B** and applied in §6.2/§6.4/§7.3d/§8.2/§8.8. The
+  barrier-rule correction is a refinement of the Round 55 contract detail,
+  **not** a change to OD-1 or to AM-1…AM-4; it is recorded in revision
+  history and review-notes.md §52.
 - **Alternatives:** (a) direct publish after commit (no outbox) — the
   intent can be lost on a crash between commit and publish, violating
   "durable before visible" (§8.5); rejected; (b) outbox with `SKIP LOCKED`
@@ -3320,7 +3391,11 @@ applied in place below. No implementation is authorized by this recording.
   ordering.** Applied: §6.4 ordering guarantee; §7.3d (terminal transition
   inserts the event row and the snapshot row in one transaction; head-only
   claim ordering delivers the event row before the snapshot row becomes
-  head); §8.2 step 11 (two rows in one transaction).
+  head); §8.2 step 11 (two rows in one transaction). **Round 56 note:** the
+  decision text is unchanged; its application is **strengthened** — the
+  ordering now also holds **per connection** (§6.4 per-connection ordering,
+  §7.4 invariant), because the corrected completion barrier withholds the
+  snapshot row until every eligible connection's event is terminal.
 - **AM-2 — Approve monotonic snapshot version handling; reject stale
   snapshots.** Applied: §6.2 client contract amended in place — a `Snapshot`
   with `version < last_applied_version` is **discarded** as stale;
@@ -3643,6 +3718,52 @@ applied in place below. No implementation is authorized by this recording.
   §6.4 subscription-lifetime rule; R13 single-instance process-local
   locking assumptions. **No P3-M3.2 implementation authorized** — the
   roadmap P3-M3.2 entry and `docs/architecture/plans/
-  p3-m3.2-postgres-outbox.md` remain the gates. ADR-0005 → rev. 5 in
-  lockstep; roadmap → rev. 11 in lockstep. Round history: review-notes.md
-  round 55 (§51).
+   p3-m3.2-postgres-outbox.md` remain the gates. ADR-0005 → rev. 5 in
+   lockstep; roadmap → rev. 11 in lockstep. Round history: review-notes.md
+   round 55 (§51).
+- *(rev. 11, **Round 56 reconciliation**, 2026-12-19 — **within rev. 11, no
+  revision bump.** Corrections to the Round 55 contract detail; no owner
+  decision changed; documentation only.)* **Round 56 corrections
+  (R56-1…R56-5):**
+  - **R56-1 — completion barrier corrected.** The Round 55 rule "mark
+    dispatched only when ≥1 per-connection completion is terminal" was
+    **too weak**: with ≥2 eligible connections, one `Written` and one
+    `Disconnected`/`Failed` could mark the row dispatched while an eligible
+    connection never received the notification. Corrected rule: **mark
+    dispatched iff the eligible set is empty, or every eligible connection is
+    terminal (`Written`/`Disconnected`) and none is `Failed`.** Applied:
+    §7.3d delivery bullet, §7.4 invariant rows, §14A D-12.
+  - **R56-2 — per-connection ordering made explicit and the stale-worker
+    analysis repaired.** The Round 55 claim that a stale worker "enqueues
+    nothing stale because the registry write happens after the mark would
+    have succeeded" was **withdrawn**: the registry write and enqueue
+    precede the mark. The claim `UPDATE` now returns `claim_token`, which is
+    **validated by read-back before any registry mutation or enqueue**; the
+    enqueue is thereby fenced, not the mark. The ordering guarantee is stated
+    at **both** the outbox-row level and the per-connection level (§6.4, §7.4
+    new invariant row).
+  - **R56-3 — `W_c` is the *delivered* watermark.** A connection marked
+    `Written` for a terminal version's **event** row must remain eligible for
+    the **same version's snapshot** row; defining `W_c` by applied version
+    would exclude it, so the connection would apply the terminal event but
+    never receive the authoritative snapshot carrying `result` (§4.4). This
+    is a clarification inside existing decisions (AM-1/AM-4), not a new owner
+    decision.
+  - **R56-4 — per-connection delivery contract.** Each connection's queue is
+    FIFO, drained one message at a time, every handle resolved exactly once;
+    a write failure resolves `Failed` and **halts that connection's queue**
+    until the earlier message resolves; close resolves all pending handles
+    `Disconnected`. Applied: §6.4, §7.3d.
+  - **R56-5 — the outbox is not an event log.** §6.5 gains an explicit
+    clarification: the outbox stores **delivery** and recovery payloads, is
+    keyed by delivery state, holds at most one event and one snapshot row per
+    version, and has **no replay-from-outbox recovery path**. The §6.5 point-1
+    reference to "§8.2 step 12" is corrected to the intent being inserted
+    **inside** the transition transaction (step 11) with the in-memory state
+    advancing at step 13. Canonical history remains `games` + `game_moves` +
+    `initial_fen` (§7.5).
+  Cross-cutting content preserved verbatim: OD-1, AM-1…AM-4 (§14A/§14B),
+  the §8.2 transaction sequence, §8.4/§8.5, the §6.2 client contract, the
+  §6.3 subscribe-then-snapshot race mechanism, the §6.4 subscription-lifetime
+  rule, and R13 single-instance process-local locking. **No P3-M3.2
+  implementation authorized.** Round history: review-notes.md round 56 (§52).

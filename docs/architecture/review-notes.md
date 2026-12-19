@@ -4721,3 +4721,257 @@ recorded as a decision against a withdrawn proposal.
 **Round 55 complete. Documentation and plan finalization only: P3-M3.2
 implementation remains unauthorized pending the owner's review and approval of
 the finalized contract and implementation plan.**
+
+---
+
+## 52. Round 56 (2026-12-19) — P3-M3.2 contract corrections (documentation only)
+
+> Numbering convention (carried from §50): §49 = Round 50, §50 = Round 52,
+> §51 = Round 55, **§52 = Round 56**.
+
+### 52.1 Scope and baseline
+
+- Baseline verified before editing: `git fetch origin`; `git status -sb` →
+  `## main...origin/main` (clean); `HEAD` == `origin/main` ==
+  `6aca5794944510812a9cd27b6787a28054b3b175`; no stashes. No divergence
+  requiring a stop-and-report.
+- Documentation only. Five **contract-detail** corrections to the Round 55
+  P3-M3.2 outbox design, made before implementation starts.
+- **No owner decision changed.** OD-1 (Option A, transactional outbox) and
+  AM-1…AM-4 are preserved verbatim. AM-1's **decision text is unchanged**; its
+  **application is strengthened** (the ordering now also holds per connection).
+- Recorded as an **in-revision reconciliation** ("Round 56 correction,
+  2026-12-19") within ADR-0005 rev. 5, multiplayer.md rev. 11, and roadmap
+  rev. 11 — following the Round 50 precedent ("Round 50 reconciliation,
+  2026-12-16 — within rev. 10"). **No revision bumps.**
+- Rationale for not requiring a new owner decision: the completion-barrier rule
+  was never an owner decision — it was a Round 55 *contract detail* recorded in
+  plan §7.2 and ADR-0005 §13. Changing "≥1 terminal" to "all eligible terminal"
+  therefore changes no owner-approved outcome.
+
+### 52.2 R56-1 — completion barrier corrected
+
+- **Defect.** The Round 55 rule "mark dispatched only when **≥1** per-connection
+  completion is terminal (`Written`/`Disconnected`)" is too weak. With ≥2
+  eligible connections, one `Written` and one `Disconnected`/`Failed` could mark
+  the row dispatched while an eligible connection never received the
+  notification.
+- **Correction.** Mark dispatched **iff** the eligible set is empty, **or** every
+  eligible connection is terminal (`Written`/`Disconnected`) **and none is
+  `Failed`**.
+- Per-connection outcome state machine: `Pending` → `Written` (**terminal
+  success**); `Disconnected` (**terminal** — valid only because reconnect
+  establishes a fresh authoritative snapshot at version ≥ V); `Failed`
+  (**non-terminal, retryable while the connection remains registered, and it
+  blocks the mark**).
+- The eligible set is **recomputed under the per-game lock at dispatch** as
+  `E = { c : c registered AND W_c < V }`, and is a **fixed set captured at that
+  critical section**: a connection registering later cannot extend an in-flight
+  row's recipient set.
+- **No partial-success mark.** Any `Failed` leaves the row undispatched,
+  reclaimable after lease expiry, and retried with a recomputed recipient set.
+- **Withdrawn Round 55 claim:** "`Failed`-only with no written peers is
+  recoverable by client gap detection." Gap detection fires only when a later
+  message arrives; with no later message the client never learns. **Retry is the
+  primary recovery mechanism.**
+- **Liveness trade-off (explicit):** a persistently `Failed` connection blocks
+  that game's whole outbox head (head-only claim ⇒ later versions wait).
+  Correctness preferred over liveness. Bounded by P3-M4 `send_timeout` /
+  half-open detection closing the connection; observable via `attempts` and
+  `claim_expires_at` (IC-10). **M3.2 test doubles must support a "stuck" mode.**
+- Interleavings covered: (1) both `Written` ⇒ mark; (2) `Written` +
+  `Disconnected` ⇒ mark, device recovers by reconnect + fresh snapshot;
+  (3) `Written` + `Failed` ⇒ no mark, retry (A excluded via its recorded
+  completion, B retried); (4) all `Failed` ⇒ no mark, retry; (5) disconnect
+  during aggregation ⇒ pending handles resolve exactly once `Disconnected`,
+  barrier may succeed; (6) new device registers while the row is in flight ⇒
+  before recompute (`W_c < V`, included) or after (own snapshot ≥ V, excluded,
+  subsumed) — the recompute is sole authority; (7) retry duplicate to a
+  succeeded connection ⇒ idempotent under AM-2.
+- IC-9 barrier wait bound: expiry resolves outstanding handles `Failed` and
+  aborts the cycle **without marking**. A dropped `oneshot::Sender` resolves
+  `Disconnected`.
+- AM-2 client dedup on retry duplicates: event `V <= last_applied_version` ⇒
+  discard; snapshot `V >= last_applied_version` ⇒ re-apply idempotently;
+  `V < last_applied_version` ⇒ discard stale.
+- New invariant: **at most one queued message per (outbox row, connection)**; a
+  retry installs a fresh message + fresh handle at the same queue position,
+  before any successor.
+
+### 52.3 R56-2 — claim-token fencing proof repaired
+
+- **Defect.** Round 55 claimed "a stale worker enqueues nothing stale because the
+  registry write happens after the mark would have succeeded only for the lease
+  holder." A registry write **preceding** the mark cannot be prevented by a
+  failed mark. Round 55 also omitted the `RETURNING` clause on the claim `UPDATE`
+  while its §6.2 fenced on `claim_token = $my_token`.
+- **Correction.** The claim `UPDATE` returns `RETURNING id, claim_token,
+  claim_expires_at`; the worker holds that token for the whole dispatch.
+- **Corrected 7-step protocol:**
+  1. acquire the process-local per-game lock (`L_game`);
+  2. claim the row — two-statement transaction, post-lock `clock_timestamp()`,
+     token rotation, `RETURNING`; **0 rows ⇒ release `L_game`, back off, touch
+     neither registry nor mark**;
+  3. **claim-token validation read-back** — plain non-locking
+     `SELECT claim_token, claim_expires_at FROM notification_outbox WHERE id =
+     $1`; accept iff the token equals the step-2 token, `dispatched_at IS NULL`,
+     and `claim_expires_at > clock_timestamp()`. **Before any registry mutation
+     or enqueue.** Reject ⇒ release `L_game`, enqueue nothing.
+  4. registry update + enqueue **in the same `L_game` critical section** as the
+     step-3 validation (lock order `L_game` → channel mutex);
+  5. release `L_game`;
+  6. await per-connection completions with **no lock held**;
+  7. final fenced `mark dispatched`.
+- **Explicit statement:** the enqueue is authorized by the **step-3 token
+  validation plus `L_game` serialization, not by the mark**. A failed mark does
+  not retroactively invalidate an enqueue; duplicate delivery is idempotent under
+  AM-2.
+- **Guarantee layering (stated in the plan and mirrored in ADR-0005 §13 /
+  multiplayer.md §7.3d):**
+  - *PostgreSQL-enforced:* row lock + lease predicate, token rotation, mark
+    fencing.
+  - *Process-local `L_game`:* registry mutation, recipient recompute, enqueue,
+    registration, disconnect — the in-memory registry is a safe cache **only**
+    under this lock.
+  - *Not multi-instance:* ordering of enqueues across processes.
+- **Residual cross-process window:** a remote reclaim landing between step 3 and
+  step 4 ⇒ the step-7 mark fails, no stale completion is recorded, and the
+  earlier enqueue is a duplicate. Per-connection ordering is unaffected because
+  a connection's channel is owned and written by exactly one process.
+- **Crash windows:** intent committed but unclaimed (undispatched, reclaimable);
+  enqueued but unmarked (re-claimed, re-enqueued, duplicate tolerated).
+
+### 52.4 R56-3 — `W_c` is the *delivered* watermark
+
+- **Defect.** Defining `W_c` by *applied* version would exclude a connection
+  already `Written` for a terminal version's **event** row (`W_c = V`) from that
+  same version's **snapshot** row — it would apply the terminal event but never
+  receive the authoritative snapshot carrying `result` (§4.4 / §6.4).
+- **Correction.** `W_c` is the highest version `v` such that the connection has a
+  terminal completion for **every** outbox row of version ≤ `v`. For a terminal
+  version with two rows, `W_c` advances past `V` only after **both** are
+  terminally completed.
+- Recorded as a **clarification inside existing decisions** (AM-1 / AM-4), **not**
+  a new owner decision.
+- Also adopted: a connection with a recorded terminal completion for the row
+  being dispatched is excluded from that row's retry set (an optimization over
+  "duplicates tolerated", which also keeps the per-connection ordering invariant
+  trivially true).
+
+### 52.5 R56-4 — per-connection ordering proof and delivery contract
+
+- **Two arguments, both required** (Round 55 gave only the first):
+  - *(a) outbox-row ordering* — insertion order + head-only claim (the existing
+    §6.3 argument);
+  - *(b) per-connection ordering* — FIFO channel owned by one process, messages
+    enqueued under `L_game` in claim order; the snapshot message is **not even
+    created** for a connection until the event row's outcome is terminal for
+    every eligible connection; the delivered watermark keeps a `Written`
+    connection eligible for the same-version snapshot row.
+- **Key invariant (verbatim):** *no later snapshot may be written on a
+  connection while an earlier terminal event for that connection is
+  unresolved.* Enforced by (a) head-only claim, (b) the corrected barrier, and
+  (c) the writer halting that connection's queue on failure.
+- **Per-connection delivery contract (normative):** strictly FIFO, **one message
+  at a time**; every completion handle resolved **exactly once**; success ⇒
+  `Written`, drain continues; failure ⇒ resolve `Failed` and **stop processing
+  that connection** (no further message taken or written), connection remains
+  registered; later queued messages **held**; close / client disconnect / writer
+  termination ⇒ every pending handle resolved **exactly once `Disconnected`**;
+  a retry installs a **fresh message + fresh handle at the same queue position,
+  before any successor** (the tail is normally empty under head-only claim; the
+  rule is stated generally).
+- **Six-case ordering test matrix** added to the plan's test matrix (plan §8.3
+  and §14), covering both terminal-outcome combinations, the new-device
+  registration race, and the retry-duplicate case.
+
+### 52.6 R56-4 (boundary) — M3.2 ↔ P3-M4 reconciliation
+
+- **M3.2 owns:** durable notification intent; durable claim/reclaim with
+  fencing, lease, and the claim-token read-back validation; per-connection FIFO
+  channels; recipient recomputation and completion aggregation implementing the
+  all-eligible-terminal barrier; the delivered-watermark definition; the
+  `NotificationSink` **trait** plus the `Completion` enum and test doubles
+  (including a "stuck" mode); per-connection initialization and watermarks
+  (AM-4); and the persistence / concurrency / real-PostgreSQL tests.
+- **P3-M4 owns:** real socket writes and completion callbacks; the WebSocket
+  writer task; send timeout; half-open detection; connection lifecycle; and
+  transport-level ordering enforcement. P3-M4 supplies the real sink behind the
+  **same** trait, with the **same** `Completion` enum and the **same** barrier
+  rule — no duplication on either side.
+- An M3.2 `Written` outcome is a **test-double outcome** modelling socket-write
+  completion: barrier semantics are fully validated with **no transport**.
+- The boundary is unchanged from Round 55; it is now stated exhaustively so
+  neither side can skip or duplicate the other's work.
+
+### 52.7 R56-5 — the outbox is not an event log
+
+- The outbox is a durable **notification-delivery coordination** mechanism
+  storing delivery and recovery payloads. It is **not** the canonical chess-game
+  history and **not** event-sourcing.
+- Canonical reconstruction remains `games` + `game_moves` + `initial_fen`
+  (multiplayer.md §7.5).
+- The outbox is **keyed by delivery state** (`dispatched_at`, `claimed_at`,
+  `claim_owner`, `claim_token`, `claim_expires_at`), not by an append-only event
+  sequence; it holds at most one event row and one snapshot row per version; and
+  **no replay-from-outbox recovery path exists**.
+- The wording "no durable event payloads are stored" was **avoided**: event
+  payloads *are* stored, as delivery records.
+- multiplayer.md §6.5 gained an explicit clarification block; §6.5 point 1's
+  reference to "§8.2 step 12" was corrected — the intent is inserted **inside**
+  the transition transaction (step 11), with in-memory state advancing at step
+  13. (multiplayer.md line 279's "(§8.2 step 12)" was checked and is accurate
+  as-is: step 12 is `COMMIT`, so the in-memory-advances-after-commit statement
+  there is unchanged.)
+
+### 52.8 Files changed
+
+- `docs/architecture/plans/p3-m3.2-postgres-outbox.md` — header; §2.4 (new,
+  Round 56 recording conventions); §3.1 protocol;
+  §3.2 boundary table; lock-order table; §3.3 completion model; §3.4 writer
+  contract; §6.1; §6.2; §6.3; §7.1; §7.2; §7.3; §8.1; §8.3; §9.1/§9.2; §10;
+  §14; §15.
+- `docs/architecture/multiplayer.md` — header; §6.4 (initialization, ordering,
+  delivery contract); §6.5 (outbox clarification); §7.3d (delivery, non-claims);
+  §7.4 (two invariant rows); §14A D-12; §14B AM-1 note; §15 revision history.
+- `docs/architecture/decisions/0005-persistence.md` — header/status; Round 56
+  corrections note in the header block; §13 (fencing protocol, completion
+  boundary, delivery contract, ordering, boundary, outbox clarification);
+  revision history.
+- `docs/architecture/implementation-roadmap.md` — status block; P3 phase
+  header; P3-M3 **Gate (Round 56)**; M3.2 scope and gate; P3-M4 boundary notes;
+  revision history row.
+- `docs/architecture/review-notes.md` — this §52 entry.
+
+### 52.9 Verification performed
+
+- Consistency greps over the touched files for stale Round 55 wording
+  (`at least one terminal`, `≥1`, `Failed-only`, `no written peers`,
+  `no durable event`, `game_events`, `SKIP LOCKED`, `step 12`, `§2.4`).
+- Cross-check of §8.2 step numbering (step 11 = single-transaction persist,
+  step 12 = `COMMIT`, step 13 = post-commit in-memory update) against every new
+  reference.
+- Confirmation that no owner decision text changed: OD-1, AM-1…AM-4, D-1…D-12
+  verified unchanged; AM-1's application extended without editing its decision.
+
+### 52.10 Remaining open items
+
+- **IC-1…IC-14** remain open (SQLSTATE/constraint-name surface, CI PostgreSQL
+  job, AES-GCM crate, async-trait style, runtime, retry bound/backoff, migration
+  mechanism, key provisioning, barrier wait bound, `attempts` alert threshold,
+  `claim_owner` format, partial-index adoption, worker count, in-memory vs
+  DB-backed enqueue gate). **IC-1 gates the P3-M4 design.** Implementation
+  choices, not owner decisions.
+- The delivered-watermark definition is a clarification; if the owner considers
+  it a change to AM-1 or AM-4 semantics, it should be re-approved as a new
+  amendment. It is recorded here as within the existing decisions.
+- Durable-adapter evidence (AES-256-GCM envelope round-trip/layout validation,
+  AAD/tag verification failures, fail-closed recovery-key configuration,
+  original-token recovery after an **actual** restart, PostgreSQL and file
+  pending-draw-offer persistence) remains M3.2/M3.3 acceptance evidence
+  (unchanged from Round 50).
+
+**Round 56 complete. Documentation only, recorded within rev. 11 / rev. 5 with
+no revision bump and no owner decision changed. P3-M3.2 implementation remains
+unauthorized pending the owner's review and approval of the corrected contract
+and implementation plan.**
