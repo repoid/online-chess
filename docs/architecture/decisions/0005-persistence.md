@@ -16,12 +16,19 @@
   **Round 59 corrections recorded within rev. 5 on 2026-12-19** —
   reclaim-overlap failure semantics: writer drain continuation after `Failed`
   (R59-2), queued-vs-in-flight bound wording (R59-1), and per-`(row,
-  connection)` outcome aggregation at the barrier (R59-3); no revision bump)
+  connection)` outcome aggregation at the barrier (R59-3); no revision bump.
+  **Round 60 corrections recorded within rev. 5 on 2026-12-19** — the R59-3
+  aggregation rule gains a concrete shared mechanism (R60-1, a process-local
+  `PairCompletionRegistry` owned by the game's outbox dispatcher; a durable
+  variant was evaluated and rejected), and the R59-1 "bounded number of
+  same-row duplicates" claim is corrected to **no finite maximum** with
+  bound-independent correctness (R60-2); no revision bump, no owner decision
+  changed)
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15; rev. 4:
   2026-12-16; rev. 5: 2026-12-19; Round 56 corrections within rev. 5:
   2026-12-19; Round 57 corrections within rev. 5: 2026-12-19; Round 58
   corrections within rev. 5: 2026-12-19; Round 59 corrections within rev. 5:
-  2026-12-19)
+  2026-12-19; Round 60 corrections within rev. 5: 2026-12-19)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
@@ -912,11 +919,20 @@ enqueue **precede** the mark. The correct protocol is:
    $1` — accepting only if the token equals the step-2 token,
    `dispatched_at IS NULL`, and `claim_expires_at > clock_timestamp()`. This
    happens **before any registry mutation or enqueue**;
-4. update the in-memory registry and enqueue to each eligible connection
-   **in the same lock critical section** as step 3's validation;
-5. release the lock;
-6. await per-connection completions with **no lock held**;
-7. `mark dispatched`, fenced on the token.
+ 4. update the in-memory claim registry, register a `Pending` pair-completion
+    entry for **every** `c ∈ E` in the `PairCompletionRegistry` (R60-1, rule 1
+    — a monotone merge, a no-op over an existing entry), and enqueue to each
+    eligible connection **in the same lock critical section** as step 3's
+    validation. Lock order `L_game` → registry mutex → channel mutex, with the
+    registry mutex released **before** any `push`;
+ 5. release the lock;
+ 6. await per-connection completions with **no lock held**, reading the pair
+    aggregate for every captured `c ∈ E` from the `PairCompletionRegistry`
+    (R60-1, rule 4 — an absent entry is terminal) and waiting on the registry's
+    `changed` notify while any aggregate is `Pending`;
+ 7. `mark dispatched`, fenced on the token, followed by cleanup rule 6(a) —
+    remove that row's registry entries for all connections under `L_game` and
+    notify.
 
 Consequently the **enqueue is authorized by the step-3 token validation plus
 the lock serialization, not by the mark**. A remote reclaim landing between
@@ -979,14 +995,26 @@ and `claim_expires_at` (IC-10). **M3.2's test doubles must therefore support a
 (event `V <= last_applied_version` ⇒ discard; snapshot `V >=
 last_applied_version` ⇒ re-apply idempotently; `V < last_applied_version` ⇒
 discard stale). **At most one outstanding outbox message per `(physical
-connection, game subscription)` channel** (R58-1, wording corrected by R59-1):
-the bound distinguishes **queued** messages from the writer's **in-flight**
-message. Normal operation: each channel holds at most one outstanding message.
-Concurrent-worker reclaim overlap: the same channel may additionally hold a
-bounded number of **same-row** duplicates. The bound is **per channel** — not
-per row and not per game. The AM-4 initial snapshot is the channel's first
-frame and always precedes any outbox message, and the bound is enforced by
-head-only claim, the completion barrier (per the pair aggregate, R59-3), and
+connection, game subscription)` channel** (R58-1, wording corrected by R59-1,
+bound corrected by R60-2): the bound distinguishes **queued** messages from the
+writer's **in-flight** message. Normal operation: each channel holds at most one
+outstanding message. Concurrent-worker reclaim overlap: the same channel may
+additionally hold **same-row** duplicates, and the number is **not bounded by
+any finite maximum** — it equals the number of dispatch attempts made while
+prior attempts are outstanding, **unbounded in the worst case** (repeated lease
+expiry with a stuck writer). The scope is **per channel** — not per row and not
+per game. **Correctness is bound-independent:** duplicates are FIFO-appended
+(`push`, append — never reordered), each is resolved **exactly once**, and they
+merge into the pair aggregate by a monotone, order-independent rule, so the
+aggregate, the barrier outcome, and AM-1 ordering do not depend on the count,
+and exactly **one** registry entry exists per `(row, connection)` regardless of
+attempt count. Bounding is **operational only**: lease length and worker count
+(IC-6), the barrier wait bound (IC-9), `attempts` alerting (IC-10), and — in
+P3-M4 — `send_timeout` and half-open detection closing a stuck connection.
+The AM-4 initial snapshot is the channel's first
+frame and always precedes any outbox message, and the single-outstanding bound
+is enforced by head-only claim, the completion barrier (per the pair aggregate,
+R59-3, read from the registry, R60-1), and
 one message per (row, connection) per dispatch attempt. A retry never
 overtakes a queued same-row message: it installs a fresh message and fresh
 handle via `push` (append), and the queue is **not necessarily empty** at
@@ -1032,6 +1060,92 @@ rows (token fencing), so the pair aggregate is recorded by the surviving
 worker. The writer records each resolution's outcome under the message's row
 identity so the barrier reads the aggregate rather than a single attempt.
 
+**Shared mechanism for the aggregation (R60-1, normative; completes R59-3).**
+The rule above states *what* the barrier must read but not *how* independent
+completion receivers — worker A's writer, worker B's writer, the disconnect
+lifecycle — share per-`(row, connection)` outcomes. The independent
+`oneshot::Sender<Completion>` handles alone provide no shared history, so the
+mechanism is a **process-local shared registry owned by the game's outbox
+dispatcher** (M3.2 scope; R13 single-instance):
+
+```rust
+enum PairOutcome { Pending, Failed, Disconnected, Written }
+
+struct PairCompletionRegistry {
+    inner: Mutex<HashMap<(GameId, Version, Kind, ConnectionId), PairOutcome>>,
+    changed: Notify,
+}
+```
+
+The key is the outbox row's `UNIQUE (game_id, version, kind)` triple **plus**
+the physical connection identity. **No new `OutboxMessage` field, no schema
+change, and no fourth public channel operation** are added.
+
+1. **Registration.** The dispatching worker registers a `Pending` entry for
+   **every** `c ∈ E` inside the claim step's `L_game` critical section,
+   **before** any `push`. The write is a **monotone merge that is a no-op if
+   the key already exists**, so a retry never erases a prior outcome:
+   registering over an existing `Failed` leaves the barrier waiting on that
+   `Failed` until the new attempt resolves; registering over an existing
+   terminal outcome preserves it.
+2. **Reporting.** Every resolving party — the writer on success (`Written`) or
+   failure (`Failed`), the drain-continuation path, the `resolve_all` path
+   (`Disconnected`), and the R58-2 drop classification (`Failed` for a
+   cancellation-while-registered drop, recorded by the party that observes the
+   drop — the connection lifecycle, which owns the writer task's join handle) —
+   calls `record(key, outcome)` under the registry mutex **immediately after**
+   resolving the handle, then issues `changed.notify_waiters()`.
+3. **Merge.** `record` applies the lattice **`Pending < Failed < Disconnected
+   < Written`** and keeps the **max**, monotonically. Recording is therefore
+   **order-independent (commutative)**, a stale `Failed` never lowers a peer's
+   `Written`, and the aggregate the barrier reads equals the R59-3 rule exactly.
+4. **Barrier read.** The barrier performs a short mutex read of the aggregate
+   for every captured `c ∈ E`, holds **no other lock**, and — while any
+   aggregate is `Pending` — waits on `changed` with no lock held (bounded by
+   IC-9). An **absent entry is terminal**: unregistered ⇒ `Disconnected`
+   (R58-2); registered ⇒ a peer already marked the row, so cleanup (a) ran. The
+   combination "absent + registered + row undispatched" **never arises** (an
+   invariant asserted in tests, not handled as barrier behaviour). Every
+   mutation — record **and** cleanup — notifies, so no terminal transition is
+   missed.
+5. **Attempt association.** The key is **attempt-agnostic** by design: all
+   attempts for a `(row, connection)` merge into one entry. Per-attempt
+   attribution stays in the durable `attempts` field (IC-10) and the claim-token
+   history. **No fencing is added on the record path** — the durable fence
+   remains the claim token at the mark, which returns 0 rows for a superseded
+   worker.
+6. **Cleanup.** (a) The worker that **marks** a row removes that row's entries
+   for **all** connections under `L_game`, then notifies. (b) The disconnect
+   critical section removes **all** entries of the disconnecting connection for
+   that game under `L_game`, then notifies — a reconnect is a new physical
+   identity per **AM-4**, so old keys are never reused. (c) Lease expiry changes
+   nothing: the row is undispatched and its entries persist for the next
+   attempt. (d) Cancellation records `Failed`, and the entry persists until the
+   row is resolved or cleaned up. (e) A process restart leaves the registry
+   **empty**: rows are undispatched and reclaimable, and a retry re-registers
+   `Pending` — **no durable state is required**. A record racing a cleanup may
+   re-insert a terminal entry for a marked row or an unregistered connection;
+   such an entry is never read by a barrier (the connection is not in any
+   recomputed `E`) and is removed by cleanup (a) when its row is marked —
+   bounded, with no correctness impact.
+7. **Lock order.** `L_game` → registry mutex → channel mutex. The registry
+   mutex is released **before** `push` on the registration path and is a **leaf**
+   on the record path. The order is acyclic, and **no lock is held across any
+   await or notify** — which is what lets the barrier observe another worker's
+   outcome without blocking the writers.
+
+**Durable pair-completion state evaluated and rejected (Option B).** Storing
+per-`(row, connection)` outcomes in the database would add a schema change
+(against **OD-1**), a transaction-ownership question (the writer resolves
+outside any DB transaction), retry/replay logic, cleanup, and write
+amplification, with **no correctness gain**: under R13 single-instance the only
+consumer of the aggregate is the in-process barrier, and the durable source of
+truth is already the outbox row plus the claim token (the mark and its fencing).
+The registry replaces nothing durable and changes no owner decision. For the
+eventual multi-instance migration (a P4 limitation, R13), a durable or
+distributed coordination would replace the registry behind the **same barrier
+rule**; the barrier interface does not change.
+
 **Disconnection vs writer termination (R58-2).** A dropped `oneshot::Sender`
 alone does **not** prove disconnection. `Disconnected` is a terminal success
 **only** when the connection lifecycle establishes an actual physical disconnect:
@@ -1066,7 +1180,9 @@ while an earlier terminal event for that connection is unresolved.**
 
 **Boundary (normative; M3.2 ↔ P3-M4).** **P3-M3.2** owns durable notification
 intent, claim/reclaim with fencing and lease, per-connection channels,
-recipient recomputation and completion aggregation, the `NotificationSink`
+recipient recomputation and completion aggregation — including the
+process-local `PairCompletionRegistry` that implements the R59-3 aggregation
+(R60-1) — the `NotificationSink`
 **trait** plus the `Completion` enum and its test doubles (including the
 "stuck" mode), per-connection initialization and watermarks (**AM-4**), and
 persistence/concurrency/real-PostgreSQL tests. **P3-M4** owns real socket
@@ -1465,3 +1581,87 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
   under the reclaim overlap); AM-2's application unchanged. No code,
   migration, dependency, protobuf, or CI change; **no implementation
   authorized**. Recorded in review-notes round 59 (§55).
+- **Round 60 corrections (2026-12-19 — documentation only, *within* rev. 5;
+  no revision bump; no owner decision changed).** Two gaps inside the
+  Round 59 **contract detail** are closed in place, all recorded in **§13**
+  and mirrored in `multiplayer.md` rev. 11 §6.4/§7.4, the roadmap P3-M3.2
+  gate, and `docs/architecture/plans/p3-m3.2-postgres-outbox.md`:
+  - **R60-1 — the aggregation rule gains a concrete shared mechanism.**
+    Round 59's R59-3 stated *what* the barrier must read but not *how*
+    independent completion receivers share per-`(row, connection)` outcomes;
+    the independent `oneshot::Sender<Completion>` handles alone carry no shared
+    history. §13 now specifies a **process-local `PairCompletionRegistry` owned
+    by the game's outbox dispatcher** (M3.2 scope), keyed by the outbox row's
+    `UNIQUE (game_id, version, kind)` triple **plus** the physical connection
+    identity, with a `PairOutcome` lattice
+    `Pending < Failed < Disconnected < Written` and a `changed: Notify`. Seven
+    normative rules are added: (1) **registration** — a `Pending` entry for
+    **every** `c ∈ E` inside the claim step's `L_game` critical section
+    **before** any `push`, as a **monotone merge that is a no-op over an
+    existing entry**, so a retry never erases a prior outcome; (2) **reporting**
+    — every resolving party (writer success/failure, drain continuation,
+    `resolve_all`, and the R58-2 cancellation-while-registered drop
+    classification, recorded by the connection lifecycle that owns the writer
+    join handle) calls `record(key, outcome)` under the registry mutex
+    **immediately after** resolving, then notifies; (3) **merge** — the max
+    over the lattice, **monotone and commutative**, so recording order does not
+    matter and a stale `Failed` never lowers a peer's `Written`; (4) **barrier
+    read** — a short mutex read per captured `c ∈ E` with **no other lock
+    held**, an **absent entry is terminal** (unregistered ⇒ `Disconnected` per
+    R58-2; registered ⇒ a peer already marked, cleanup (a) ran; absent +
+    registered + undispatched **never arises**, asserted in tests), and every
+    mutation — record **and** cleanup — notifies; (5) **attempt association** —
+    the key is **attempt-agnostic**, per-attempt attribution stays in the
+    durable `attempts` field and the claim-token history, and **no fencing is
+    added on the record path** (the durable fence remains the token at the
+    mark); (6) **cleanup** — (a) the marking worker removes that row's entries
+    for all connections under `L_game`, (b) the disconnect critical section
+    removes the disconnecting connection's entries under `L_game` (a reconnect
+    is a new physical identity per AM-4), (c) lease expiry changes nothing,
+    (d) cancellation records `Failed` and the entry persists until resolution
+    or cleanup, (e) a restart leaves the registry **empty** with rows
+    undispatched and reclaimable — **no durable state required**; a record
+    racing a cleanup may re-insert a terminal entry that is never read and is
+    removed when its row is marked; (7) **lock order** `L_game` → registry
+    mutex → channel mutex, the registry mutex released before `push` and a
+    **leaf** on the record path, acyclic, with **no lock held across any await
+    or notify**. No new `OutboxMessage` field, no schema change, and **no fourth
+    public channel operation** are added — `ConnectionChannel` remains exactly
+    `push` / `take_one` / `resolve_all`.
+  - **Option B (durable / database-coordinated pair state) evaluated and
+    rejected.** Persisting per-`(row, connection)` outcomes would add a schema
+    change (against **OD-1**), a transaction-ownership question (the writer
+    resolves outside any DB transaction), retry/replay logic, cleanup, and write
+    amplification, with **no correctness gain**: under R13 single-instance the
+    only consumer of the aggregate is the in-process barrier, and the durable
+    source of truth is already the outbox row plus the claim token. The registry
+    replaces nothing durable and changes no owner decision; for the eventual
+    multi-instance migration (a P4 limitation, R13) a durable or distributed
+    coordination would replace the registry behind the **same barrier rule**,
+    and the barrier interface does not change.
+  - **R60-2 — the reclaim-overlap bound corrected.** The Round 59 claim that
+    the concurrent-worker reclaim overlap holds "a **bounded number** of
+    same-row duplicates" is **corrected**: the architecture enforces **no
+    finite maximum**. The number of same-row messages a channel may hold equals
+    the number of dispatch attempts made while prior attempts are outstanding
+    (the initial claim plus every reclaim), and the worst case is **unbounded**
+    — a stuck writer lets each lease expiry install another same-row duplicate.
+    **Correctness is bound-independent:** every duplicate is FIFO-appended
+    (`push`, append — never reordered), resolved **exactly once**, and merged
+    into the pair aggregate by a monotone, order-independent merge, so an
+    unbounded number of duplicates cannot change the aggregate, the barrier
+    outcome, or AM-1 ordering, and exactly **one** registry entry exists per
+    `(row, connection)` regardless of attempt count. Bounding is **operational
+    only**: lease length and worker count (IC-6), the barrier wait bound
+    (IC-9), `attempts` alerting (IC-10), and — in P3-M4 — `send_timeout` and
+    half-open detection closing a stuck connection. The corrected claim is
+    applied wherever the Round 59 wording appears (§13, `multiplayer.md`
+    §6.4/§7.4, roadmap gate, plan §3.3/§3.4/§8.3).
+  **OD-1 and AM-1…AM-4 are unchanged** — AM-1's application is *preserved*
+  (the ordering argument is bound-independent and rests on head-only claim plus
+  the barrier); AM-2's application unchanged (duplicate delivery remains
+  idempotent). **R13 single-instance/process-local limitation unchanged** — the
+  registry is process-local and is not claimed to provide multi-instance
+  safety. The **M3.2 ↔ P3-M4 boundary is unchanged** (the registry is M3.2
+  scope). No code, migration, dependency, protobuf, or CI change; **no
+  implementation authorized**. Recorded in review-notes round 60 (§56).
