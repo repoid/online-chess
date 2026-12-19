@@ -1,6 +1,14 @@
 # Implementation Roadmap
 
-> Status: **Proposed — rev. 10** (Round 49, 2026-12-16 — **documentation
+> Status: **Proposed — rev. 11** (Round 55, 2026-12-19 — **documentation
+> only; no implementation authorized**: the owner approved five decisions for
+> the P3-M3.2 persistence/outbox contract — **OD-1 Option A (transactional
+> outbox)** plus **AM-1…AM-4** — recorded in ADR-0005 **rev. 5** (§13) and
+> multiplayer.md **rev. 11** (§7.3 DDL, §7.3d, §14A **D-12**, §14B); the
+> finalized implementation plan is `docs/architecture/plans/
+> p3-m3.2-postgres-outbox.md`; **M3.2 stays NOT AUTHORIZED** pending owner
+> review and approval of that plan). Builds on rev. 10 (Round 49, 2026-12-16 —
+> **documentation
 > only; no implementation authorized**: the owner approved two narrowly
 > scoped P3-M3 persistence-contract amendments — recorded in ADR-0005
 > **rev. 4** (§11: repository-generated `GameId` + invitation token with a
@@ -30,7 +38,7 @@
 > — **P3-M1 complete (2026-12-14); P3-M2 complete (2026-12-15); P3-M3.1
 > and P3-M3.1b accepted (2026-12-16); P3-M3.2…M4 not started.** The
 > authoritative server contract is
-> [multiplayer.md](multiplayer.md) rev. 10; this roadmap sequences it. Rules:
+> [multiplayer.md](multiplayer.md) rev. 11; this roadmap sequences it. Rules:
 > one phase (or one bounded milestone) at a time
 > (`prompts/02-phase-execution.md`); phases below deliberately separate
 > **chess rules correctness**, **local play**, **server-authoritative
@@ -218,11 +226,12 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 ## P3 — Game-server foundation (headless) — milestones M1–M4
 
-> Contract: [multiplayer.md](multiplayer.md) **rev. 10** (authoritative;
-> Round 49 P3-M3 persistence-contract amendments — rev. 4's owner-approved
-> decisions are preserved in its §14/§15; all §14A decisions D-1…D-11
-> approved — D-6…D-10 approved 2026-12-15 (round 45), D-11 and the D-3/
-> D-5/D-9 in-place rev. 4 amendments approved 2026-12-16 (round 49)). Milestone IDs `P3-M1…P3-M4` are the
+> Contract: [multiplayer.md](multiplayer.md) **rev. 11** (authoritative;
+> Round 55 P3-M3.2 outbox contract finalization — rev. 4's owner-approved
+> decisions are preserved in its §14/§15; all §14A decisions D-1…D-12 and
+> §14B AM-1…AM-4 approved — D-6…D-10 approved 2026-12-15 (round 45), D-11
+> and the D-3/D-5/D-9 in-place rev. 4 amendments approved 2026-12-16
+> (round 49), D-12 and AM-1…AM-4 approved 2026-12-19 (round 55)). Milestone IDs `P3-M1…P3-M4` are the
 > canonical server-milestone labels already referenced by multiplayer.md
 > (§4.6, §9.5, §12.1) and by ADR-0005 / ADR-0009; see
 > [Milestone mapping](#milestone-mapping-rev-2--rev-3) for how the rev. 2
@@ -527,6 +536,24 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > PostgreSQL adapter implementation and all subsequent milestones require
 > separate owner authorization. The overall multiplayer architecture and
 > this roadmap remain **Proposed**.
+>
+> **Gate (Round 55, updated 2026-12-19):** The owner approved five decisions
+> for the P3-M3.2 persistence/outbox contract: **OD-1 — Option A, the
+> transactional outbox** (the notification intent is committed atomically in
+> the owning transition's PostgreSQL transaction) and **AM-1…AM-4**
+> (`multiplayer.md` §14B): strict terminal-event-before-authoritative-snapshot
+> ordering; monotonic snapshot versions with stale snapshots rejected (an
+> approved **amendment**, not a pre-existing rule); withdrawal of the special
+> version-zero broadcast delivery proposal; and per-physical-connection
+> registration/initialization/watermarks. Recorded in **ADR-0005 rev. 5** (§13,
+> §1/§2/§10 amendments) and **multiplayer.md rev. 11** (§6.2/§6.4/§7.2/§7.3/
+> §7.3d/§7.4/§8.2/§8.8, §14A **D-12**, §14B). The finalized implementation
+> plan is `docs/architecture/plans/p3-m3.2-postgres-outbox.md` (M1–M9 stages).
+> **This gate authorizes documentation and plan finalization only — P3-M3.2
+> implementation remains NOT AUTHORIZED** pending the owner's review and
+> approval of the finalized contract and plan. P3-M4 and later boundaries are
+> unchanged. The overall multiplayer architecture and this roadmap remain
+> **Proposed**.
 
 - **Scope:** `GameRepository` trait (§7.2 — **rev. 10 form per ADR-0005
   rev. 4 §11, §14A D-9**: `create_game` returns **`CreatedGame { record,
@@ -538,7 +565,8 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   adapter against the locked row; **no** `record_command_result`;
   `list_open_games`/`GameSummary` **deferred to P4**); PostgreSQL adapter +
   schema migrations for the §7.3 schema (`games`, `game_players`,
-  `game_moves`, `game_commands`, `create_requests`) with the §7.4
+  `game_moves`, `game_commands`, `create_requests`, and — **rev. 11 /
+  ADR-0005 rev. 5 §13** — **`notification_outbox`**) with the §7.4
   constraints (unique seats, unique
   `(game_id, player_id, command_id)`, unique `(player_id, command_id)` for
   create requests — Stage 2.7, ply constraint) and the **rev. 10 columns**
@@ -553,12 +581,25 @@ game online from two browsers, with reconnect. P5–P8 extend it.
   (`pending_draw_offer_player_id UUID NULL` +
   `pending_draw_offer_created_at_version BIGINT NULL`, pair `CHECK` +
   composite FK to `game_players (game_id, player_id)` — §7.3/§7.4);
+  **rev. 11 (§7.3d, §14A D-12):** the notification intent is inserted as
+  `notification_outbox` row(s) **inside the owning transaction** (one `event`
+  row; **two** rows — `event` then `snapshot` — for a terminal transition, per
+  **AM-1**), claimed **head-only** by
+  `version ASC, (kind = 'snapshot')::int ASC, id ASC` under a `FOR UPDATE`
+  lock with claim-token fencing, and dispatched only after a **terminal**
+  (`Written`/`Disconnected`) completion from every eligible connection;
+  `create_game` inserts one `version = 0`, `kind = 'event'` row (**AM-3**) and
+  the invitation token reaches the creator only through the private
+  `CommandAck::GameCreated`;
   `commit_transition`
   implementing the full §8.2 transaction sequence (idempotency lookup,
   row lock, post-lock idempotency re-lookup, membership/lifecycle/
   legality/expected-version checks, candidate transition, CAS + atomic
   multi-table insert incl. the command record with `ack_payload` +
-  `resulting_version`, commit, then publish) at **READ COMMITTED**
+   `resulting_version`, commit, then publish — **rev. 11:** no separate
+   post-commit publish step for the notification intent; the outbox worker
+   delivers the committed intent rows after commit, per §7.3d) at **READ
+   COMMITTED**
   isolation, with the §8.4 deadlock/serialization retry (fresh
   transaction; original `command_id`/payload preserved) and
   unique-constraint recovery (rollback + fresh transaction with
@@ -638,22 +679,29 @@ game online from two browsers, with reconnect. P5–P8 extend it.
    record or the ciphertext — redemption validity and recovery retention
    are distinct; PG test
    policy §12.1.
-- **Dependencies:** P3-M2; **ADR-0005 rev. 4** (preserving the full
-  approved rev. 3 history — §11 CreateGame generation and recoverable
-  creation result, §12 durable pending-draw-offer state; both
-  **owner-approved 2026-12-16**, round 49) and owner approval of the §14A
-  decisions **D-6…D-10** (durable
-  ack representation, rejected-command policy, file-adapter CreateGame
-  idempotency, repository transaction ownership/method boundaries, raw
-  payload-hash storage — all **owner-approved 2026-12-15**, round 45),
-  **D-11** (durable pending draw-offer state — owner-approved 2026-12-16,
-   round 49), and the in-place rev. 4 amendments to D-3/D-5/D-9;
-   D-3 `GameRecord` placement is also load-bearing and approved the same
-   day. Approval of ADR-0009 / D-1 / D-2 / D-4 / D-5 did **not** imply
-   approval of ADR-0005 or D-3; the 2026-12-15 round-45 approval covers
-   ADR-0005 rev. 3, D-3, and D-6…D-10 as a package; the 2026-12-16
-   round-49 approval covers ADR-0005 rev. 4 and D-11. **P3-M3.1b was
-   implemented and accepted in Round 52; P3-M3.2 and all subsequent
+ - **Dependencies:** P3-M2; **ADR-0005 rev. 5** (preserving the full
+   approved rev. 3 and rev. 4 history — §11 CreateGame generation and
+   recoverable creation result, §12 durable pending-draw-offer state,
+   **§13 transactional-outbox notification intent**; §11/§12
+   **owner-approved 2026-12-16** round 49, **§13 owner-approved 2026-12-19**
+   round 55) and owner approval of the §14A
+   decisions **D-6…D-10** (durable
+   ack representation, rejected-command policy, file-adapter CreateGame
+   idempotency, repository transaction ownership/method boundaries, raw
+   payload-hash storage — all **owner-approved 2026-12-15**, round 45),
+   **D-11** (durable pending draw-offer state — owner-approved 2026-12-16,
+   round 49), **D-12** (transactional-outbox notification intent —
+   owner-approved 2026-12-19, round 55, with the §14B amendments **AM-1…AM-4**
+   approved the same day), and the in-place rev. 4 amendments to D-3/D-5/D-9;
+    D-3 `GameRecord` placement is also load-bearing and approved the same
+    day. Approval of ADR-0009 / D-1 / D-2 / D-4 / D-5 did **not** imply
+    approval of ADR-0005 or D-3; the 2026-12-15 round-45 approval covers
+    ADR-0005 rev. 3, D-3, and D-6…D-10 as a package; the 2026-12-16
+    round-49 approval covers ADR-0005 rev. 4 and D-11; the 2026-12-19
+    round-55 approval covers ADR-0005 rev. 5 §13, D-12, and AM-1…AM-4 as a
+    package — **and covers documentation and plan finalization only, not
+    M3.2 implementation**. **P3-M3.1b was
+    implemented and accepted in Round 52; P3-M3.2 and all subsequent
    milestones still require separate owner authorization.**
 - **Acceptance:** §12 rows 3, 6 green: transaction atomicity (any
   mid-transaction failure ⇒ no rows visible, no broadcast, no accepted
@@ -735,10 +783,19 @@ game online from two browsers, with reconnect. P5–P8 extend it.
     pending-draw-offer state; restart/
     reconnect recovery; token recovery after restart (original token value
     returned — rev. 4 §11) and fail-closed
-    key-unavailable behavior; pending-offer reconstruction after restart
-    (rev. 4 §12). Mocks/fakes prove application logic only and
-   never substitute for these. Test report states which guarantees were
-   validated against **real PostgreSQL** vs the documented fallback (§12.1).
+     key-unavailable behavior; pending-offer reconstruction after restart
+     (rev. 4 §12). **Rev. 11 / ADR-0005 rev. 5 additions (§7.3d, §14A D-12,
+     §14B):** a mid-transaction failure leaves **no** `notification_outbox`
+     rows visible; the terminal transition's `event` row is claimed and
+     delivered **before** its `snapshot` row under a real PostgreSQL row lock
+     (**AM-1** — not a simulated in-memory approximation); claim/lease-boundary
+     tests (a reclaim whose token is re-read under a concurrent writer; a
+     `mark dispatched` at the exact expiry boundary — equality ⇒ mark fails,
+     reclaim succeeds); `create_game` inserts exactly one `version = 0`,
+     `kind = 'event'` row and **no** outbox payload contains a plaintext
+     invitation token. Mocks/fakes prove application logic only and
+    never substitute for these. Test report states which guarantees were
+    validated against **real PostgreSQL** vs the documented fallback (§12.1).
 
 - **Milestone breakdown (Stage 3.0 proposal — nothing below is authorized
   until the P3-M3 gate above clears):**
@@ -839,30 +896,59 @@ game online from two browsers, with reconnect. P5–P8 extend it.
      reviewed, and accepted in Round 52 — M3.1b is complete and accepted.
      Acceptance of M3.1b does not authorize M3.2; M3.2 remains NOT
      AUTHORIZED and requires separate explicit owner authorization.**
-  - **M3.2 — PostgreSQL adapter + migrations.** Scope: schema migrations
-    for the **rev. 10 §7.3 schema** (raw 32-byte `BYTEA` payload hashes
-    with `CHECK (octet_length(...) = 32)`, `ack_payload`,
-    `resulting_version`, no `outcome`, and the rev. 4 pending-draw-offer
-    pair + composite FK — ADR-0005 rev. 4 §12), `commit_transition` (full
-    §8.2 sequence incl. the step-11 atomic pending-offer set/clear, READ
-    COMMITTED, §8.4 retry/`23505` recovery), `create_game`
-    (§8.8 transaction + envelope, rev. 4 §11 generation),
-    `load_game`/`load_active_games` (incl. pending-offer reconstruction).
-    Exclusions: no file adapter, no registry integration. Acceptance: the
-    real-PostgreSQL test list above (§12.1, incl. the rev. 10 additions)
-    green **against a real PostgreSQL instance**; mocks not accepted as
-    proof of PG semantics. **Durable-adapter evidence proven here
-    (Round 50 — moved out of M3.1b):** AES-256-GCM envelope round-trip
-    and envelope-layout validation (§8.8); AAD and authentication-tag
-    verification failures ⇒ recovery error, never re-issuance;
-    missing/invalid durable-recovery-key configuration ⇒ fail closed (no
-    substitute key, no re-issued token, no silent non-recoverable
-    fallback); recovery of the **original** invitation token after an
-    **actual server restart** (rev. 4 §11); PostgreSQL persistence and
-    recovery tests for the pending-draw-offer pair (rev. 4 §12 — restart
-    reconstruction, offerer-is-seated, atomic set/clear). **Gate:
-    unauthorized — M3.1b was reviewed and accepted in Round 52; M3.2 still
-    requires separate owner authorization.**
+   - **M3.2 — PostgreSQL adapter + migrations + transactional outbox intent
+     (re-scoped in Round 55).** **Authoritative plan:**
+     `docs/architecture/plans/p3-m3.2-postgres-outbox.md` (stages **M1–M9**,
+     §13), finalized against ADR-0005 **rev. 5** and multiplayer.md **rev. 11**.
+     Scope: schema migrations for the **rev. 11 §7.3 schema** — raw 32-byte
+     `BYTEA` payload hashes with `CHECK (octet_length(...) = 32)`,
+     `ack_payload`, `resulting_version`, no `outcome`, the rev. 4
+     pending-draw-offer pair + composite FK (ADR-0005 rev. 4 §12), and the new
+     **`notification_outbox`** table with its `UNIQUE (game_id, version, kind)`,
+     `CHECK (version <> 0 OR kind = 'event')`, and partial `idx_outbox_head`
+     head index; `commit_transition` (full §8.2 sequence incl. the step-11
+     atomic pending-offer set/clear and the step-11 outbox insert — one row
+     non-terminal, **two** rows for a terminal transition per **AM-1** — READ
+     COMMITTED, §8.4 retry/`23505` recovery); `create_game` (§8.8 transaction +
+     envelope, rev. 4 §11 generation, **AM-3** version-zero event row);
+     `load_game`/`load_active_games` (incl. pending-offer reconstruction); the
+     durable **claim/reclaim/fencing** primitives (head-only claim by
+     `version ASC, (kind = 'snapshot')::int ASC, id ASC`, `FOR UPDATE` without
+     `SKIP LOCKED`, two-statement claim under READ COMMITTED, claim-token
+     fencing, complementary expiry predicates with no equality gap);
+     notification-dispatch coordination and the **completion boundary**
+     (dispatched only after a terminal `Written`/`Disconnected` completion per
+     eligible connection); the **transport-neutral per-connection channel
+     abstraction** with per-connection initialization and watermarks (**AM-4**)
+     and the per-connection snapshot-capture ordering contract; **AM-2** client
+     snapshot-version rejection semantics as documented contract; and the
+     persistence/concurrency/real-PG tests.
+     Exclusions: no file adapter, no registry integration changes beyond the
+     post-commit projection, **no WebSocket writer task, socket writes,
+     completion callbacks, or connection lifecycle integration** (P3-M4 — see
+     the P3-M4 entry), no client UI work, no distributed locks or multi-instance
+     safety claims (R13 process-local locking only). Acceptance: the
+     real-PostgreSQL test list above (§12.1, incl. the rev. 10 and **rev. 11**
+     additions) green **against a real PostgreSQL instance**; mocks not accepted
+     as proof of PG semantics; plus the plan's §14 test matrix (claim/lease
+     boundary tests, terminal event-before-snapshot ordering under a real row
+     lock, rollback leaves no outbox rows, version-zero row + token absence,
+     crash-window and duplicate-delivery expectations). **Durable-adapter
+     evidence proven here (Round 50 — moved out of M3.1b):** AES-256-GCM envelope
+     round-trip and envelope-layout validation (§8.8); AAD and authentication-tag
+     verification failures ⇒ recovery error, never re-issuance;
+     missing/invalid durable-recovery-key configuration ⇒ fail closed (no
+     substitute key, no re-issued token, no silent non-recoverable
+     fallback); recovery of the **original** invitation token after an
+     **actual server restart** (rev. 4 §11); PostgreSQL persistence and
+     recovery tests for the pending-draw-offer pair (rev. 4 §12 — restart
+     reconstruction, offerer-is-seated, atomic set/clear). **Gate (Round 55):
+     the contract and implementation plan are finalized, but implementation is
+     NOT AUTHORIZED — the owner must review and approve
+     `docs/architecture/plans/p3-m3.2-postgres-outbox.md` (including the IC-1…IC-14
+     implementation choices, of which **IC-1** gates the P3-M4 design) before any
+     M3.2 code is written. No stage of M1–M9 may start on documentation
+     approval alone.**
   - **M3.3 — File adapter + restart recovery.** Scope: per-game documents,
     the CreateGame idempotency index with ordered writes + orphan
     quarantine (D-8), corruption quarantine, `load_active_games` startup
@@ -895,6 +981,26 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 
 ### P3-M4 — WebSocket transport & production-readiness gate
 
+> **Round 55 boundary note (documentation only).** M3.2 (rev. 11 / ADR-0005
+> rev. 5 §13) owns the **transport-neutral** side: the outbox schema and
+> transactional intent insertion, durable claim/reclaim and fencing
+> primitives, dispatch coordination and the completion boundary, the
+> per-connection channel abstraction, and the per-connection initialization /
+> ordering contract — implemented and tested **without** a real socket.
+> **P3-M4 owns the transport side:** the actual WebSocket **writer task**, socket
+> write operations, **completion callbacks** feeding the M3.2 completion
+> boundary (`Written`/`Disconnected` per eligible connection), connection
+> lifecycle integration, and **transport-level enforcement** of the M3.2
+> ordering contract. P3-M4 must not assume WebSocket write completion already
+> exists inside M3.2, and M3.2 must not pretend it does. The client-side
+> requirements are fixed here as contract: **AM-2** rejects a snapshot whose
+> version is lower than the client's applied game version, and retries may
+> duplicate delivery — client deduplication and snapshot recovery restore
+> correctness. **IC-1** (the SQLSTATE/constraint-name surface exposed by M3.2)
+> gates the P3-M4 design and must be resolved before M4 work starts. The
+> milestone's own scope, dependencies, acceptance, and owner gate below are
+> otherwise unchanged.
+
 - **Scope:** axum `GET /ws/game` route (subprotocol `chess.v1.protobuf`,
   upgrade-time authentication via `SessionVerifier` §9.2, single-use
   ticket path `?ticket=` for WebViews §9.2.2 with log-redaction hygiene);
@@ -910,7 +1016,9 @@ game online from two browsers, with reconnect. P5–P8 extend it.
    milestone; no values are fixed by the documentation stage); E2E harness
    with two real WS clients (`tokio-tungstenite` as dev-dependency only,
    §3).
-- **Dependencies:** P3-M2 + P3-M3; ADR-0001 approval (still **Proposed**).
+- **Dependencies:** P3-M2 + P3-M3 (incl. **M3.2** outbox + channel
+  abstraction per ADR-0005 rev. 5 §13 / multiplayer.md rev. 11 §7.3d, and
+  resolution of **IC-1**); ADR-0001 approval (still **Proposed**).
 - **Acceptance:** §12 rows 7–8 green: upgrade auth matrix (cookie ok,
   ticket ok, ticket replay ⇒ rejected, expired ticket ⇒ rejected);
   full game to checkmate over two WS clients; drop/reconnect with snapshot
@@ -1112,43 +1220,51 @@ acceptance criteria.
    semantics, and amended D-5 with the §8.8 recovery-column note), and D-3
    was **approved 2026-12-15** (round 45). The Stage 3.0 additions D-6…D-10
    were likewise **approved 2026-12-15** (round 45), together with ADR-0005
-   rev. 3. The Round 49 amendments — **ADR-0005 rev. 4** (§11/§12), §14A
-   **D-11**, and the in-place rev. 4 amendments to D-3/D-5/D-9 — were
-   **approved 2026-12-16** (round 49, documentation only). These approvals
-   cover the decisions and ADR-0005 rev. 3/rev. 4 — **not**
-   the overall documents, and **not** P3-M3 implementation. **P3-M3.1b was
-   implemented and accepted in Round 52; P3-M3.2 and subsequent milestones
-   still require separate owner authorization.**
+    rev. 3. The Round 49 amendments — **ADR-0005 rev. 4** (§11/§12), §14A
+    **D-11**, and the in-place rev. 4 amendments to D-3/D-5/D-9 — were
+    **approved 2026-12-16** (round 49, documentation only). The Round 55
+    decisions — **OD-1 (Option A, the transactional outbox)**, §14A **D-12**,
+    **ADR-0005 rev. 5 §13**, and the §14B amendments **AM-1…AM-4** — were
+    **approved 2026-12-19** (round 55, documentation only). These approvals
+    cover the decisions and ADR-0005 rev. 3/rev. 4/rev. 5 — **not**
+    the overall documents, and **not** P3-M3 implementation. **P3-M3.1b was
+    implemented and accepted in Round 52; P3-M3.2 and subsequent milestones
+    still require separate owner authorization — and the Round 55 approval
+    covers documentation and plan finalization only, not M3.2 code.**
 - Approval gates: **P0** required ADR approvals (0001/0003/0007 at the
   time); **P1** required the ADR-0002 library decision specifically;
   **P3** requires, per milestone: M1 — ADR-0003 rev. 3 + ADR-0006 rev. 4
   (**both Approved 2026-12-14** — gate satisfied);
    M2 — ADR-0009 rev. 2 (+ ADR-0003 rev. 3 / ADR-0006 rev. 4 carried);
-   M3 — ADR-0005 **rev. 4** **and** the §14A decisions D-6…D-10 **+ D-11**
+   M3 — ADR-0005 **rev. 5** **and** the §14A decisions D-6…D-10 **+ D-11
+   + D-12**
    (rev. 3 + D-6…D-10 approved 2026-12-15, round 45; rev. 4 §11/§12 + D-11
-   and the D-3/D-5/D-9 in-place amendments approved 2026-12-16, round 49 —
+   and the D-3/D-5/D-9 in-place amendments approved 2026-12-16, round 49;
+   rev. 5 §13 + D-12 + AM-1…AM-4 approved 2026-12-19, round 55 —
    design-approval gate satisfied; D-3 `GameRecord` placement load-bearing
-   and approved 2026-12-15; implementation still requires separate owner
-   authorization); M4 — ADR-0001;
+    and approved 2026-12-15; implementation still requires separate owner
+    authorization); M4 — ADR-0001;
    **P3-M4 production readiness**
    additionally requires the resolved real auth provider (owner-approved
    decision #1, multiplayer.md §9.5/§14, ADR-0009) **and** the operational
    limits of owner-approved decision #7 (§11.1); **P5** requires the
     provider-selection decision (§14 decision #1 — deferral approved,
     selection open); **P6** requires the ADR-0008 engine decision
-   specifically. Current ADR statuses (2026-12-16, Round 49): 0002, 0003
-   (rev. 3), 0005 (**rev. 4** — rev. 3 approved 2026-12-15, rev. 4
-   approved 2026-12-16), 0006 (rev. 4), 0007, and 0009 (rev. 2)
-   **Approved**; 0001, 0004, 0008 **Proposed**; §14A D-1…D-11 **all
-   approved** (D-1/D-2/D-4/D-5 ref `0a3ddab`; D-3 and D-6…D-10
-   round 45, 2026-12-15; D-11 and the D-3/D-5/D-9 in-place rev. 4
-   amendments round 49, 2026-12-16) — recorded in review-notes
-   round 49 (round 45 for the earlier snapshot; round 41 for the earlier
-   snapshot; round 21 for the earlier
-   decision-approval snapshot; round
-   12 for the 2026-12-13 snapshot; Stage 2.5 confirmed the same set, no
-   status changed). No
-   licensing or engine decision may be assumed from earlier documents.
+    specifically. Current ADR statuses (2026-12-19, Round 55): 0002, 0003
+    (rev. 3), 0005 (**rev. 5** — rev. 3 approved 2026-12-15, rev. 4
+    approved 2026-12-16, rev. 5 approved 2026-12-19), 0006 (rev. 4), 0007, and 0009 (rev. 2)
+    **Approved**; 0001, 0004, 0008 **Proposed**; §14A D-1…D-12 **all
+    approved** (D-1/D-2/D-4/D-5 ref `0a3ddab`; D-3 and D-6…D-10
+    round 45, 2026-12-15; D-11 and the D-3/D-5/D-9 in-place rev. 4
+    amendments round 49, 2026-12-16; D-12 round 55, 2026-12-19) plus the
+    §14B amendments **AM-1…AM-4** (round 55, 2026-12-19) — recorded in review-notes
+    round 55 (round 49 for the earlier snapshot; round 45 for the earlier
+    snapshot; round 41 for the earlier
+    snapshot; round 21 for the earlier
+    decision-approval snapshot; round
+    12 for the 2026-12-13 snapshot; Stage 2.5 confirmed the same set, no
+    status changed). No
+    licensing or engine decision may be assumed from earlier documents.
 - The browser E2E multiplayer test is a **P4 (MVP) gate**, not deferred to a
   later phase; P7 re-runs it against bundled WebView targets where feasible.
   **P6** requires ADR-0008.
@@ -1190,3 +1306,4 @@ already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
 | 9 | 2026-12-15 | Stage 3.0 — P3-M3 persistence design finalization (multiplayer.md rev. 9, documentation only): P3-M3 restructured into the gated milestone breakdown **M3.0–M3.5** (design/contract approval → persistence types + repository abstraction → PostgreSQL adapter + migrations → file adapter + restart recovery → registry integration → integration/concurrency/failure/recovery acceptance), each with scope, exclusions, dependencies, acceptance, deliverables, and a stop-and-review gate — **no milestone is authorized by this design stage**; dependencies updated from "ADR-0005 rev. 2 approval" to **ADR-0005 rev. 3 approval** plus the proposed §14A decisions **D-6…D-10** (durable ack representation — versioned-JSON `game_commands.ack_payload`, accepted no-ops record the unchanged version, `GameCreated` never stored; rejected-command policy — `outcome`/`error_code` removed, recorded rows = accepted/processed commands, P3-M2 parity; file-adapter CreateGame idempotency — `<data>/create_requests/<player_id>/<command_id>.json` index, ordered writes, orphan quarantine; repository transaction ownership — the adapter owns the full §8.2 sequence, `record_command_result` removed, `list_open_games`/`GameSummary` deferred to P4; raw payload-hash storage — `BYTEA(32)` in both tables, file adapter lowercase hex, canonicalization unchanged) and D-3 `GameRecord` placement; the P3-M3 scope/acceptance updated to the rev. 9 §7.3 columns and §7.2 four-method trait; **real-PostgreSQL integration testing pinned as a P3-M3 acceptance requirement** (§12.1 — CI provisioning is an implementation choice the milestone must specify; mocks never prove PG locking/transaction semantics); SQL-driver/async-trait/AES-GCM-crate selection explicitly classified as an implementation choice, not an owner decision; the §9.6/§8.8 invitation-token contract is preserved verbatim (no architecture-level token-recovery change is proposed); approval-gate list and ADR status snapshot updated (0009 rev. 2 / D-1 / D-2 / D-4 / D-5 Approved 2026-12-15; 0005 rev. 3, D-3, D-6…D-10 Proposed); contract references updated to multiplayer.md rev. 9. Status unchanged: Proposed / pending owner approval. Round history: review-notes.md round 41. *(**Round 45 owner-approval record, 2026-12-15 — within rev. 9:** the owner approved **ADR-0005 rev. 3** together with §14A **D-3** and **D-6…D-10** (documentation only). Recorded in ADR-0005, multiplayer.md (§14A + §15), and this roadmap (P3-M3 gate, dependencies, M3.0 marked complete, owner-approval gate, approval-gate list, ADR status snapshot). All §14A decisions D-1…D-10 are now approved. **P3-M3 implementation remains unauthorized** — the milestone still requires separate owner authorization; the overall multiplayer architecture and this roadmap remain **Proposed**. No technical substance of ADR-0005 rev. 3 or D-3/D-6…D-10 changed; no code, dependencies, migrations, schemas, or `.proto` files touched. Round history: review-notes.md round 45.)* |
 | 10 | 2026-12-16 | Round 49 — owner-approved P3-M3 persistence-contract amendments (**documentation only**): dependencies updated from "ADR-0005 rev. 3 approval" to **ADR-0005 rev. 4** (preserving the full approved rev. 3 history) plus §14A **D-11**; contract references updated to multiplayer.md rev. 10. **Decision A (ADR-0005 rev. 4 §11):** the repository owns generation of the new `GameId` and invitation token during initial creation; `CreateGameRequest` carries no caller-supplied token; `create_game` returns a recoverable **`CreatedGame { record, invitation_token }`** (repository-boundary type — no `registry::CommandAck` dependency, no persistence serialization on the token-bearing result); the repository owns the complete CreateGame transaction (idempotency lookup, generation, digest + encrypted-envelope persistence, game + creator seat, idempotency record, original-result recovery); a same-key/same-payload retry returns the **original** game identity and **original token value**, including after restart; a different payload ⇒ `DUPLICATE_COMMAND`; the plaintext token lives only in transient memory and the token-bearing result/ack — never in `GameRecord`, durable storage, logs, or snapshots; the encrypted-envelope contract, key lifecycle, AAD binding, and hash-only verification are preserved; missing/invalid recovery-key configuration fails closed. **Decision B (ADR-0005 rev. 4 §12, §14A D-11):** pending draw offers are **durable authoritative state** — `games.pending_draw_offer_player_id` + `pending_draw_offer_created_at_version` (nullable pair, both-or-neither `CHECK`, composite FK to `game_players (game_id, player_id)` — offerer always seated); `GameRecord.pending_draw_offer: Option<PendingDrawOffer>` with `created_at_version` = the version immediately before the offer-creation bump; set/cleared atomically with the version bump and command record (cancellation, decline, acceptance, offer-clearing moves, termination); reconstructed identically by `load_game`/`load_active_games` across restart with no new restart transition/version; the file adapter mirrors the fields. §14A D-3/D-5/D-9 amended in place; D-6/D-7/D-8/D-10 and all security/lifecycle/version contracts unchanged. **Milestone changes:** P3-M3.1 (commit `8341afd`, 2026-12-16) marked **delivered but NOT accepted** (contract divergences above); new gated stage **P3-M3.1b — Contract Conformance Corrections** inserted (scope limited to the two approved contract corrections; excludes adapters/migrations/registry/transport/new dependencies); M3.2 schema reference updated to the rev. 10 §7.3 schema and gated on M3.1b review; P3-M3 scope/acceptance/dependencies/real-PG matrix updated (rev. 4 §11/§12 items). **P3-M3.1b and P3-M3.2 remain unauthorized** — separate owner authorization required after Round 49 review; the overall multiplayer architecture and this roadmap remain **Proposed**. No code, dependencies, migrations, schemas, `.proto` files, or CI touched. Round history: review-notes.md round 49. *(**Round 50 reconciliation, 2026-12-16 — within rev. 10:** documentation-only reconciliation of the P3-M3 entries against ADR-0005 rev. 4 / multiplayer.md rev. 10: M3.1b acceptance restated as fake-only checks, with the durable-adapter evidence (AES-256-GCM envelope round-trip/layout validation, AAD/tag verification failures ⇒ recovery error, fail-closed recovery-key configuration, original-token recovery after an **actual** restart, PostgreSQL and file pending-draw-offer persistence) integrated into M3.2/M3.3 acceptance and M3.5 per the Round 47 documented fake-repository limitations; **M3.1 remains not accepted and the M3.1b/M3.2 gates are unchanged — both remain unauthorized**; live companion references in overview.md, ADR-0003, ADR-0006, and ADR-0009 reconciled from rev. 8/rev. 9 to rev. 10 (historical references preserved), and the overview §10 decision-index rows aligned with the ADR status snapshot below. No code, dependencies, migrations, schemas, or `.proto` files touched. Round history: review-notes.md round 50.)* |
 | 10a | 2026-12-16 | Round 52 — P3-M3.1 and P3-M3.1b acceptance (**documentation only**): the owner accepted both milestones following independent review of commit `9ec0761d332beaa09774e215697849dbc30e0d3e` (parent `aab3c62`, 2026-12-16). P3-M3.1 (persistence types + repository abstraction, commit `8341afd`) is now accepted; the two divergences identified in Round 49 (caller-supplied token / bare `GameRecord` return; missing pending-draw-offer field) were resolved by the M3.1b corrections. P3-M3.1b (contract conformance corrections) is now accepted: the fake repository generates `GameId` + token, stores only digests, returns original record + token on replay, enforces offerer-is-seated, and reconstructs pending-offer state. **M3.2 remains NOT AUTHORIZED** — PostgreSQL adapter and all subsequent milestones require separate owner authorization. ADR-0005 rev. 4 and multiplayer.md rev. 10 unchanged; all approved owner decisions preserved. Full-workspace all-features test run could not complete (missing system GTK/XDO libraries for frontend binaries — environmental, unrelated to the backend changes); targeted backend validation all green. Status remains Proposed. Round history: review-notes.md round 52. |
+| 11 | 2026-12-19 | Round 55 — P3-M3.2 persistence/outbox contract finalization (**documentation only**): the owner approved five decisions — **OD-1 Option A (the transactional outbox)** and **AM-1…AM-4** — recorded in **ADR-0005 rev. 5 §13** and **multiplayer.md rev. 11** (§6.2, §6.4, §7.2, §7.3 DDL, new §7.3d, §7.4 invariants, §8.2 steps 11/13, §8.8 step 6, §14A **D-12**, new **§14B**). Dependencies updated from "ADR-0005 rev. 4 approval" to **ADR-0005 rev. 5** (preserving the rev. 3 and rev. 4 history) plus §14A **D-12** and §14B **AM-1…AM-4**; contract references updated to multiplayer.md rev. 11. **M3.2 re-scoped:** schema migrations now cover the **six-table** rev. 11 §7.3 schema including **`notification_outbox`** (`UNIQUE (game_id, version, kind)`, `CHECK (version <> 0 OR kind = 'event')`, partial `idx_outbox_head`), transactional intent insertion inside the owning transaction (one `event` row non-terminal; **two** rows — event then snapshot — for a terminal transition per **AM-1**), the version-zero `create_game` row (**AM-3**), head-only claim by `version ASC, (kind = 'snapshot')::int ASC, id ASC` under `FOR UPDATE` (no `SKIP LOCKED`) with claim-token fencing and a two-statement claim sampling PostgreSQL time after the row lock, the **completion boundary** (dispatched only after a terminal `Written`/`Disconnected` completion per eligible connection — never on in-memory queue acceptance), the transport-neutral per-connection channel abstraction with per-connection initialization and watermarks (**AM-4**), **AM-2** client snapshot-version rejection, and the persistence/concurrency/real-PG tests. The finalized implementation plan is **`docs/architecture/plans/p3-m3.2-postgres-outbox.md`** (stages M1–M9; acceptance criteria §5 items 1–16; implementation choices IC-1…IC-14, of which IC-1 gates P3-M4). **P3-M4 boundary restated:** M3.2 owns the transport-neutral side; P3-M4 owns the WebSocket writer task, socket writes, completion callbacks, connection lifecycle integration, and transport-level enforcement of the M3.2 ordering contract; P3-M4 depends on M3.2 + IC-1 resolution. New **Gate (Round 55)** recorded: this approval covers **documentation and plan finalization only** — **P3-M3.2 implementation remains NOT AUTHORIZED** pending the owner's review and approval of the finalized contract and plan; P3-M4 and later milestone boundaries are intact; all previously approved owner decisions and the accepted M3.1/M3.1b boundaries are preserved. No code, dependencies, migrations, schemas, or `.proto` files touched. Status remains Proposed. Round history: review-notes.md round 55 (§51). |

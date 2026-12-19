@@ -11,9 +11,11 @@
   per-session ack cache, and concrete auth mechanisms (Argon2id, session
   cookies, JWT discussion); rev. 3 (2026-12-13): Protobuf mandated for
   Phase 2. Neither is authoritative; rev. 4 is.
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 10 §4 (protocol),
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 11 §4 (protocol),
   §6 (sync), §8 (idempotency), §9 (auth), §10 (errors) — the authoritative
-  contract (rev. 10: Round 49 persistence amendments per ADR-0005 rev. 4 —
+  contract (rev. 11: Round 55 transactional-outbox notification intent per
+  ADR-0005 rev. 5 §13 — §7.3 DDL/§7.3d/§14A D-12, with §14B AM-1…AM-4;
+  rev. 10: Round 49 persistence amendments per ADR-0005 rev. 4 —
   repository-generated `GameId` + recoverable `CreatedGame`
   (§7.2/§8.8/§9.6) and durable pending draw-offer (§5.5/§6.2/§7.3/§14A
   D-11); rev. 9: Stage 3.0 P3-M3 persistence-design finalization

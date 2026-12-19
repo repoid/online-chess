@@ -4541,3 +4541,183 @@ verbatim; no technical contract weakened or altered.
 **Round 52 complete. Documentation-only acceptance record; no implementation
 authorized beyond the accepted P3-M3.1/P3-M3.1b commits; P3-M3.2 and all
 subsequent milestones remain unauthorized.**
+
+---
+
+## 51. Round 55 — P3-M3.2 persistence/outbox contract finalization (documentation only)
+
+*(Section numbering note: this is section 51 and records **Round 55**;
+section 50 records Round 52, section 49 records Round 50, and section 48
+records Round 49 — see the numbering note in section 50.)*
+
+The owner authorized **finalization of the P3-M3.2 persistence contract and
+implementation plan**, and approved five decisions. **Documentation only.**
+No Rust source, no migrations, no dependencies, no `.proto` changes, and no
+application behavior changed.
+
+### 51.1 Baseline verified
+
+Branch `main`, HEAD `a9e86452aa9653823d80739ac68c5b67bbcbe50a`
+(`docs: finalize persistence milestone authorization gates`), working tree
+clean and in sync with `origin/main`. This matches the previously reviewed
+baseline exactly, so no stop-and-report was required. Repository inspection
+confirmed the current document revisions actually in the tree — ADR-0005
+**rev. 4**, `multiplayer.md` **rev. 10**, roadmap **rev. 10** — rather than
+assuming the previous report's numbers, and confirmed `crates/game-server`
+contains no `migrations/` directory and no SQL driver, AES-GCM, or `serde`
+dependency today.
+
+### 51.2 Owner decisions recorded (exact outcomes)
+
+| Decision | Owner-approved outcome | Where recorded |
+|---|---|---|
+| **OD-1** | **Option A — transactional outbox**: the game transition and its notification intent commit **atomically in one PostgreSQL transaction** | ADR-0005 **rev. 5 §13**; `multiplayer.md` rev. 11 §7.2/§7.3/§7.3d/§14A **D-12** |
+| **AM-1** | **Preserve strict terminal-event-before-authoritative-snapshot ordering** | `multiplayer.md` rev. 11 §6.4/§7.3d/§7.4/§8.2 step 11; ADR-0005 rev. 5 §13 |
+| **AM-2** | **Approve monotonic snapshot versions; reject stale snapshots** (an approved **amendment**, not a pre-existing rule) | `multiplayer.md` rev. 11 §6.2/§14B |
+| **AM-3** | **Withdraw the special version-zero broadcast delivery proposal** | `multiplayer.md` rev. 11 §8.8 step 6/§14B; ADR-0005 rev. 5 §13 |
+| **AM-4** | **Approve per-physical-connection initialization boundaries and watermarks** | `multiplayer.md` rev. 11 §6.4/§14B; ADR-0005 rev. 5 §13 |
+
+AM-2 and AM-3 are recorded as **amendments/withdrawals**, not as previously
+existing rules. A grep over `docs/` confirmed no pre-existing
+`version-zero`/`sentinel` broadcast text remained to delete, so AM-3 is
+recorded as a decision against a withdrawn proposal.
+
+### 51.3 Technical blockers resolved (not renamed)
+
+- **Notification intent lost between commit and publish (the OD-1 blocker).**
+  Resolved structurally: the intent is an `notification_outbox` row written
+  **inside** the owning transaction, so there is no post-commit publish window
+  to lose. Option B (post-commit outbox) and Option C (registry-only fan-out)
+  are recorded as rejected alternatives in ADR-0005 rev. 5 §13.
+- **Terminal event/snapshot ordering (AM-1).** Resolved by an explicit
+  serialization argument, not a FIFO assertion: a terminal transition inserts
+  two rows in one transaction and workers claim **head-only**, ordered by
+  `version ASC, (kind = 'snapshot')::int ASC, id ASC`, with the identical key
+  used by the claim, head determination, and tests. The argument is stated
+  across pending rows, retries, lease expiry/reclaim, stale workers,
+  disconnection, replacement workers, and snapshot initialization.
+  R13 process-local locking is preserved and **not** claimed to be
+  multi-instance safe.
+- **Snapshot regression (AM-2).** Resolved by a monotonic-version client rule:
+  a snapshot with a version lower than the client's applied game version is
+  rejected; equal or higher is applied under normal validation; state cannot
+  regress. Consistent with event-version handling and reconnect recovery.
+- **Version-zero delivery (AM-3).** Resolved by demoting version zero to an
+  ordinary outbox row: `create_game` inserts one `version = 0`, `kind = 'event'`
+  row atomically, and the invitation token reaches the creator **only** through
+  the private `CommandAck::GameCreated`. The broadcast event never carries the
+  token, and no special delivery mechanism, sentinel, or exception exists.
+- **Multi-device initialization (AM-4).** Resolved by per-physical-connection
+  registration, its own serialization boundary, its own watermark, snapshot
+  enqueue, then event activation — so a connection cannot observe an event that
+  should follow its snapshot before that snapshot is enqueued. A second device
+  gets its own boundary and does not reuse the existing device's watermark;
+  already-initialized connections are not blocked. The subscription lifetime
+  rule is unchanged (removed when the last physical connection disconnects);
+  no persistent empty-audience subscriptions.
+- **Claim/reclaim fencing (the pause-interleaving blocker).** Resolved with a
+  concrete protocol and an explicit interleaving analysis: PostgreSQL enforces
+  mutual exclusion and token fencing; the process-local per-game lock makes the
+  in-memory registry a safe cache. Worker A, paused before its registry update
+  and resumed after worker B reclaims with token B, cannot overwrite newer
+  registry state or enqueue stale work, because its token no longer matches.
+- **M3.2/P3-M4 boundary (the pretend-completion blocker).** Resolved by an
+  explicit completion boundary: a row is dispatched only when every eligible
+  physical connection has reported a **terminal** `Written` or `Disconnected`
+  completion — never merely because an in-memory queue accepted the message.
+  M3.2 owns the transport-neutral channel abstraction and coordination; P3-M4
+  owns the WebSocket writer task, socket writes, completion callbacks,
+  connection lifecycle, and transport-level ordering enforcement. M3.2 is
+  implementable and testable without pretending socket write completion exists.
+- **Lease/clock semantics (the equality-gap blocker).** Resolved with a
+  two-statement claim (a locking CTE before the outer projection, so
+  `clock_timestamp()` is sampled **after** the row lock under READ COMMITTED,
+  with EPQ re-read) and complementary claim/mark expiry predicates with **no
+  equality gap** (equality ⇒ reclaim succeeds, mark fails). Real-PostgreSQL
+  tests are required, not a simulated in-memory approximation.
+- **Empty recipient set.** Resolved without loss: an empty eligible set marks
+  the row dispatched without delivery, and the next connection's snapshot
+  initialization carries the authoritative state. Durable intent does **not**
+  claim client receipt, and retries may duplicate delivery — client
+  deduplication and snapshot recovery restore correctness.
+
+### 51.4 Documents updated
+
+- **`docs/architecture/plans/p3-m3.2-postgres-outbox.md`** — new. The finalized
+  P3-M3.2 contract and implementation plan, covering all sixteen required
+  acceptance items (baseline, exact document revisions, architecture and
+  module boundaries, final outbox schema, exact transaction algorithm,
+  claim/reclaim/fencing/lease protocol, notification completion semantics,
+  per-connection initialization and ordering, multi-connection and reconnect
+  behavior, error/retry classification, PostgreSQL integration and CI,
+  migration and operational security, stages **M1–M9** with dependencies, the
+  unit/integration/concurrency/crash-window/real-PG test matrix, explicit
+  exclusions, and the remaining **IC-1…IC-14** implementation choices).
+- **`multiplayer.md` → rev. 11.** Status/Date headers; §6.2 AM-2 snapshot rule;
+  §6.4 per-connection initialization (AM-4) and ordering (AM-1); §7.2
+  notification intent as outbox rows; §7.3 `notification_outbox` DDL +
+  `idx_outbox_head`; new **§7.3d**; §7.4 outbox invariants; §8.2 steps 11/13;
+  §8.8 step 6 + the version-zero note; §14A **D-9** rev. 11 amendment and new
+  **D-12**; new **§14B**; §15 rev. 11 revision-history entry.
+- **ADR-0005 → rev. 5.** Status/Date; a rev. 5 amendments block; §1 and §2
+  amended to carry the intent as outbox rows (six tables, not five); §2
+  enforcement model; §10 rev. 5 acceptance items; new **§13**; §12 DDL
+  reference updated to rev. 11; revision-history rev. 5 entry.
+- **`implementation-roadmap.md` → rev. 11.** Status header; new **Gate
+  (Round 55)**; P3-M3 scope (six tables, outbox insertion, publish wording),
+  dependencies (ADR-0005 rev. 5, D-12, AM-1…AM-4), the real-PG test list,
+  the **re-scoped M3.2 entry** with its own gate, the **P3-M4 boundary note**
+  and dependencies, and the cross-phase approval snapshot and ADR status list.
+- **`overview.md`** — §10 decision index and approval-status paragraph aligned
+  with ADR-0005 rev. 5 / multiplayer.md rev. 11 / D-12 / §14B and Round 55.
+
+### 51.5 Explicitly preserved
+
+- **All previously approved owner decisions unchanged** (D-1…D-11, ADR-0005
+  rev. 3/rev. 4, ADR-0009 rev. 2, owner decisions #1–#7).
+- **Accepted M3.1/M3.1b implementation boundaries unchanged** — no re-opening,
+  no re-scoping of the accepted commits `8341afd` and `9ec0761`.
+- **P3-M4 and later milestone boundaries intact**; M3.3/M3.4/M3.5 scope
+  unchanged.
+- All prior technical corrections retained: head-only ordering with no
+  `SKIP LOCKED`; claim-token fencing; subscription dropped at last disconnect;
+  per-connection watermark; recipient-set recomputation at enqueue; terminal
+  `MoveApplied` → `Snapshot` ordering; version-zero and token confidentiality;
+  CreateGame token recovery + the AES-256-GCM envelope with AAD and
+  fail-closed keys; durable pending-draw-offer reconstruction; UCI-authoritative
+  history with SAN regeneration; payload hash before idempotency lookup;
+  constraint-specific `23505` recovery with `40P01`/`40001`; ambiguous-commit
+  recovery; checked numeric/timestamp conversions; no pagination API unless
+  separately approved.
+- The overall multiplayer architecture, ADRs, and roadmap remain **Proposed**.
+
+### 51.6 Checks actually performed (documentation checks, not code tests)
+
+- Baseline verification (`git status`, `git log`, `git rev-parse`, remote
+  tracking, stash) — clean and matching `a9e8645`.
+- Repository inspection of `crates/game-server/src/{registry,repository}`,
+  `crates/chess-protocol/proto/chess/v1/chess.proto`, `Cargo.toml` manifests,
+  and `.github/workflows/ci.yml` to confirm the documentation matches the tree.
+- Cross-document consistency greps for stale `rev. 10`/`rev. 4` live
+  references, "five tables", "in-transaction marker", and obsolete
+  version-zero/sentinel wording.
+- **No code tests were run and none are claimed.** No Rust source, migration,
+  dependency, protobuf, or CI file was modified, so `cargo fmt`, `cargo
+  clippy`, and `cargo test` are **not** part of this round's evidence and are
+  deferred to the authorized M3.2 implementation.
+
+### 51.7 Remaining open items
+
+- **IC-1…IC-14** implementation choices remain open (SQLSTATE/constraint-name
+  surface, CI PostgreSQL job, AES-GCM crate, async-trait style, runtime, retry
+  bound/backoff, migration mechanism, key provisioning, barrier wait bound,
+  `attempts` alert threshold, `claim_owner` format, partial-index adoption,
+  worker count, in-memory vs DB-backed enqueue gate). **IC-1 gates the P3-M4
+  design.** These are implementation choices, not owner decisions.
+- The durable-recovery AES-256-GCM envelope and original-token recovery across
+  a **real** restart remain durable-adapter acceptance evidence for M3.2/M3.3
+  (unchanged from Round 50).
+
+**Round 55 complete. Documentation and plan finalization only: P3-M3.2
+implementation remains unauthorized pending the owner's review and approval of
+the finalized contract and implementation plan.**

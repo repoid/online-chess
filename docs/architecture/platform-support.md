@@ -73,7 +73,7 @@ remain planned (P0 env setup, P7 matrix).
   shakmaty 0.30.3 / **cozy-chess 0.3.4 (MIT)** / bevy 0.20.1 versions,
   licenses, and maintenance status (crates.io API). The `redis` entry is
   metadata completeness only: Redis is **excluded from the initial
-  implementation in any role** (multiplayer.md §13; ADR-0005 rev. 4); its
+  implementation in any role** (multiplayer.md §13; ADR-0005 rev. 5); its
   only documented future role is the P9 scaling seam (multiplayer.md
   §11.2).
 - **Arasan 26.1** release assets and LICENSE scope (arasanchess.org,

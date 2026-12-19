@@ -1,13 +1,15 @@
 # Multiplayer Architecture — Consolidated Phase 2 Contract
 
-> Status: **Proposed — rev. 10 (Round 49 P3-M3 persistence-contract
-> amendments; ADR-0005 rev. 4)** (awaiting owner approval of the architecture
+> Status: **Proposed — rev. 11 (Round 55 P3-M3.2 outbox contract
+> finalization; ADR-0005 rev. 5)** (awaiting owner approval of the architecture
 > as a whole; the seven §14 owner decisions were **approved 2026-12-14**;
 > ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2, ADR-0005 rev. 3, and
 > §14A D-1…D-10 were **approved 2026-12-15**; ADR-0005 rev. 4 §11/§12 and
-> §14A D-11 were **approved 2026-12-16** (Round 49); **no implementation
+> §14A D-11 were **approved 2026-12-16** (Round 49); §14A **D-12**
+> (transactional outbox notification intent) and the §14B amendments
+> **AM-1…AM-4** were **approved 2026-12-19** (Round 55); **no implementation
 > authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -133,10 +135,10 @@ D-3 approved 2026-12-15; Stage 3.0 — D-6…D-10 approved 2026-12-15) ·
 | AuthN/AuthZ abstraction | ADR-0009 rev. 2 + this doc §9 |
 | Game lifecycle, draw-offer policy, application outcomes | this doc §5 |
 | Snapshot/event synchronization | this doc §6 |
-| Persistence schema, invariants, retention | **this doc §7–§8 (authoritative)**; ADR-0005 rev. 4 conforms (**Approved 2026-12-15 rev. 3; rev. 4 §11/§12 approved 2026-12-16** — it defers to this document where they differ) |
+| Persistence schema, invariants, retention | **this doc §7–§8 (authoritative)**; ADR-0005 rev. 5 conforms (**Approved 2026-12-15 rev. 3; rev. 4 §11/§12 approved 2026-12-16; rev. 5 §13 approved 2026-12-19** — it defers to this document where they differ) |
 | Transaction sequence, concurrency, idempotency | this doc §8 |
 | Error taxonomy | this doc §10 |
-| Milestone sequencing & owner gates | implementation-roadmap.md rev. 10 (Round 49: P3-M3.1b added; reference updated from rev. 9) |
+| Milestone sequencing & owner gates | implementation-roadmap.md rev. 11 (Round 55: M3.2 re-scoped; reference updated from rev. 10) |
 | Chess rules (legality, draws, reconstruction) | `chess-core` (ADR-0002) — never re-implemented here |
 
 ### 1.2 Statements superseded by this revision
@@ -856,7 +858,13 @@ Client contract (normative):
   `RequestSync` for a fresh snapshot.
 - `GameEvent` with envelope `version <= last_applied` ⇒ duplicate/stale ⇒
   **discard** (idempotent).
-- `Snapshot` ⇒ replace local state, set `last_applied = version`.
+- `Snapshot` ⇒ if `version >= last_applied_version`, replace local state
+  and set `last_applied_version = version`; if `version < last_applied_version`,
+  **discard** the snapshot as stale (a later state is already applied)
+  (rev. 11 / §14B AM-2 — approved amendment; makes retry duplicates
+  idempotent, §7.3d). Event rules unchanged: `version == last_applied + 1`
+  ⇒ apply, advance; `> last_applied + 1` ⇒ gap ⇒ `RequestSync`;
+  `<= last_applied` ⇒ duplicate/stale ⇒ discard.
 - `Error(STALE_VERSION)` ⇒ `RequestSync` (the error carries
   `current_version` to help, but the client always re-syncs from a
   snapshot, never patches from the error).
@@ -931,6 +939,30 @@ loses nothing durable — the client resyncs by version gap on reconnect.
   that game, in that order (§4.4 terminal move result delivery). The
   snapshot is a read of the committed state — it issues no new version and
   no second event.
+- **Per-connection initialization (rev. 11 / §14B AM-4 — approved
+  2026-12-19):** every **physical** connection is initialized on its own
+  boundary, independently of the subscription's other connections:
+  (1) register the connection (its delivery channel is created under the
+  per-game lock); (2) capture **its own** authoritative snapshot at a
+  defined serialization boundary; (3) establish **that connection's own**
+  watermark from the captured snapshot version; (4) enqueue the initial
+  snapshot to that connection's channel as its first frame; (5) activate
+  normal event delivery for that connection. Guarantee: **no event that
+  should follow the snapshot is delivered before the snapshot is
+  enqueued** — later events are enqueued to the channel only after
+  registration completes. A second device joining an existing subscription
+  gets **its own** boundary (it does not reuse the existing device's
+  watermark), and its initialization does not block already-initialized
+  connections. The subscription lifetime rule above is unchanged: the
+  subscription survives while ≥1 connection remains and is dropped when
+  the last disconnects — no persistent empty-audience subscriptions exist.
+- **Ordering guarantee (rev. 11 / §14B AM-1 — approved 2026-12-19):** for
+  a terminal transition, the terminal event is delivered **before** the
+  authoritative snapshot at the same version. This is enforced by the
+  transactional outbox (§7.3d): the terminal transition inserts the event
+  row and the snapshot row in one transaction, and the head-only claim
+  ordering (§7.3d) delivers the event row before the snapshot row becomes
+  head — under any worker interleaving. No cross-row locking is required.
 
 ### 6.5 Why no durable `game_events` table initially
 
@@ -1003,10 +1035,12 @@ owns the **complete** state-dependent transaction. All state-dependent
 checks — membership/authorization, lifecycle preconditions, legality,
 expected-version — execute **inside** the adapter's transaction against the
 locked, up-to-date row (§8.2 steps 4–9), never against a pre-lock stale copy
-held by the caller. `commit_transition` persists, in one atomic unit: the
-transition (lifecycle change, move rows, version bump), the `game_commands`
-command record (including the stored ack payload and `resulting_version`,
-§7.3), and the notification intent; `create_game` owns the §8.8 creation
+  held by the caller. `commit_transition` persists, in one atomic unit: the
+  transition (lifecycle change, move rows, version bump), the `game_commands`
+  command record (including the stored ack payload and `resulting_version`,
+  §7.3), and the notification intent — **as transactional outbox rows**
+  (§7.3d; rev. 11 / §14A D-12, owner-approved 2026-12-19); `create_game`
+  owns the §8.8 creation
 transaction **and generates the new `GameId` and the invitation token itself**
 (rev. 4 — §8.8/ADR-0005 §11: the caller supplies neither). There is **no
 separate `record_command_result`** method — a command result recorded outside
@@ -1135,6 +1169,29 @@ create_requests(
   created_at       TIMESTAMPTZ NOT NULL,
   UNIQUE (player_id, command_id)     -- CreateGame idempotency key scope (§8.8, Stage 2.7)
 )
+
+notification_outbox(
+  id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  game_id          UUID        NOT NULL REFERENCES games(id),
+  version          BIGINT      NOT NULL CHECK (version >= 0),
+  kind             TEXT        NOT NULL CHECK (kind IN ('event', 'snapshot')),
+  payload          TEXT        NOT NULL,   -- versioned JSON envelope of the ServerMessage payload ("{\"v\":1, …}"); never a token
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  attempts         INT         NOT NULL DEFAULT 0,
+  dispatched_at    TIMESTAMPTZ NULL,
+  claimed_at       TIMESTAMPTZ NULL,
+  claim_owner      TEXT        NULL,
+  claim_token      UUID        NOT NULL DEFAULT gen_random_uuid(),
+  claim_expires_at TIMESTAMPTZ NULL,
+  UNIQUE (game_id, version, kind),          -- ≤1 event row and ≤1 snapshot row per version
+  CHECK (version <> 0 OR kind = 'event')    -- version 0 carries only the GameCreatedEvent (§8.8)
+)
+-- Head-only claim index (rev. 11 / D-12): undispatched rows only.
+CREATE INDEX idx_outbox_head ON notification_outbox (game_id, version)
+  WHERE dispatched_at IS NULL;
+-- Ordering key (identical in head selection, head determination, tests):
+--   ORDER BY version ASC, (kind = 'snapshot')::int ASC, id ASC
+--   (event ranks before snapshot at equal version — §7.3d, AM-1).
 ```
 
 **§7.3a Payload-hash representation (Stage 3.0, D-10).** Both
@@ -1230,6 +1287,63 @@ key-version byte precisely so future rotation does not require a schema
 change — rotating the data key requires re-encrypting every non-nulled
 row.
 
+**§7.3d Transactional notification outbox (rev. 11 / §14A D-12 —
+owner-approved 2026-12-19).** The notification intent is a **transactional
+outbox**: `commit_transition` inserts the outbox row(s) for the transition
+**inside the same transaction** as the transition state, the move rows, and
+the `game_commands` record (§8.2 step 11). Consequences:
+
+- **Atomicity (§8.5):** a committed transition always has its intent; a
+  rolled-back transition never exposes an intent. The intent can never be
+  visible without the state change, and the state change never exists
+  without the intent.
+- **Terminal transitions (AM-1):** a terminal move inserts **two rows in
+  one transaction** — `(version = V, kind = 'event', MoveApplied payload)`
+  then `(version = V, kind = 'snapshot', snapshot payload)` — so the
+  terminal event is delivered before the authoritative snapshot at the same
+  version (§6.4 ordering guarantee).
+- **Creation (AM-3):** `create_game` inserts the version-0
+  `GameCreatedEvent` row atomically with the creation transaction (§8.8).
+  At commit **no subscription exists** for the new game (the creator's
+  subscription is established on `RequestSync`, §6.3), so the eligible
+  recipient set is empty and the row is marked dispatched **without
+  delivery**; the creator receives the token only via the private
+  `CommandAck::GameCreated`. The withdrawn version-zero broadcast proposal
+  (§14B AM-3) leaves no text behind — version-zero semantics are unchanged
+  (§6.1: `CreateGame` starts `version = 0`).
+- **Delivery (P3-M3.2, transport-neutral):** a worker claims the **head**
+  undispatched row per game (`ORDER BY version ASC,
+  (kind = 'snapshot')::int ASC, id ASC LIMIT 1 FOR UPDATE`), leases it with
+  a fencing token (`claim_token`), recomputes the eligible recipient set
+  **under the per-game lock** (`version > W_c` for each registered
+  connection — claim-time membership is advisory only), pushes to each
+  connection's channel, awaits per-connection completions, and marks the
+  row dispatched only when **≥1 completion is terminal** (`Written` or
+  `Disconnected`); **all-`Failed` leaves the row undispatched** for
+  reclaim with a recomputed recipient set. Duplicates on retry are deduped
+  by the client's version rules (§6.2, AM-2). A stale worker's mark fails
+  on token/lease mismatch — no double mark, no stale overwrite. Head-only
+  claim serializes same-version event-before-snapshot without `SKIP LOCKED`
+  or cross-row locking.
+- **Empty eligible set:** when every registered connection is covered
+  (`W_c ≥ V`) or none is registered, the intent's information is already
+  contained in the connections' snapshots (or no connection can need it);
+  the row is marked dispatched without delivery. **No-loss proof:** every
+  future registration captures a fresh snapshot at version ≥ V (§6.3), so
+  nothing is lost for later subscribers either.
+- **Non-claims:** durable intent does **not** guarantee client receipt;
+  mark-dispatched means socket-write completion for ≥1 connection, never
+  client receipt-processing. The in-memory claim registry is
+  **process-local** (single-instance, R13); all fencing is enforced in
+  PostgreSQL.
+- **Payload:** versioned JSON envelope (`{"v":1, …}`) of the `ServerMessage`
+  payload, following the `ack_payload` convention (§7.3b). **No payload
+  contains a token** — the v0 row carries only `{ creator_player_id, color }`
+  (§9.6). Version-0 rows are exclusively `GameCreatedEvent` (repository-
+  enforced and tested; the `CHECK` above is necessary but not sufficient).
+- **Retention (non-binding, deferred):** dispatched rows are retained with
+  the game (§7.8); no pruning is required in the initial release.
+
 ### 7.4 Invariants and how they are enforced
 
 | Invariant | Enforcement |
@@ -1247,6 +1361,11 @@ row.
 | No plaintext token in any stored ack | `ack_payload` is written only for existing-game commands; `GameCreated` acks are reconstructed per §8.8 and never stored (§7.3b security invariant; P3-M3 acceptance test) |
 | Payload hashes are raw 32-byte digests | `CHECK (octet_length(payload_hash) = 32)` on both `game_commands` and `create_requests` (§7.3a, D-10) |
 | Pending draw offer: offerer is a seated player; the column pair is set/cleared atomically (rev. 4) | composite FK `games(id, pending_draw_offer_player_id) → game_players(game_id, player_id)` + pair `CHECK` (§7.3); set/cleared in the same transaction as the version bump and command record (§5.5 rule 10, ADR-0005 §12) |
+| Notification intent is atomic with the transition (rev. 11, D-12) | outbox rows inserted in the **same transaction** as the transition and command record (§8.2 step 11, §7.3d); `UNIQUE (game_id, version, kind)` + `CHECK (version <> 0 OR kind = 'event')` + FK to `games` (§7.3); version-0 rows exclusively `GameCreatedEvent` (repository-enforced, tested) |
+| One event row and one snapshot row per version at most | `UNIQUE (game_id, version, kind)` (§7.3) |
+| Terminal event delivered before same-version snapshot (rev. 11, AM-1) | two rows inserted in one transaction (§5.1/§8.2 step 11); head-only claim ordering delivers the event row before the snapshot row becomes head (§7.3d); no `SKIP LOCKED`, no cross-row locking |
+| No stale snapshot replaces newer state (rev. 11, AM-2) | client contract §6.2: snapshot with `version < last_applied_version` is discarded |
+| No plaintext token in any outbox payload | payloads are versioned JSON of the `ServerMessage` payload (§7.3d); the v0 row carries only `{ creator_player_id, color }` (§9.6) |
 
 ### 7.5 Move history and deterministic reconstruction
 
@@ -1430,12 +1549,20 @@ Every mutating command carries:
        - set/clear the pending draw offer columns atomically with the version
          bump for offer/cancel/accept/decline/move-clears/termination
          transitions (rev. 4 / ADR-0005 §12); offerer must be seated (§7.4)
-       - INSERT game_commands (payload_hash, resulting_version, ack_payload
-         — §7.3b; the recorded row is an ACCEPTED/PROCESSED command only,
-         §7.3c; `GameCreated` is never recorded here)
-       - record notification intent (in-transaction marker)
- 12. COMMIT
- 13. ONLY after commit: update in-memory state and publish the event (§6.3/§6.4)
+        - INSERT game_commands (payload_hash, resulting_version, ack_payload
+          — §7.3b; the recorded row is an ACCEPTED/PROCESSED command only,
+          §7.3c; `GameCreated` is never recorded here)
+        - INSERT notification_outbox row(s) — the notification intent as
+          transactional outbox rows (§7.3d; rev. 11 / D-12):
+          non-terminal transition ⇒ one row (version = V, kind = 'event');
+          terminal transition ⇒ TWO rows in this same transaction —
+          (version = V, kind = 'event', MoveApplied) then
+          (version = V, kind = 'snapshot', snapshot) — strict ordering
+          (AM-1, §6.4/§7.3d)
+  12. COMMIT
+  13. ONLY after commit: update in-memory state (§6.3/§6.4); the committed
+      notification intent is delivered by the outbox worker (§7.3d) — never
+      inside the transaction, never before commit
 ```
 
 (P3-M3: this sequence runs as a single **READ COMMITTED** transaction —
@@ -1805,13 +1932,28 @@ Total stored length: **61 bytes**. Rules:
     compute the payload hash, the token digest, and the ciphertext — all
     in memory, before any write
  6. INSERT games (lifecycle_state = 'waiting_for_players',
-    current_version = 0, result NULL, invitation_token_hash,
-    invitation_token_encrypted) + INSERT game_players (creator seat,
-    chosen color) + INSERT create_requests — atomically, one transaction
+     current_version = 0, result NULL, invitation_token_hash,
+     invitation_token_encrypted) + INSERT game_players (creator seat,
+     chosen color) + INSERT create_requests + INSERT
+     notification_outbox (version = 0, kind = 'event', GameCreatedEvent
+     payload — { creator_player_id, color }, no token; §7.3d) — atomically,
+     one transaction
  7. COMMIT
  8. ONLY after commit: publish GameCreated (event, §14A D-2) and ack the
     creator's connection (§4.4; "durable before visible", §8.5)
 ```
+
+**Version-zero outbox row (rev. 11 / §14B AM-3 — approved 2026-12-19).**
+The creation transaction inserts the version-0 `GameCreatedEvent` outbox
+row atomically (§7.3d). At commit **no subscription exists** for the new
+game — the creator's subscription is established on `RequestSync` (§6.3) —
+so the eligible recipient set is empty and the row is marked dispatched
+**without delivery**. The creator receives the token **only** via the
+private `CommandAck::GameCreated` (§4.4/§8.8); the broadcast path never
+carries the token (§9.6). The withdrawn version-zero broadcast delivery
+proposal (AM-3) is recorded in §14B; version-zero semantics are unchanged
+(§6.1: `CreateGame` starts `version = 0`; the `CHECK (version <> 0 OR kind
+= 'event')` admits exactly this row).
 
 **Concurrent identical CreateGame.** Two in-flight retries of the same
 `(player_id, command_id)` + payload: one transaction commits; the other
@@ -3013,6 +3155,17 @@ persistence contract, and all lifecycle/draw-offer version semantics are
   `registry::CommandAck`. Missing/invalid recovery key with durable recovery
   enabled ⇒ **fail closed**. The §8.8/§9.6 cryptographic contract is unchanged.
   This amendment authorizes no implementation (P3-M3.1b gate).
+- **Rev. 11 amendment (owner-approved 2026-12-19 — §14A D-12):** the
+  "notification intent" bundled in `Transition` is now concretely the
+  **transactional outbox**: `commit_transition` inserts the outbox
+  row(s) for the transition inside the same transaction as the transition
+  state, move rows, and `game_commands` record (§8.2 step 11, §7.3d), and
+  `create_game` inserts the version-0 `GameCreatedEvent` row inside the
+  §8.8 creation transaction. The repository still owns the complete
+  transaction and the method boundaries are unchanged (`record_command_result`
+  still removed; `list_open_games` still deferred to P4). No plaintext
+  token enters the outbox (§9.6). This amendment authorizes no
+  implementation (P3-M3.2 gate).
 
 ### D-10. Raw payload-hash storage (Stage 3.0)
 
@@ -3116,6 +3269,82 @@ unchanged. Two distinct things must not be conflated:
   (Round 49), together with ADR-0005 rev. 4 §12. No implementation is
   authorized by this approval; P3-M3.1b / P3-M3 remain gated by the roadmap
   entry.
+
+### D-12. Transactional outbox notification intent (Round 55 / rev. 11)
+
+- **Current state:** the "notification intent" in §7.2/§8.2 was an abstract
+  in-transaction marker; the delivery mechanism — direct publish after
+  commit versus a durable outbox — was undetermined, and the Round 55
+  review raised the question as owner decision **OD-1**.
+- **Resolution (owner-approved 2026-12-19; §7.3d, §7.3 schema):**
+  **Option A — transactional outbox.** The transition and the notification
+  intent are committed atomically in **one PostgreSQL transaction**:
+  `commit_transition` inserts the outbox row(s) inside the §8.2 step-11
+  transaction; `create_game` inserts the version-0 `GameCreatedEvent` row
+  inside the §8.8 creation transaction. The new `notification_outbox`
+  table (§7.3) carries: head-only claim (`ORDER BY version ASC, (kind =
+  'snapshot')::int ASC, id ASC LIMIT 1 FOR UPDATE` — no `SKIP LOCKED`),
+  fencing token (`claim_token`), lease with post-lock server-time sampling,
+  completion barrier (mark dispatched only when ≥1 per-connection completion
+  is `Written`/`Disconnected`; all-`Failed` leaves the row undispatched for
+  reclaim with a recomputed recipient set), empty-eligible-set rule (mark
+  dispatched without delivery; no-loss proof in §7.3d), and per-connection
+  initialization watermarks (§14B AM-4). AM-1 (terminal event before
+  same-version snapshot), AM-2 (stale-snapshot rejection), and AM-4
+  (per-connection boundaries) are recorded in **§14B** and applied in
+  §6.2/§6.4/§7.3d/§8.2/§8.8.
+- **Alternatives:** (a) direct publish after commit (no outbox) — the
+  intent can be lost on a crash between commit and publish, violating
+  "durable before visible" (§8.5); rejected; (b) outbox with `SKIP LOCKED`
+  scan-past-leased rows — unnecessary complexity at head-only scale and
+  weaker ordering guarantees; rejected; (c) a durable event-log table
+  (§6.5) — already rejected for the initial release (4-point rationale).
+- **Consequences / trade-offs:** one additional table; delivery is decoupled
+  from commit (the worker delivers after commit); client-side version
+  deduplication (§6.2, AM-2) covers retry duplicates; the in-memory claim
+  registry is process-local only (single-instance, R13) — all fencing is
+  enforced in PostgreSQL.
+- **Blocks P3-M3:** yes — the outbox schema and worker are P3-M3.2
+  deliverables.
+- **Approval status:** **approved** — owner decision recorded 2026-12-19
+  (Round 55), together with ADR-0005 rev. 5 §13. No implementation is
+  authorized by this approval; P3-M3.2 remains gated by the roadmap entry.
+
+## 14B. Round 55 owner-approved amendments (AM-1…AM-4)
+
+Recorded verbatim (owner-approved **2026-12-19**, Round 55; review-notes.md
+§51). These are **amendments to the contract**, not new decisions; each is
+applied in place below. No implementation is authorized by this recording.
+
+- **AM-1 — Preserve strict terminal-event-before-authoritative-snapshot
+  ordering.** Applied: §6.4 ordering guarantee; §7.3d (terminal transition
+  inserts the event row and the snapshot row in one transaction; head-only
+  claim ordering delivers the event row before the snapshot row becomes
+  head); §8.2 step 11 (two rows in one transaction).
+- **AM-2 — Approve monotonic snapshot version handling; reject stale
+  snapshots.** Applied: §6.2 client contract amended in place — a `Snapshot`
+  with `version < last_applied_version` is **discarded** as stale;
+  `version >= last_applied_version` replaces local state and advances the
+  watermark. This makes retry duplicates idempotent (§7.3d). AM-2 is an
+  approved **amendment**, not a pre-existing rule.
+- **AM-3 — Withdraw the special version-zero broadcast delivery proposal.**
+  Applied: §8.8 version-zero outbox row note — the v0 `GameCreatedEvent`
+  row is inserted atomically at creation, the eligible recipient set is
+  empty at commit (no subscription exists yet), and the row is marked
+  dispatched **without delivery**; the creator receives the token only via
+  the private `CommandAck::GameCreated`. The withdrawal is recorded as a
+  decision, not a text deletion: grep over `docs/` confirms no
+  `version-zero|version 0 broadcast|sentinel|zero-version` text exists, so
+  nothing is deleted. Version-zero semantics are unchanged (§6.1:
+  `CreateGame` starts `version = 0`).
+- **AM-4 — Approve per-physical-connection initialization boundaries and
+  watermarks.** Applied: §6.4 per-connection initialization protocol —
+  every physical connection is initialized on its own boundary (register →
+  capture its own snapshot → establish its own watermark → enqueue initial
+  snapshot → activate event delivery); a second device on an existing
+  subscription gets its own boundary and does not block already-initialized
+  connections; the §6.4 subscription-lifetime rule is unchanged (no
+  persistent empty-audience subscriptions).
 
 ---
 
@@ -3386,3 +3615,34 @@ unchanged. Two distinct things must not be conflated:
   no decision, schema, or technical contract changed; all approval
   statuses and the P3-M3.1b/M3.2 implementation gates are unchanged.
   Round history: review-notes.md round 50.)*
+- **rev. 11** (this document, 2026-12-19) — **Round 55: P3-M3.2
+  persistence/outbox contract finalization (documentation only;
+  owner-approved 2026-12-19).** No production code, `.proto`, generated
+  protocol code, manifest, lockfile, SQL, or CI changed. One owner decision
+  and four owner-approved amendments are recorded:
+  - **OD-1 / D-12 — transactional outbox notification intent
+    (ADR-0005 rev. 5 §13).** The notification intent becomes a transactional
+    outbox: `commit_transition` inserts the outbox row(s) inside the §8.2
+    step-11 transaction; `create_game` inserts the version-0
+    `GameCreatedEvent` row inside the §8.8 creation transaction. New
+    **§7.3d** defines the schema (`notification_outbox` — the sixth table),
+    head-only claim ordering, fencing token/lease protocol, completion
+    barrier, empty-eligible-set rule, and non-claims. New **§14A D-12**;
+    **D-9 amended in place** (rev. 11 bullet).
+  - **§14B — AM-1…AM-4 (owner-approved 2026-12-19).** AM-1: strict
+    terminal-event-before-snapshot ordering (§6.4 guarantee, §7.3d, §8.2
+    step 11 two-row insert). AM-2: monotonic snapshot handling with stale
+    rejection (§6.2 client contract amended in place). AM-3: withdrawal of
+    the version-zero broadcast delivery proposal (§8.8 note; recorded as a
+    decision, no text deletion). AM-4: per-physical-connection
+    initialization boundaries and watermarks (§6.4 protocol).
+  Cross-cutting content preserved verbatim: the §8.2 sequence steps 1–10
+  and 12; §8.4 isolation/retry/`23505` recovery; §8.5 atomicity; the
+  §8.8/§9.6 cryptographic contract; D-1…D-11 (D-9 amended in place per its
+  rev. 11 bullet); the §6.3 subscribe-then-snapshot race mechanism; the
+  §6.4 subscription-lifetime rule; R13 single-instance process-local
+  locking assumptions. **No P3-M3.2 implementation authorized** — the
+  roadmap P3-M3.2 entry and `docs/architecture/plans/
+  p3-m3.2-postgres-outbox.md` remain the gates. ADR-0005 → rev. 5 in
+  lockstep; roadmap → rev. 11 in lockstep. Round history: review-notes.md
+  round 55 (§51).

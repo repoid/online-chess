@@ -6,10 +6,11 @@
   owner-approved decisions (`multiplayer.md` §14 #1/#6, approved
   2026-12-14).)
 - **Date:** 2026-12-13 (rev. 2: 2026-12-14)
-- **Companion:** [multiplayer.md](../multiplayer.md) rev. 10 §9 (normative;
+- **Companion:** [multiplayer.md](../multiplayer.md) rev. 11 §9 (normative;
   §9.6 amended by the Round 49 rev. 4 amendments), §14 (owner decisions,
-  approved 2026-12-14), §14A (decisions D-1…D-11 — **all approved**,
-  2026-12-15/16; D-3/D-5/D-9 amended in place with ADR-0005 rev. 4);
+  approved 2026-12-14), §14A (decisions D-1…D-12 — **all approved**,
+  2026-12-15/16/19; D-3/D-5/D-9 amended in place with ADR-0005 rev. 4; D-12
+  added with ADR-0005 rev. 5), §14B (AM-1…AM-4, approved 2026-12-19);
   [ADR-0006](0006-protocol-and-auth.md) rev. 4
   D-2/D-3/D-5 (protocol-side consequences, **Approved 2026-12-14**).
 
