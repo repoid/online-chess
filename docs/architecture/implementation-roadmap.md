@@ -29,6 +29,17 @@
 > §13, multiplayer.md rev. 11 §6.4/§7.4, and the plan
 > (§2.6/§3.3/§3.4/§7.2/§8.1/§8.3/§8.3a/§9.2/§14); **M3.2 stays NOT
 > AUTHORIZED** pending owner review and approval of the corrected contract and
+> plan.
+> **Round 59 corrections, 2026-12-19 — *within rev. 11, no revision bump, no
+> owner decision changed*:** one contract-detail correction — under the
+> concurrent-worker reclaim overlap, an in-flight message failing while a
+> same-row reclaim duplicate is queued is resolved by the writer's row-identity
+> drain continuation (R59-2), the invariant wording distinguishes queued from
+> in-flight messages per channel (R59-1), and the barrier aggregates outcomes
+> per `(row, connection)` (R59-3) — recorded in ADR-0005 rev. 5 §13,
+> multiplayer.md rev. 11 §6.4/§7.4, and the plan
+> (§2.7/§3.3/§3.4/§7.2/§8.3/§8.3a/§9.2/§14); **M3.2 stays NOT
+> AUTHORIZED** pending owner review and approval of the corrected contract and
 > plan).
 > Builds on rev. 10 (Round 49, 2026-12-16 —
 > **documentation
@@ -768,6 +779,67 @@ game online from two browsers, with reconnect. P5–P8 extend it.
 > architecture and this roadmap remain **Proposed**. Round history:
 > review-notes.md round 58 (§54).
 
+> **Gate (Round 59, updated 2026-12-19 — *within rev. 11; no revision bump*):**
+> One **contract-detail correction** was made to the Round 56/57/58 failure
+> design before implementation starts: under the concurrent-worker reclaim
+> overlap, worker A's in-flight message can fail while reclaiming worker B's
+> same-row duplicate is already queued, so the Round 58 unconditional writer
+> halt stranded that duplicate and the "queue is provably empty at retry time"
+> claim was false in that interleaving. **No owner decision changed** — OD-1
+> and AM-1…AM-4 are preserved verbatim (AM-1's application is *clarified*: the
+> drain continuation preserves strict terminal-event-before-snapshot ordering
+> under the reclaim overlap). The corrections, recorded in ADR-0005 rev. 5 §13,
+> `multiplayer.md` rev. 11 §6.4/§7.4, and `docs/architecture/plans/
+> p3-m3.2-postgres-outbox.md` (header/§2.7/§3.3/§3.4/§7.2/§8.3/§8.3a/§9.2/§14):
+> - **R59-1 — invariant wording made exact.** "At most one outstanding outbox
+>   message" now distinguishes **queued** messages from the writer's
+>   **in-flight** message. Normal-operation bound: at most one outstanding
+>   message per `(physical connection, game subscription)` channel.
+>   Concurrent-reclaim bound: the same channel may additionally hold a bounded
+>   number of **same-row** duplicates. The bound is **per channel** — not per
+>   row, not per game. The AM-4 init snapshot remains the channel's first
+>   frame; FIFO and AM-1 ordering are preserved.
+> - **R59-2 — writer drain continuation after `Failed` (replaces the Round 58
+>   unconditional halt).** After resolving `Failed`, the writer takes the next
+>   message once via `take_one()` and compares its **outbox row identity**
+>   (`game_id`, `version`, `kind` — already carried on `OutboxMessage`; the
+>   failed identity is writer-local; no interface change, no fourth public
+>   operation): queue empty ⇒ effective halt (blocks on the wake-up notify,
+>   connection stays registered, next attempt lease-driven); same row identity
+>   ⇒ permitted same-row reclaim duplicate ⇒ write and continue; different row
+>   identity ⇒ legitimate successor of an already-dispatched row ⇒ write and
+>   continue (reachable only when the failed row's pair aggregate reached
+>   `Written` via another attempt, since `Failed` is non-terminal and blocks
+>   the barrier); an impermissible successor cannot occur under head-only claim
+>   — a defensive assertion whose violation pushes the message back via
+>   `push()` (append, never reorder) and halts. **No busy loop:** each
+>   `take_one()` removes one message and the failed message is never retried
+>   by the writer (its next attempt is lease-driven).
+> - **R59-3 — per-`(row, connection)` outcome aggregation at the barrier.**
+>   **Any attempt `Written` ⇒ `Written`; else any `Disconnected` ⇒
+>   `Disconnected`; else `Failed`; else `Pending`.** A stale worker's `Failed`
+>   never overrides a peer's `Written`; a stale worker's mark attempt returns 0
+>   rows (token fencing); the writer records each resolution under the
+>   message's row identity so the barrier reads the aggregate; deduplication
+>   remains per AM-2.
+>
+> **M3.2 scope additions from these corrections:** the writer's failure path
+> implements the row-identity drain-continuation rule with the defensive
+> assertion and the no-busy-loop termination; the completion barrier aggregates
+> outcomes per `(row, connection)` rather than per single attempt; and the test
+> matrix gains the reclaim-overlap-with-failed-in-flight test (plan §8.3a
+> sequence 8, §14), the pair-aggregation test, and the updated writer-failure
+> and ordering tests. The **M3.2 ↔ P3-M4 boundary is unchanged**: M3.2 owns
+> the transport-neutral channel abstraction, retry eligibility, completion
+> aggregation, and the test doubles; **P3-M4** owns socket writes, completion
+> callbacks, and transport-level ordering enforcement.
+>
+> **P3-M3.2 implementation remains NOT AUTHORIZED** after these corrections —
+> the owner's review and approval of the corrected contract and plan is still
+> required. P3-M4 and later boundaries are unchanged. The overall multiplayer
+> architecture and this roadmap remain **Proposed**. Round history:
+> review-notes.md round 59 (§55).
+
 - **Scope:** `GameRepository` trait (§7.2 — **rev. 10 form per ADR-0005
   rev. 4 §11, §14A D-9**: `create_game` returns **`CreatedGame { record,
   invitation_token }`** — the repository generates the `GameId` and the
@@ -1163,9 +1235,17 @@ game online from two browsers, with reconnect. P5–P8 extend it.
        classified `Failed`-until-lifecycle rather than `Disconnected`
        (**R58-2**); retry ordering relies on the one-outstanding-message
        invariant with the retry as the sole entry — no `push_front`
-       (**R58-1**); and the test matrix gains the concurrent-worker reclaim-
-       overlap test, the unexpected-writer-termination tests, and the
-       wake-up/halt-resume tests.
+        (**R58-1**); and the test matrix gains the concurrent-worker reclaim-
+        overlap test, the unexpected-writer-termination tests, and the
+        wake-up/halt-resume tests. **Round 59 scope additions:** the writer's
+        failure path implements the row-identity drain-continuation rule after
+        `Failed` (R59-2) with the defensive assertion for an impermissible
+        successor and no busy loop; the completion barrier aggregates outcomes
+        per `(row, connection)` (R59-3) rather than per single attempt; the
+        one-outstanding-message invariant is stated per channel with the
+        queued-vs-in-flight distinction (R59-1); and the test matrix gains the
+        reclaim-overlap-with-failed-in-flight test (plan §8.3a sequence 8,
+        §14) and the pair-aggregation test.
       Exclusions: no file adapter, no registry integration changes beyond the
      post-commit projection, **no WebSocket writer task, socket writes,
      completion callbacks, or connection lifecycle integration** (P3-M4 — see
@@ -1232,9 +1312,24 @@ game online from two browsers, with reconnect. P5–P8 extend it.
         transport-neutral channel abstraction, retry eligibility, completion
         aggregation, and the test doubles; **P3-M4** owns socket writes,
         completion callbacks, and transport-level ordering enforcement.
-        **P3-M3.2 implementation remains NOT AUTHORIZED** after these
-        corrections — the owner's review and approval of the corrected contract
-        and plan is still required.**
+         **P3-M3.2 implementation remains NOT AUTHORIZED** after these
+         corrections — the owner's review and approval of the corrected contract
+         and plan is still required.**
+         **Gate (Round 59, updated 2026-12-19 — within rev. 11, no revision bump,
+         no owner decision changed):** one contract-detail correction was made to
+         the Round 56/57/58 failure design — under the concurrent-worker reclaim
+         overlap, an in-flight message failing while a same-row reclaim duplicate
+         is queued is resolved by the writer's row-identity drain continuation
+         (R59-2), the invariant wording distinguishes queued from in-flight
+         messages per channel (R59-1), and the barrier aggregates outcomes per
+         `(row, connection)` (R59-3); see the **Gate (Round 59)** above for the
+         full text. The **M3.2 ↔ P3-M4 boundary is unchanged**: M3.2 owns the
+         transport-neutral channel abstraction, retry eligibility, completion
+         aggregation, and the test doubles; **P3-M4** owns socket writes,
+         completion callbacks, and transport-level ordering enforcement.
+          **P3-M3.2 implementation remains NOT AUTHORIZED** after these
+          corrections — the owner's review and approval of the corrected contract
+          and plan is still required.**
   - **M3.3 — File adapter + restart recovery.** Scope: per-game documents,
     the CreateGame idempotency index with ordered writes + orphan
     quarantine (D-8), corruption quarantine, `load_active_games` startup
@@ -1623,3 +1718,4 @@ already references (§4.6, §9.5, §12.1) and ADR-0005 rev. 2 / ADR-0009 use.
 | *(within 11)* | 2026-12-19 | **Round 56 corrections — *within rev. 11, no revision bump, no owner decision changed***: five contract-detail corrections to the Round 55 P3-M3.2 outbox design, recorded in ADR-0005 rev. 5 §13, multiplayer.md rev. 11 (§6.4, §6.5, §7.3d, §7.4, §14A D-12), and `docs/architecture/plans/p3-m3.2-postgres-outbox.md`. **R56-1** — the completion barrier was too weak ("mark dispatched when ≥1 per-connection completion is terminal"): with ≥2 eligible connections, one `Written` and one `Failed` could mark the row dispatched while an eligible connection never received the notification. Corrected: mark iff the eligible set is empty, **or** every eligible connection is terminal (`Written`/`Disconnected`) **and none is `Failed`**; `Failed` is non-terminal, retryable while the connection stays registered, and **blocks** the mark; there is no partial-success mark. Recovery is **retry**, and the Round 55 claim that "`Failed`-only with no written peers is recoverable by client gap detection" is **withdrawn** (a device with no later message cannot detect a gap). **R56-2** — the fencing proof was repaired: the Round 55 implication that a stale worker's registry write and enqueue are prevented by a failed mark is **withdrawn** (both precede the mark). The claim `UPDATE` now returns `claim_token`, validated by a **read-back before any registry mutation or enqueue**; the enqueue is fenced by that validation plus the process-local lock, not by the mark. A stale worker's failed mark records no completion, and the earlier enqueue is an idempotent duplicate under AM-2. **R56-3** — `W_c` is the **delivered** watermark (highest version `v` with a terminal completion for **every** row of version ≤ `v`), so a connection `Written` for a terminal version's event row stays eligible for that version's **snapshot** row; otherwise it would apply the terminal event but never receive the snapshot carrying `result`. The eligible set is recomputed under the lock at dispatch and captured as a **fixed set**; a connection already delivered this row is excluded from its retry set. **R56-4** — a normative **per-connection delivery contract**: FIFO, one message at a time, exactly-once handle resolution, a write failure resolves `Failed` and **halts that connection's queue** until the earlier message resolves, close/termination resolves every pending handle `Disconnected`. Ordering is stated at **both** the outbox-row and per-connection levels, with the invariant *no later snapshot may be written on a connection while an earlier terminal event for that connection is unresolved*; the explicit liveness trade-off (a persistently `Failed` connection blocks that game's whole outbox head, bounded by P3-M4 send timeout / half-open detection) is recorded, and M3.2 test doubles must support a **"stuck"** mode. **R56-5** — the **outbox is not an event log**: it stores delivery and recovery payloads, is keyed by delivery state rather than an append-only event sequence, holds at most one event and one snapshot row per version, and has **no replay-from-outbox recovery path**; canonical history remains `games` + `game_moves` + `initial_fen`. multiplayer.md §6.5 point 1's "§8.2 step 12" reference is corrected: the intent is inserted **inside** the transition transaction (step 11), with in-memory state advancing at step 13. **M3.2 scope additions:** claim `RETURNING id, claim_token, claim_expires_at`; the claim-token validation read-back step; the all-eligible-terminal barrier with `Failed` blocking; the delivered-watermark definition; the FIFO writer contract with failure halting the queue; and test doubles covering the "stuck" mode plus the six-case per-connection ordering matrix. **P3-M4 boundary unchanged and made explicit:** M3.2 owns the durable intent, claim/reclaim with fencing and lease, per-connection channels, recipient recomputation, completion aggregation, the `NotificationSink` trait with the `Completion` enum and test doubles, per-connection initialization and watermarks, and the persistence/concurrency/real-PG tests; **P3-M4** owns real socket writes and completion callbacks, the WebSocket writer task, send timeout, half-open detection, connection lifecycle, and transport-level ordering enforcement; an M3.2 `Written` outcome is a test-double outcome modelling socket-write completion, so the barrier is fully validated with no transport. **OD-1 and AM-1…AM-4 unchanged** (AM-1's application strengthened, its decision text preserved). No code, dependencies, migrations, schemas, `.proto` files, or CI touched. **P3-M3.2 remains NOT AUTHORIZED** pending the owner's review and approval of the corrected contract and plan. Status remains Proposed. Round history: review-notes.md round 56 (§52). |
 | *(within 11)* | 2026-12-19 | **Round 57 corrections — *within rev. 11, no revision bump, no owner decision changed***: two contract-detail corrections to the Round 56 channel-drain and retry design, recorded in ADR-0005 rev. 5 §13, multiplayer.md rev. 11 (§6.4/§7.4), and `docs/architecture/plans/p3-m3.2-postgres-outbox.md` (§3.2/§3.3/§3.4/§7.3/§8.3/new §8.3a/§9.2/§14). **R57-1** — the channel drain interface and writer contract made exact: the Round 56 `take_all` wording is replaced by a three-operation interface — `push` (append under `L_game`), `take_one` (the writer takes exactly one message, no lock held), and `resolve_all(completion)` (resolve every queued handle exactly once) — and the nine-item per-connection writer contract is made explicit: obtain-one, in-flight isolation, success ⇒ `Written` and continue, failure ⇒ resolve `Failed` and **halt that connection's drain** (resume only on a retry install or close), successors stay queued and unresolved, the retry lands ahead of any successors (provably the sole entry under head-only claim, so no `push_front` is added), disconnect resolves in-flight + queued exactly once `Disconnected` (queued via `resolve_all`, the in-flight handle via the writer path or its `Sender` drop), and cancellation/termination resolves in-flight + queued exactly once. This supersedes the loose "halts until the earlier message resolves" wording in `multiplayer.md` §6.4/§7.4 and ADR-0005 §13. **R57-2** — eligibility is the delivered watermark alone: the Round 56 "exclude a connection with a recorded terminal completion for the row being dispatched" rule is **withdrawn**; eligibility is `E = { c : c registered AND W_c < V }` **alone**, so a connection `Written` for a terminal version's event row still has `W_c = V - 1 < V` and remains in the retry set for **both** the event row (a duplicate deduplicated per AM-2) and the snapshot row; duplicate-tolerant retry is the sole recovery path, and the per-connection ordering invariant is enforced by head-only claim, the corrected barrier, and the writer halt — **not** by exclusion. Concrete per-connection operation sequences added to the plan (§8.3a); test matrix extended (plan §14). `multiplayer.md` carried **no** exclusion claim, so only the writer-drain wording in §6.4/§7.4 needed tightening. **M3.2 scope additions:** the `NotificationSink` channel interface pinned to exactly `push`/`take_one`/`resolve_all` (no `push_front`, no `take_all`); the retry enqueue targeting the whole recomputed eligible set (no per-row exclusion); and the test-matrix additions for watermark/duplicate-delivery, barrier-agreement, and the §8.3a per-connection sequence tests. **P3-M4 boundary unchanged:** M3.2 owns the transport-neutral channel abstraction, retry eligibility, completion aggregation, and the test doubles; **P3-M4** owns socket writes, completion callbacks, and transport-level ordering enforcement. **OD-1 and AM-1…AM-4 unchanged** (AM-2's application strengthened — duplicate-tolerant retry is the sole recovery path). No code, dependencies, migrations, schemas, `.proto` files, or CI touched. **P3-M3.2 remains NOT AUTHORIZED** pending the owner's review and approval of the corrected contract and plan. Status remains Proposed. Round history: review-notes.md round 57 (§53). |
 | *(within 11)* | 2026-12-19 | **Round 58 corrections — *within rev. 11, no revision bump, no owner decision changed***: three contract-detail corrections to the Round 56/57 retry and completion design, recorded in ADR-0005 rev. 5 §13, multiplayer.md rev. 11 (§6.4/§7.4), and `docs/architecture/plans/p3-m3.2-postgres-outbox.md` (§2.6/§3.3/§3.4/§7.2/§8.1/§8.3/§8.3a/§9.2/§14). **R58-1** — retry ordering made implementable: the "retry lands ahead of any successors" claim is **retracted** (ordinary FIFO `push` appends and never overtakes a queued successor); the invariant is made explicit and normative — **at most one outstanding outbox message per (physical connection, game subscription) channel** — enforced by head-only outbox claim, the completion barrier, and one message per `(row, connection)` per dispatch attempt, so a retry is the **sole** entry while its row's earlier message is unresolved or a successor is queued; the only two-message state is the concurrent-worker reclaim overlap (worker A enqueues, lease expires before completion, worker B reclaims and enqueues the duplicate), fenced by claim-token read-back and mark fencing, deduplicated per AM-2, FIFO-safe; the AM-4 init snapshot is the channel's **first frame**, preceding every outbox row message; no `push_front` or fourth channel operation is added; the artificial-successor retry test sequence is rewritten to the actual permitted state and the failure, retry, duplicate-delivery, and writer-halt tests are retained. **R58-2** — disconnection and writer termination distinguished: a dropped `oneshot::Sender` proves only that the channel/writer is gone (cancellation or panic can also drop it); **actual physical disconnect** is the connection lifecycle removing the connection under `L_game` and resolving every queued and in-flight completion handle exactly once `Disconnected` — the **only** terminal-success case; an **unexpected writer cancellation or panic while still registered** resolves the in-flight handle `Failed` (non-terminal, blocks the mark) and leaves queued handles unresolved until the lifecycle (owner of the writer's join handle) restarts the writer (queued retained; drain resumes) or removes the connection (all handles resolve `Disconnected`); the all-eligible-terminal barrier is unchanged. **R58-3** — writer wake-up defined race-free: `ConnectionChannel` carries internal `closed: bool` and `wakeup: Notify` state guarded by the queue mutex (**not** a fourth public operation — the interface remains `push`/`take_one`/`resolve_all`): `push` enqueues under the mutex then notifies; the writer takes one message when present and otherwise blocks on the notification and re-checks; the close path sets `closed` under the mutex then notifies; the writer drains until the queue is empty before waiting, so one stored permit suffices and there is no lost-wakeup race. **OD-1 and AM-1…AM-4 unchanged** — AM-1 and AM-4 applications *clarified*, not changed (R58-1/R58-3). No code, dependencies, migrations, schemas, `.proto` files, or CI touched. **P3-M3.2 remains NOT AUTHORIZED** pending the owner's review and approval of the corrected contract and plan. Status remains Proposed. Round history: review-notes.md round 58 (§54). |
+| *(within 11)* | 2026-12-19 | **Round 59 corrections — *within rev. 11, no revision bump, no owner decision changed***: one contract-detail correction to the Round 56/57/58 failure design, recorded in ADR-0005 rev. 5 §13, multiplayer.md rev. 11 (§6.4/§7.4), and `docs/architecture/plans/p3-m3.2-postgres-outbox.md` (header/§2.7/§3.3/§3.4/§7.2/§8.3/§8.3a/§9.2/§14). The concurrent-worker reclaim overlap leaves the writer's failure transition incomplete: worker A's in-flight message can fail while reclaiming worker B's same-row duplicate is already queued, so the Round 58 unconditional writer halt stranded that duplicate until a later lease expiry installed a new message, and the "queue is provably empty at retry time" claim was false in that interleaving. **R59-1** — invariant wording made exact: "at most one outstanding outbox message" distinguishes **queued** messages from the writer's **in-flight** message; normal-operation bound is at most one outstanding message per `(physical connection, game subscription)` channel; the concurrent-reclaim bound adds a bounded number of **same-row** duplicates; the bound is **per channel**, not per row and not per game; the AM-4 init snapshot remains the channel's first frame; FIFO and AM-1 ordering preserved. **R59-2** — writer drain continuation after `Failed` (**replaces** the Round 58 unconditional halt): after resolving `Failed`, the writer takes the next message once via `take_one()` and compares its **outbox row identity** (`game_id`, `version`, `kind` — already carried on `OutboxMessage`; the failed identity is writer-local; no interface change, no fourth public operation): queue empty ⇒ effective halt (blocks on the wake-up notify, connection stays registered, next attempt lease-driven); same row identity ⇒ permitted same-row reclaim duplicate ⇒ write and continue; different row identity ⇒ legitimate successor of an already-dispatched row ⇒ write and continue (reachable only when the failed row's pair aggregate reached `Written` via another attempt, since `Failed` is non-terminal and blocks the barrier, and `Disconnected` removes the channel); an impermissible successor cannot occur under head-only claim — a **defensive assertion** whose violation pushes the message back via `push()` (append, never reorder) and halts; **no busy loop** — each `take_one()` removes one message and the failed message is never retried by the writer. **R59-3** — per-`(row, connection)` outcome aggregation at the barrier: **any attempt `Written` ⇒ `Written`; else any `Disconnected` ⇒ `Disconnected`; else `Failed`; else `Pending`**; a stale worker's `Failed` never overrides a peer's `Written`; a stale worker's mark attempt returns 0 rows (token fencing); the writer records each resolution under the message's row identity so the barrier reads the aggregate; deduplication remains per AM-2. **M3.2 scope additions:** the writer's failure path implements the row-identity drain-continuation rule with the defensive assertion and no busy loop; the completion barrier aggregates outcomes per `(row, connection)`; and the test matrix gains the reclaim-overlap-with-failed-in-flight test (plan §8.3a sequence 8, §14), the pair-aggregation test, and the updated writer-failure and ordering tests. **OD-1 and AM-1…AM-4 unchanged** — AM-1's application *clarified*, not changed (the drain continuation preserves strict terminal-event-before-snapshot ordering under the reclaim overlap). The **M3.2 ↔ P3-M4 boundary is unchanged**. No code, dependencies, migrations, schemas, `.proto` files, or CI touched. **P3-M3.2 remains NOT AUTHORIZED** pending the owner's review and approval of the corrected contract and plan. Status remains Proposed. Round history: review-notes.md round 59 (§55). |

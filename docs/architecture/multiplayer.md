@@ -6,7 +6,10 @@
 > delivery contract, outbox-is-not-an-event-log; **Round 57 corrections
 > within rev. 11** — channel drain interface and watermark-only eligibility;
 > **Round 58 corrections within rev. 11** — retry ordering, disconnect vs
-> writer termination, writer wake-up)**
+> writer termination, writer wake-up; **Round 59 corrections within rev. 11** —
+> reclaim-overlap failure semantics: writer drain continuation after `Failed`,
+> queued-vs-in-flight bound wording, per-`(row, connection)` outcome
+> aggregation)**
 > (awaiting owner approval
 > of the architecture as a whole; the seven §14 owner decisions were
 > **approved 2026-12-14**; ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2,
@@ -15,7 +18,7 @@
 > §14A **D-12** (transactional outbox notification intent) and the §14B
 > amendments **AM-1…AM-4** were **approved 2026-12-19** (Round 55); **no
 > implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19; Round 57 corrections within rev. 11: 2026-12-19; Round 58 corrections within rev. 11: 2026-12-19**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19; Round 57 corrections within rev. 11: 2026-12-19; Round 58 corrections within rev. 11: 2026-12-19; Round 59 corrections within rev. 11: 2026-12-19**)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -988,27 +991,50 @@ loses nothing durable — the client resyncs by version gap on reconnect.
   - **Invariant: no later snapshot may be written on a connection while an
     earlier terminal event for that connection is unresolved.**
 - **Per-connection delivery contract (Round 56, R57-1 corrected, Round 58
-  corrected, normative):** each connection's delivery queue is drained
-  **strictly FIFO, one message at a time** (`take_one`), and every completion
-  handle is resolved **exactly once**. A write failure resolves that message as
-  **retryable-failed** and **halts that connection's drain**: the writer takes
-  no further message until a retry installs a new one or the connection closes;
-  later messages stay queued and unresolved, and the connection remains
-  registered.
+  corrected, Round 59 corrected, normative):** each connection's delivery queue
+  is drained **strictly FIFO, one message at a time** (`take_one`), and every
+  completion handle is resolved **exactly once**. A write failure resolves that
+  message as **retryable-failed**, after which the writer applies the
+  **row-identity drain-continuation rule** (R59-2; replaces the Round 58
+  unconditional halt): the writer takes the next message once via `take_one()`
+  and compares its **outbox row identity** (`game_id`, `version`, `kind` —
+  fields already carried on `OutboxMessage`; the failed message's identity is a
+  writer-local variable; no interface change, no fourth public operation).
+  **Queue empty** ⇒ effective halt: the writer blocks on the wake-up notify,
+  the connection stays registered, and the next attempt is lease-driven.
+  **Same row identity** ⇒ a permitted same-row reclaim duplicate ⇒ write and
+  continue draining. **Different row identity** ⇒ a legitimate successor of an
+  already-dispatched row ⇒ write and continue draining (reachable only when the
+  failed row's pair aggregate reached `Written` via another attempt). An
+  **impermissible successor** (a different row while the failed row is
+  undispatched) cannot occur under head-only claim — a defensive assertion; if
+  ever observed, the writer pushes it back via `push()` (append, never reorder)
+  and halts. **No busy loop:** each `take_one()` removes one message, and the
+  failed message is never retried by the writer.
   - **At most one outstanding outbox message per (physical connection, game
-    subscription) channel (R58-1, normative).** Under head-only outbox claim and
-    the completion barrier, a retry is the **sole** entry for its row while the
-    row's earlier message is unresolved or a successor is queued, so the
-    Round 56/57 "retry lands ahead of any successors" claim is **retracted** —
-    with ordinary FIFO `push` a retry appends and never overtakes an existing
-    successor, and the invariant above makes that case unreachable. The AM-4
-    initial snapshot is the channel's **first frame** (it precedes every outbox
-    row message and is not an outbox row message). The only two-message state
-    is the **concurrent-worker reclaim overlap** (worker A enqueues, its lease
-    expires before completion, worker B reclaims and enqueues the duplicate),
-    fenced by claim-token read-back and mark fencing, deduplicated per AM-2, and
-    FIFO-safe because the retry is the sole entry. No `push_front` and no fourth
-    channel operation are added.
+    subscription) channel (R58-1, wording corrected by R59-1, normative).** The
+    bound distinguishes **queued** messages from the writer's **in-flight**
+    message. Normal operation: each channel holds at most one outstanding
+    message. Concurrent-worker reclaim overlap: the same channel may
+    additionally hold a bounded number of **same-row** duplicates. The bound is
+    **per channel** — not per row and not per game. The Round 56/57 "retry
+    lands ahead of any successors" claim is **retracted** — with ordinary FIFO
+    `push` a retry appends and never overtakes an existing same-row
+    duplicate. The AM-4 initial snapshot is the channel's **first frame** (it
+    precedes every outbox row message and is not an outbox row message). The
+    only multi-message state is the **concurrent-worker reclaim overlap**
+    (worker A enqueues, its lease expires before completion, worker B reclaims
+    and enqueues the duplicate), fenced by claim-token read-back and mark
+    fencing, deduplicated per AM-2, and FIFO-safe. No `push_front` and no
+    fourth channel operation are added.
+  - **Per-`(row, connection)` outcome aggregation (R59-3, normative).** Under
+    the reclaim overlap a single `(row, connection)` may receive several
+    completion attempts; the barrier aggregates them deterministically: **any
+    attempt written ⇒ written; else any disconnected ⇒ disconnected; else
+    failed; else pending**. A stale worker's failure never overrides a peer's
+    write, and a stale worker's mark attempt returns 0 rows (token fencing).
+    The writer records each resolution under the message's row identity so the
+    barrier reads the aggregate rather than a single attempt.
   - **Disconnection vs writer termination (R58-2, normative).** A dropped
     `oneshot::Sender` proves only that the channel/writer is gone — cancellation
     or panic can also drop it. **Actual physical disconnect** is the connection
@@ -1466,7 +1492,7 @@ the `game_commands` record (§8.2 step 11). Consequences:
 | Notification intent is atomic with the transition (rev. 11, D-12) | outbox rows inserted in the **same transaction** as the transition and command record (§8.2 step 11, §7.3d); `UNIQUE (game_id, version, kind)` + `CHECK (version <> 0 OR kind = 'event')` + FK to `games` (§7.3); version-0 rows exclusively `GameCreatedEvent` (repository-enforced, tested) |
 | One event row and one snapshot row per version at most | `UNIQUE (game_id, version, kind)` (§7.3) |
 | Terminal event delivered before same-version snapshot (rev. 11, AM-1) | two rows inserted in one transaction (§5.1/§8.2 step 11); head-only claim ordering delivers the event row before the snapshot row becomes head (§7.3d); no `SKIP LOCKED`, no cross-row locking. **Per-connection (Round 56):** the snapshot row is not claimed until the event row is dispatched, and dispatch requires every eligible connection to be terminal (§7.3d) — so no connection can observe the snapshot before its event |
-| No later snapshot written on a connection while an earlier terminal event for that connection is unresolved (Round 56, R57-1 corrected, Round 58 corrected) | head-only claim + the corrected barrier (§7.3d) + the per-connection delivery contract (§6.4): each connection's queue is FIFO, owned by one process, and halted on a write failure until a retry re-installs a message or the connection closes. **At most one outstanding outbox message per (physical connection, game subscription) channel (R58-1)** — a retry is the sole entry for its row under head-only claim + the completion barrier, so no successor can overtake it |
+| No later snapshot written on a connection while an earlier terminal event for that connection is unresolved (Round 56, R57-1 corrected, Round 58 corrected, Round 59 corrected) | head-only claim + the corrected barrier (§7.3d) + the per-connection delivery contract (§6.4): each connection's queue is FIFO, owned by one process, and after a write failure the writer applies the row-identity drain-continuation rule (R59-2) — continuing only onto a same-row reclaim duplicate or a legitimate successor, and effectively halting only when the queue is empty. **At most one outstanding outbox message per (physical connection, game subscription) channel (R58-1, wording corrected by R59-1)** — normal operation holds at most one outstanding message per channel; the concurrent-worker reclaim overlap adds a bounded number of same-row duplicates; the barrier aggregates per `(row, connection)` (R59-3), so no later snapshot overtakes an unresolved event |
 | Disconnected is terminal only for an actual physical disconnect (Round 58, R58-2) | the connection lifecycle removes the connection under `L_game` and resolves every queued and in-flight handle exactly once `Disconnected`; an unexpected writer cancellation/panic while registered resolves the in-flight handle `Failed` (non-terminal, blocks the mark) until lifecycle cleanup |
 | No stale snapshot replaces newer state (rev. 11, AM-2) | client contract §6.2: snapshot with `version < last_applied_version` is discarded |
 | No plaintext token in any outbox payload | payloads are versioned JSON of the `ServerMessage` payload (§7.3d); the v0 row carries only `{ creator_player_id, color }` (§9.6) |
@@ -3884,3 +3910,50 @@ applied in place below. No implementation is authorized by this recording.
   subscribe-then-snapshot race mechanism, the §6.4 subscription-lifetime rule,
   and R13 single-instance process-local locking. **No P3-M3.2 implementation
   authorized.** Round history: review-notes.md round 58 (§54).
+- *(rev. 11, **Round 59 reconciliation**, 2026-12-19 — **within rev. 11, no
+  revision bump.** Correction to the Round 56/57/58 contract detail; no owner
+  decision changed; documentation only.)* **Round 59 corrections
+  (R59-1…R59-3):** the concurrent-worker reclaim overlap leaves the writer's
+  failure transition incomplete — worker A's in-flight message can fail while
+  reclaiming worker B's same-row duplicate is already queued, yet the Round 58
+  rule halts the writer unconditionally and says it resumes only when a retry
+  installs a new message; and the "queue is provably empty at retry time" claim
+  is false in that interleaving.
+  - **R59-1 — invariant wording made exact.** "At most one outstanding outbox
+    message" distinguishes **queued** messages from the writer's **in-flight**
+    message. Normal operation: at most one outstanding message per `(physical
+    connection, game subscription)` channel. Concurrent-reclaim overlap: the
+    same channel may additionally hold a bounded number of **same-row**
+    duplicates. The bound is **per channel** — not per row, not per game. The
+    AM-4 init snapshot remains the channel's first frame. FIFO and AM-1
+    ordering are preserved. Applied: §6.4 delivery contract, §7.4 invariant
+    row; ADR-0005 §13; plan §3.3/§3.4/§8.3.
+  - **R59-2 — writer drain continuation after `Failed` (replaces the Round 58
+    unconditional halt).** After resolving `Failed`, the writer takes the next
+    message once via `take_one()` and compares its **outbox row identity**
+    (`game_id`, `version`, `kind` — already carried on `OutboxMessage`; the
+    failed identity is writer-local; no interface change, no fourth public
+    operation): queue empty ⇒ effective halt (blocks on the wake-up notify,
+    connection stays registered, next attempt lease-driven); same row identity
+    ⇒ permitted same-row reclaim duplicate ⇒ write and continue; different row
+    identity ⇒ legitimate successor of an already-dispatched row ⇒ write and
+    continue (reachable only when the failed row's pair aggregate reached
+    `Written` via another attempt); an impermissible successor cannot occur
+    under head-only claim — a defensive assertion whose violation pushes the
+    message back via `push()` (append) and halts. No busy loop. Applied: §6.4
+    delivery contract, §7.4 invariant row; ADR-0005 §13;
+    plan §3.3/§3.4/§7.2/§8.3/§8.3a/§9.2/§14.
+  - **R59-3 — per-`(row, connection)` outcome aggregation at the barrier.**
+    **Any attempt `Written` ⇒ `Written`; else any `Disconnected` ⇒
+    `Disconnected`; else `Failed`; else `Pending`.** A stale worker's `Failed`
+    never overrides a peer's `Written`; a stale worker's mark attempt returns 0
+    rows (token fencing); the writer records each resolution under the
+    message's row identity so the barrier reads the aggregate. Applied: §6.4
+    delivery contract, §7.4 invariant row; ADR-0005 §13; plan §3.3/§7.2/§14.
+  Cross-cutting content preserved verbatim: OD-1, AM-1…AM-4 (§14A/§14B) — AM-1
+  application *clarified*, not changed (the drain continuation preserves strict
+  terminal-event-before-snapshot ordering under the reclaim overlap); the §8.2
+  transaction sequence, §8.4/§8.5, the §6.2 client contract, the §6.3
+  subscribe-then-snapshot race mechanism, the §6.4 subscription-lifetime rule,
+  and R13 single-instance process-local locking. **No P3-M3.2 implementation
+  authorized.** Round history: review-notes.md round 59 (§55).

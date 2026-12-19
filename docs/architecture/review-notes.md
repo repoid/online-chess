@@ -5290,3 +5290,211 @@ and implementation plan.**
 no revision bump and no owner decision changed. P3-M3.2 implementation remains
 unauthorized pending the owner's review and approval of the corrected contract
 and implementation plan.**
+
+## 55. Round 59 (2026-12-19) — P3-M3.2 reclaim-overlap failure semantics correction (documentation only)
+
+> Numbering convention (carried from §54): §49 = Round 50, §50 = Round 52,
+> §51 = Round 55, §52 = Round 56, §53 = Round 57, §54 = Round 58,
+> **§55 = Round 59**.
+
+### 55.1 Scope and baseline
+
+- Baseline verified before editing: `HEAD` == `origin/main` ==
+  `4dc63ff417d118f0318f8760026a45ded2b38d83` (Round 58 commit); working tree
+  clean before edits; no divergence requiring a stop-and-report.
+- Documentation only. One **contract-detail** correction to the Round 56/57/58
+  failure design, made before implementation starts.
+- **No owner decision changed.** OD-1 (Option A, transactional outbox) and
+  AM-1…AM-4 are preserved verbatim. AM-1's **decision text is unchanged**; its
+  **application is clarified** (the drain continuation preserves strict
+  terminal-event-before-snapshot ordering under the reclaim overlap). AM-2's
+  application is unchanged (duplicate-tolerant retry remains the sole recovery
+  path).
+- Recorded as an **in-revision reconciliation** ("Round 59 correction,
+  2026-12-19") within ADR-0005 rev. 5, multiplayer.md rev. 11, and roadmap
+  rev. 11 — following the Round 50/56/57/58 precedent. **No revision bumps.**
+- Rationale for not requiring a new owner decision: the writer's failure
+  transition and the invariant wording were never owner decisions — they were
+  Round 55/56/57/58 *contract details* recorded in plan §3.3/§3.4/§7.2/§8.3/§14
+  and ADR-0005 §13. Correcting them therefore changes no owner-approved outcome.
+
+### 55.2 Defect — the reclaim-overlap failure interleaving was incomplete
+
+- **Interleaving.** (1) Worker A claims outbox row H and enqueues `msg_A`.
+  (2) The writer takes `msg_A` — it is now **in flight**. (3) A's lease expires
+  before completion. (4) Worker B reclaims H and enqueues the duplicate
+  `msg_B`. (5) `msg_A` fails. (6) The Round 58 contract says the writer must
+  **halt unconditionally** after `Failed`, leaving `msg_B` queued. (7) The plan
+  also says the writer resumes only when a retry installs a new message. But
+  `msg_B` **is** already a reclaimed retry, and no worker may enqueue a new
+  message for H until a later lease expiry — so `msg_B` is stranded for a full
+  lease period with no defined writer behavior.
+- **Secondary defect.** The Round 58 claim "the queue is provably empty at
+  retry time" is false in this interleaving: a same-row reclaim duplicate may
+  already be queued when a retry installs.
+
+### 55.3 Approaches evaluated
+
+- **Option A — process an already-queued reclaim duplicate after failure
+  (selected).** The writer, after resolving `Failed`, performs one more
+  `take_one()` and compares the taken message's **outbox row identity**
+  (`game_id`, `version`, `kind` — fields already carried on `OutboxMessage`;
+  the failed message's identity is a writer-local variable). Smallest change:
+  no new state, no fourth public operation, no per-row registry; FIFO, the
+  one-message-at-a-time drain, and the three-operation channel interface are
+  all preserved.
+- **Option B — prevent duplicate enqueue while an earlier attempt is
+  outstanding (rejected).** Requires a per-channel (or per-row) in-flight
+  registry with its own synchronization, a way for the reclaimed worker to wait
+  for or reuse the existing completion, and defined behavior when the original
+  attempt fails, the original worker disappears, or the lease changes. This
+  adds cross-worker coordination the single-instance architecture does not
+  otherwise need, and still cannot eliminate the overlap without a
+  cross-process guarantee. Rejected as larger than the problem.
+- The two approaches were not combined: Option A alone defines the complete
+  writer transition.
+
+### 55.4 R59-1 — invariant wording made exact
+
+- "At most one outstanding outbox message" now distinguishes **queued**
+  messages from the writer's **in-flight** message.
+- **Normal-operation bound:** each `(physical connection, game subscription)`
+  channel holds at most one outstanding message.
+- **Concurrent-reclaim bound:** the same channel may additionally hold a
+  bounded number of **same-row** duplicates (one per reclaiming worker
+  overlap).
+- The bound is **per channel** — not per row and not per game. The AM-4 init
+  snapshot remains the channel's first frame (AM-4 application unchanged).
+- The "queue is provably empty at retry time" claim is corrected: the queue may
+  already hold a same-row reclaim duplicate. FIFO and AM-1 strict
+  event-before-snapshot ordering are preserved. The exception is not merely
+  renamed — the writer's actual behavior is completed (R59-2).
+
+### 55.5 R59-2 — writer drain continuation after `Failed` (selected protocol)
+
+- After resolving `Failed`, the writer takes the next message once via
+  `take_one()` and compares its outbox row identity with the failed message's:
+  1. **Queue empty** ⇒ the drain halts **effectively**: the writer blocks on
+     the R58-3 wake-up notify, the connection stays registered, and the next
+     attempt is lease-driven. This is the ordinary failure case, unchanged from
+     Round 58.
+  2. **Same row identity** ⇒ a permitted same-row reclaim duplicate (the
+     R59-1 reclaim bound) ⇒ the writer writes it and continues draining.
+  3. **Different row identity** ⇒ a legitimate successor of an already-dispatched
+     row ⇒ the writer writes it and continues draining.
+  4. **Impermissible successor** (a different row while the failed row is still
+     undispatched) **cannot occur** under head-only claim — the comparison is a
+     **defensive assertion**; if ever observed, the writer pushes the message
+     back via `push()` (append, never reorder) and halts (the Round 58 rule).
+- **No later row overtakes the failed row (proof sketch).** Under head-only
+  claim, a successor row is claimed only after its predecessor is dispatched;
+  the barrier releases only when every eligible connection `c ∈ E` is terminal;
+  `Failed` is non-terminal and blocks the mark. Hence a successor message
+  queued behind a failed message implies the failed row's **pair aggregate**
+  (R59-3) reached `Written` via another attempt. `Disconnected` removes the
+  channel entirely, so no successor message can be enqueued to it. No
+  overtaking; FIFO and AM-1 preserved. The different-row branch is practically
+  unreachable in production and is retained as defensive text.
+- **No infinite immediate retry / busy loop.** The writer halts only when the
+  queue is empty after `Failed`; each `take_one()` removes one message, so the
+  drain terminates or makes progress. The failed message is never retried by
+  the writer — its next attempt is lease-driven.
+- **Completion-handle outcomes and barrier behavior for both workers.** Every
+  handle resolves exactly once. Worker A's failed attempt records `Failed`
+  under the row's pair aggregate; worker B's queued duplicate, when written,
+  records `Written` for the same `(row, connection)` (R59-3). The barrier
+  therefore marks the row when every *other* connection is terminal and the
+  aggregate is terminal; a stale worker's mark attempt returns 0 rows (token
+  fencing, plan §6.2), so the aggregate is recorded by the surviving worker.
+- Both workers' completion handles are resolved exactly once, and a valid
+  worker can eventually complete the row: `msg_B` is written and its `Written`
+  outcome advances `W_c` and the pair aggregate, so B's barrier can mark H.
+
+### 55.6 R59-3 — per-`(row, connection)` outcome aggregation
+
+- Under the reclaim overlap a single `(row, connection)` may receive several
+  completion attempts. The barrier aggregates them deterministically:
+  **any attempt `Written` ⇒ `Written`; else any `Disconnected` ⇒
+  `Disconnected`; else `Failed`; else `Pending`.**
+- `Written` dominates `Disconnected`; `Disconnected` dominates `Failed`. A
+  stale worker's `Failed` never overrides a peer's `Written`; a stale worker's
+  mark attempt returns 0 rows (token fencing); the writer records each
+  resolution's outcome under the message's row identity so the barrier reads
+  the aggregate rather than a single attempt. Deduplication remains per AM-2.
+
+### 55.7 Tests and concrete sequences updated (plan §8.3a, §14)
+
+- **Plan §8.3a sequence 5 rewritten:** "Writer failure: drain continuation and
+  conditional halt (R58-1/R59-2)" — the ordinary failure case now walks the
+  four-branch rule.
+- **Plan §8.3a sequence 8 added:** "Reclaim overlap with a failed in-flight
+  message (R59-2, R59-3)" — the exact interleaving above: A claims and enqueues
+  `msg_A`; writer takes it in flight; A's lease expires; B reclaims and enqueues
+  `msg_B`; `msg_A` fails; the writer takes `msg_B`, sees the same row identity,
+  writes it; the pair aggregate is `Written`; B's barrier marks H; the snapshot
+  row is claimed afterward (no snapshot before the event); handles resolve
+  exactly once; A's stale mark returns 0 rows; no busy loop.
+- **Plan §8.3 table:** case 4 corrected (retry never overtakes a queued
+  same-row duplicate); **case 7 added** (reclaim overlap with failed in-flight
+  message).
+- **Plan §14 tests:** writer-failure-contract test updated for the drain
+  continuation; the "retry is the sole entry" test replaced by "retry never
+  overtakes a queued same-row message"; new tests for **per-`(row,
+  connection)` pair aggregation** and for **reclaim overlap with a failed
+  in-flight message** (deterministic ordering of A's and B's messages; A's
+  failure cannot strand B's queued message; no later snapshot overtakes the
+  event row; handles resolved exactly once; a stale worker cannot mark the row;
+  a valid worker eventually completes the row; no unbounded immediate retry).
+  The existing tests for ordinary failure, retry, disconnect, cancellation,
+  wake-up, and watermark-only duplicate delivery are retained.
+
+### 55.8 Files changed
+
+- `docs/architecture/plans/p3-m3.2-postgres-outbox.md` — header (Round 59
+  corrections paragraph); §2.7 (new, Round 59 recording conventions); §3.3
+  (invariant wording, reclaim-overlap drain continuation, no-busy-loop, pair
+  aggregation); §3.4 (items 4/5 rewritten, item 7 and the ordering invariant
+  updated); §7.2 (pair-aggregation bullet); §8.3 (bullet + invariant updated;
+  table case 4 corrected, case 7 added); §8.3a (notation updated; sequence 5
+  rewritten; sequence 8 added); §9.2 (writer-failure bullet rewritten); §14
+  (test bullets updated and added).
+- `docs/architecture/decisions/0005-persistence.md` — header/status + Date
+  (Round 59 note); preamble (Round 59 corrections bullet); §13 (invariant
+  wording, writer drain-continuation contract, pair-aggregation paragraph);
+  revision history (Round 59 entry).
+- `docs/architecture/multiplayer.md` — §6.4 (per-connection delivery contract
+  corrected with R59-1/R59-2/R59-3); §7.4 (invariant row updated); revision
+  history (Round 59 reconciliation entry).
+- `docs/architecture/implementation-roadmap.md` — P3-M3 **Gate (Round 59)**;
+  M3.2 scope (Round 59 scope additions) and M3.2 **Gate (Round 59)**;
+  revision-history row.
+- `docs/architecture/review-notes.md` — this §55 entry.
+
+### 55.9 Verification performed
+
+- Consistency greps over the touched files for the stale wording
+  (`provably empty`, `sole entry`, `at most one outstanding`, `halts that
+  connection`, `writer halts`). Remaining hits are historical, labelled Round
+  56/57/58 entries preserved as superseded history, or the new corrected text
+  quoting the retracted claim.
+- Confirmation that no owner decision text changed: OD-1, AM-1…AM-4, D-1…D-12
+  verified unchanged; AM-1/AM-2 applications clarified without editing their
+  decision text.
+- Confirmation that the three-operation channel interface is preserved
+  (`push`/`take_one`/`resolve_all`) — the row-identity comparison uses fields
+  already on `OutboxMessage`, so no fourth public operation and no new message
+  fields were introduced.
+
+### 55.10 Remaining open items
+
+- **IC-1…IC-14** remain open (unchanged from Round 56/57/58). **IC-1 gates the
+  P3-M4 design.** Implementation choices, not owner decisions.
+- The drain-continuation rule and the pair-aggregation rule are clarifications
+  within AM-1; if the owner considers any of them a change to an existing
+  decision's semantics, it should be re-approved as a new amendment. Recorded
+  here as within the existing decisions.
+
+**Round 59 complete. Documentation only, recorded within rev. 11 / rev. 5 with
+no revision bump and no owner decision changed. No implementation was
+performed. P3-M3.2 implementation remains unauthorized pending the owner's
+review and approval of the corrected contract and implementation plan.**

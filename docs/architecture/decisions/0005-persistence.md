@@ -12,11 +12,16 @@
   **Round 58 corrections recorded within rev. 5 on 2026-12-19** — retry
   ordering (one outstanding outbox message per channel), disconnect vs
   writer-termination classification, and writer wake-up semantics; no revision
-  bump)
+  bump.
+  **Round 59 corrections recorded within rev. 5 on 2026-12-19** —
+  reclaim-overlap failure semantics: writer drain continuation after `Failed`
+  (R59-2), queued-vs-in-flight bound wording (R59-1), and per-`(row,
+  connection)` outcome aggregation at the barrier (R59-3); no revision bump)
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15; rev. 4:
   2026-12-16; rev. 5: 2026-12-19; Round 56 corrections within rev. 5:
   2026-12-19; Round 57 corrections within rev. 5: 2026-12-19; Round 58
-  corrections within rev. 5: 2026-12-19)
+  corrections within rev. 5: 2026-12-19; Round 59 corrections within rev. 5:
+  2026-12-19)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
@@ -167,6 +172,59 @@
   Round 55/56/57 revision history and the rev. 3/rev. 4 text below are preserved
   as history. **Implementation is still not authorized** — the roadmap P3-M3.2
   gate applies.
+- **Round 59 corrections (2026-12-19 — documentation only, *within* rev. 5;
+  no revision bump; no owner decision changed).** One correction to the Round
+  56/57/58 **contract detail** — the concurrent-worker reclaim overlap leaves
+  the writer's failure transition incomplete: worker A's in-flight message can
+  fail while reclaiming worker B's same-row duplicate is already queued, yet
+  the Round 58 rule halts the writer unconditionally and says it resumes only
+  when a retry installs a new message. Recorded in place in **§13** and
+  mirrored in `multiplayer.md` rev. 11 §6.4/§7.4, the roadmap P3-M3.2 gate,
+  and `plans/p3-m3.2-postgres-outbox.md`:
+  - **R59-1** — invariant wording made exact: "at most one outstanding outbox
+    message" now distinguishes **queued** messages from the writer's
+    **in-flight** message. Normal-operation bound: each `(physical connection,
+    game subscription)` channel holds at most one outstanding message.
+    Concurrent-reclaim bound: the same channel may additionally hold a bounded
+    number of **same-row** duplicates. The bound is **per channel** — not per
+    row and not per game. The AM-4 init snapshot remains the channel's first
+    frame. The Round 58 "queue is provably empty at retry time" claim is
+    corrected: the queue may already hold a same-row reclaim duplicate.
+  - **R59-2** — writer drain continuation after `Failed` (**replaces** the
+    Round 58 unconditional halt): after resolving `Failed`, the writer takes
+    the next message once via `take_one()` and compares its **outbox row
+    identity** (`game_id`, `version`, `kind` — fields already carried on
+    `OutboxMessage`; the failed message's identity is a writer-local variable;
+    no interface change, no fourth public operation). **Queue empty** ⇒
+    effective halt: the writer blocks on the wake-up notify, the connection
+    stays registered, the next attempt is lease-driven. **Same row identity** ⇒
+    a permitted same-row reclaim duplicate ⇒ write and continue draining.
+    **Different row identity** ⇒ a legitimate successor of an already-dispatched
+    row ⇒ write and continue draining (reachable only when the failed row's
+    pair aggregate reached `Written` via another attempt, since `Failed` is
+    non-terminal and blocks the barrier, and `Disconnected` removes the channel
+    entirely). An **impermissible successor** (a different row while the failed
+    row is undispatched) **cannot occur** under head-only claim — the
+    comparison is a **defensive assertion**; if ever observed, the writer pushes
+    it back via `push()` (append, never reorder) and halts. **No busy loop:**
+    each `take_one()` removes one message, and the failed message is never
+    retried by the writer (its next attempt is lease-driven).
+  - **R59-3** — per-`(row, connection)` outcome aggregation at the barrier:
+    under the reclaim overlap a single `(row, connection)` may receive several
+    completion attempts; the barrier aggregates them deterministically — **any
+    attempt `Written` ⇒ `Written`; else any `Disconnected` ⇒ `Disconnected`;
+    else `Failed`; else `Pending`**. A stale worker's `Failed` never overrides
+    a peer's `Written`; a stale worker's mark attempt returns 0 rows (token
+    fencing); the writer records each resolution under the message's row
+    identity so the barrier reads the aggregate, and deduplication remains per
+    AM-2.
+  OD-1 and AM-1…AM-4 are **unchanged** — AM-1's application *clarified* (the
+  drain continuation preserves strict terminal-event-before-snapshot ordering
+  under the reclaim overlap) and AM-2's application unchanged (duplicate-tolerant
+  retry remains the sole recovery path). The Round 55/56/57/58 revision history
+  and the rev. 3/rev. 4 text below are preserved as history, clearly labelled.
+  **Implementation is still not authorized** — the roadmap P3-M3.2 gate
+  applies.
 
 ## Context
 
@@ -920,24 +978,59 @@ and `claim_expires_at` (IC-10). **M3.2's test doubles must therefore support a
 "stuck" mode.** Duplicates on retry are deduped client-side per **AM-2**
 (event `V <= last_applied_version` ⇒ discard; snapshot `V >=
 last_applied_version` ⇒ re-apply idempotently; `V < last_applied_version` ⇒
-discard stale). An in-flight row holds **at most one outstanding outbox message
-per (connection, game) channel** (R58-1): the AM-4 initial snapshot is the
-channel's first frame and always precedes any outbox message, and the invariant
-is enforced by head-only claim, the completion barrier, and one message per
-(row, connection) per dispatch attempt. A retry installs a fresh message and a
-fresh handle as the **sole** entry on a halted channel — the queue is provably
-empty at retry time, so there is no successor to overtake (the Round 56/57
-"before any successor" wording is **retracted**). The only transient two-message
-window is the concurrent-worker reclaim overlap, fenced by the claim-token
-read-back and the mark fencing, FIFO-safe and deduplicated per AM-2.
+discard stale). **At most one outstanding outbox message per `(physical
+connection, game subscription)` channel** (R58-1, wording corrected by R59-1):
+the bound distinguishes **queued** messages from the writer's **in-flight**
+message. Normal operation: each channel holds at most one outstanding message.
+Concurrent-worker reclaim overlap: the same channel may additionally hold a
+bounded number of **same-row** duplicates. The bound is **per channel** — not
+per row and not per game. The AM-4 initial snapshot is the channel's first
+frame and always precedes any outbox message, and the bound is enforced by
+head-only claim, the completion barrier (per the pair aggregate, R59-3), and
+one message per (row, connection) per dispatch attempt. A retry never
+overtakes a queued same-row message: it installs a fresh message and fresh
+handle via `push` (append), and the queue is **not necessarily empty** at
+retry time — a same-row reclaim duplicate from another worker may already be
+queued (the Round 58 "provably empty at retry time" claim is corrected; the
+Round 56/57 "before any successor" wording is **retracted**). The only
+transient multi-message window is the concurrent-worker reclaim overlap,
+fenced by the claim-token read-back and the mark fencing, FIFO-safe and
+deduplicated per AM-2.
 
 **Per-connection delivery contract (normative; R57-1 corrected, R58-2/R58-3
-clarified).** Each connection's queue is strictly FIFO and drained **one message
-at a time** (`take_one`); every completion handle is resolved **exactly once**.
-Success resolves `Written` and the drain continues. A failure resolves `Failed`
-and **halts that connection's drain**: the writer takes no further message until
-a retry installs a new one or the connection closes, and the connection remains
-registered.
+clarified, R59-2/R59-3 corrected).** Each connection's queue is strictly FIFO
+and drained **one message at a time** (`take_one`); every completion handle is
+resolved **exactly once**. Success resolves `Written` and the drain continues.
+A failure resolves `Failed`, after which the writer applies the **row-identity
+drain-continuation rule** (R59-2; replaces the Round 58 unconditional halt):
+the writer takes the next message once via `take_one()` and compares its
+**outbox row identity** (`game_id`, `version`, `kind` — fields already carried
+on `OutboxMessage`; the failed message's identity is a writer-local variable;
+no interface change, no fourth public operation). **Queue empty** ⇒ effective
+halt: the writer blocks on the wake-up notify, the connection stays registered,
+and the next attempt is lease-driven. **Same row identity** ⇒ a permitted
+same-row reclaim duplicate ⇒ write and continue draining. **Different row
+identity** ⇒ a legitimate successor of an already-dispatched row ⇒ write and
+continue draining (reachable only when the failed row's pair aggregate reached
+`Written` via another attempt, since `Failed` is non-terminal and blocks the
+barrier). An **impermissible successor** (a different row while the failed row
+is undispatched) cannot occur under head-only claim — a **defensive
+assertion**; if ever observed, the writer pushes it back via `push()` (append,
+never reorder) and halts. **No busy loop:** each `take_one()` removes one
+message, and the failed message is never retried by the writer.
+
+**Per-`(row, connection)` outcome aggregation (R59-3, normative).** Under the
+reclaim overlap a single `(row, connection)` may receive several completion
+attempts (worker A's in-flight message and worker B's queued duplicate). The
+barrier aggregates them deterministically: **any attempt `Written` ⇒
+`Written`; else any `Disconnected` ⇒ `Disconnected`; else `Failed`; else
+`Pending`**. `Written` dominates `Disconnected`; `Disconnected` dominates
+`Failed`. A stale worker's `Failed` never overrides a peer's `Written` (the
+pair aggregate is terminal, so `W_c` can advance and the mark can proceed once
+every other connection is terminal); a stale worker's mark attempt returns 0
+rows (token fencing), so the pair aggregate is recorded by the surviving
+worker. The writer records each resolution's outcome under the message's row
+identity so the barrier reads the aggregate rather than a single attempt.
 
 **Disconnection vs writer termination (R58-2).** A dropped `oneshot::Sender`
 alone does **not** prove disconnection. `Disconnected` is a terminal success
@@ -1324,3 +1417,51 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
   itself); AM-4's application is *clarified* (the init snapshot is the channel's
   first frame). No code, migration, dependency, protobuf, or CI change; **no
   implementation authorized**. Recorded in review-notes round 58 (§54).
+- **Round 59 corrections (2026-12-19 — documentation only, *within* rev. 5;
+  no revision bump; no owner decision changed).** One contradiction inside the
+  Round 56/57/58 **contract detail** is corrected in place: under the
+  concurrent-worker reclaim overlap, worker A's in-flight message can fail
+  while reclaiming worker B's same-row duplicate is already queued, so the
+  Round 58 unconditional writer halt leaves that duplicate stranded until a
+  later lease expiry installs a new message, and the "queue is provably empty
+  at retry time" claim is false in that interleaving. All corrections are
+  recorded in **§13** and mirrored in `multiplayer.md` rev. 11 §6.4/§7.4, the
+  roadmap P3-M3.2 gate, and `docs/architecture/plans/p3-m3.2-postgres-outbox.md`:
+  - **R59-1 — invariant wording made exact.** "At most one outstanding outbox
+    message" now distinguishes **queued** messages from the writer's
+    **in-flight** message. Normal-operation bound: at most one outstanding
+    message per `(physical connection, game subscription)` channel.
+    Concurrent-reclaim bound: the same channel may additionally hold a bounded
+    number of **same-row** duplicates. The bound is **per channel**, not per
+    row and not per game; the AM-4 init snapshot remains the channel's first
+    frame. The "queue is provably empty at retry time" claim is corrected: a
+    same-row reclaim duplicate may already be queued. FIFO and AM-1 ordering
+    are preserved.
+  - **R59-2 — writer drain continuation after `Failed` (replaces the Round 58
+    unconditional halt).** After resolving `Failed`, the writer takes the next
+    message once via `take_one()` and compares its **outbox row identity**
+    (`game_id`, `version`, `kind` — already carried on `OutboxMessage`; the
+    failed identity is a writer-local variable; no interface change, no fourth
+    public operation): queue empty ⇒ effective halt (blocks on the wake-up
+    notify, connection stays registered, next attempt lease-driven); same row
+    identity ⇒ permitted same-row reclaim duplicate ⇒ write and continue;
+    different row identity ⇒ legitimate successor of an already-dispatched row
+    ⇒ write and continue (reachable only when the failed row's pair aggregate
+    reached `Written` via another attempt, since `Failed` is non-terminal and
+    blocks the barrier, and `Disconnected` removes the channel); an
+    impermissible successor cannot occur under head-only claim — a defensive
+    assertion whose violation pushes the message back via `push()` (append) and
+    halts. No busy loop: each `take_one()` removes one message and the failed
+    message is never retried by the writer.
+  - **R59-3 — per-`(row, connection)` outcome aggregation at the barrier.**
+    **Any attempt `Written` ⇒ `Written`; else any `Disconnected` ⇒
+    `Disconnected`; else `Failed`; else `Pending`.** A stale worker's `Failed`
+    never overrides a peer's `Written`; a stale worker's mark attempt returns 0
+    rows (token fencing); the writer records each resolution under the
+    message's row identity so the barrier reads the aggregate; deduplication
+    remains per AM-2.
+  **OD-1 and AM-1…AM-4 are unchanged** — AM-1's application *clarified* (the
+  drain continuation preserves strict terminal-event-before-snapshot ordering
+  under the reclaim overlap); AM-2's application unchanged. No code,
+  migration, dependency, protobuf, or CI change; **no implementation
+  authorized**. Recorded in review-notes round 59 (§55).
