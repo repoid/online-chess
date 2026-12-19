@@ -13,7 +13,16 @@
 > gains a concrete shared mechanism (a process-local
 > `PairCompletionRegistry`; a durable variant evaluated and rejected), and the
 > reclaim-overlap bound is corrected to **no finite maximum** with
-> bound-independent correctness)**
+> bound-independent correctness; **Round 61 corrections within rev. 11** — two
+> races in the Round 60 `PairCompletionRegistry` contract: the barrier
+> **wake-up protocol** (R61-1 — `notify_waiters()` wakes only already-registered
+> waiters and stores no permit otherwise, so a notify issued between a barrier's
+> aggregate read and its wait is lost; the barrier must **enable its waiter
+> before it reads** and re-read after every wake-up) and **entry retirement**
+> (R61-2 — `record` is **merge-if-present, drop-if-absent**, registration is the
+> sole creator of entries, so a late report over a retired key creates no
+> orphan; each key is created at most once and removed at most once, which
+> proves the registry is bounded by live pairs))**
 > (awaiting owner approval
 > of the architecture as a whole; the seven §14 owner decisions were
 > **approved 2026-12-14**; ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2,
@@ -22,7 +31,7 @@
 > §14A **D-12** (transactional outbox notification intent) and the §14B
 > amendments **AM-1…AM-4** were **approved 2026-12-19** (Round 55); **no
 > implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19; Round 57 corrections within rev. 11: 2026-12-19; Round 58 corrections within rev. 11: 2026-12-19; Round 59 corrections within rev. 11: 2026-12-19; Round 60 corrections within rev. 11: 2026-12-19**)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19; Round 57 corrections within rev. 11: 2026-12-19; Round 58 corrections within rev. 11: 2026-12-19; Round 59 corrections within rev. 11: 2026-12-19; Round 60 corrections within rev. 11: 2026-12-19; **Round 61 corrections within rev. 11: 2026-12-19**)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -1067,33 +1076,52 @@ loses nothing durable — the client resyncs by version gap on reconnect.
       cancellation-while-registered drop (recorded by the **connection
       lifecycle**, which owns the writer join handle) — calls `record(key,
       outcome)` under the registry mutex immediately after resolving, then
-      notifies.
+      notifies. **`record` is merge-if-present, drop-if-absent (R61-2):** if the
+      key exists the merge applies; if the key is **absent** the outcome is
+      **dropped** — no entry is created and **no notify** is issued, because the
+      retirement that made the key absent already notified.
     - **Merge.** The maximum over the lattice, **monotone and commutative**, so
       recording order is irrelevant and a stale `Failed` never lowers a peer's
       `Written`.
-    - **Barrier read.** The barrier performs a short mutex read per captured
-      `c ∈ E` with **no other lock held**, and waits on `changed` while any
-      aggregate is `Pending` (bounded by IC-9). An **absent entry is
+    - **Barrier read (R61-1 corrected).** The barrier performs a short mutex
+      read per captured `c ∈ E` with **no other lock held**, and waits on
+      `changed` while any aggregate is `Pending` (bounded by IC-9) using the
+      **enable-before-read** protocol: create and `enable()` the `Notified`
+      waiter **before** the read, `await` it only while the aggregate is still
+      `Pending`, and **re-read after every wake-up**. An **absent entry is
       terminal**: unregistered ⇒ `Disconnected` per R58-2; registered ⇒ a peer
       already marked and cleanup (a) ran. *Absent + registered + undispatched*
-      **never arises** (asserted in tests). Both record and cleanup notify.
+      **never arises** (asserted in tests). Notifying after every mutation is
+      **necessary but not sufficient**: `notify_waiters()` wakes only
+      already-registered waiters and stores **no permit** otherwise, so a notify
+      issued between the read and the wait is lost. `notify_one()` alone is
+      **rejected** — one stored permit cannot serve N barrier waiters.
     - **Attempt association.** The key is **attempt-agnostic**; per-attempt
       attribution stays in the durable `attempts` field and the claim-token
       history. **No fencing is added on the record path** — the durable fence
       remains the claim token validated at the mark.
-    - **Cleanup.** (a) the marking worker removes that row's entries for **all**
-      connections under `L_game` and notifies; (b) the disconnect critical
-      section removes the disconnecting connection's entries under `L_game` (a
-      reconnect is a new physical identity per AM-4); (c) lease expiry changes
-      nothing; (d) cancellation records `Failed`, and the entry persists until
-      resolution or cleanup; (e) a restart leaves the registry **empty**, with
-      rows undispatched and reclaimable — **no durable state required**. A
-      record racing a cleanup may re-insert a terminal entry that is never read
-      and is removed when its row is marked.
+    - **Cleanup (R61-2 corrected).** (a) the marking worker removes that row's
+      entries for **all** connections under `L_game` and notifies; (b) the
+      disconnect critical section removes the disconnecting connection's entries
+      under `L_game` (a reconnect is a new physical identity per AM-4); (c) lease
+      expiry changes nothing; (d) cancellation records `Failed`, and the entry
+      persists until resolution or cleanup; (e) a restart leaves the registry
+      **empty**, with rows undispatched and reclaimable — **no durable state
+      required**. A record racing a cleanup finds the key **absent** and is
+      **dropped**: **no entry is re-created**, so no orphan accumulates for a
+      marked row or an unregistered connection. The Round 60 claim that such a
+      record "may re-insert a terminal entry … removed when its row is marked"
+      is **corrected** — for a marked row cleanup (a) never runs again (a row is
+      marked exactly once), so a re-inserted entry would be a **permanent**
+      orphan. **Registration is the sole creator of entries**; each key is
+      **created at most once and removed at most once** per process lifetime,
+      which **proves** the registry is bounded by the number of **live** `(row,
+      connection)` pairs. **No tombstones, no new field, no new lock, no
+      lock-order change.**
     - **Lock order.** `L_game` → registry mutex → channel mutex; the registry
       mutex is released **before** any `push` and is a **leaf** on the record
       path. The order is acyclic and **no lock is held across any await or
-      notify**.
+      notify** — including the barrier's enable, read, and `await` (R61-1).
     - **Durable variant (Option B) evaluated and rejected.** Persisting
       per-`(row, connection)` outcomes would add a schema change (against
       **OD-1**), a transaction-ownership question (the writer resolves outside
@@ -1513,8 +1541,15 @@ the `game_commands` record (§8.2 step 11). Consequences:
   awaits per-connection completions with no lock held, reading the pair
   aggregate for every captured `c ∈ E` from the registry (R60-1, rule 4 — an
   absent entry is terminal) and waiting on its `changed` notify while any
-  aggregate is `Pending`. Lock order `L_game` → registry mutex → channel mutex;
-  the registry mutex is released before any `push`. The row is marked dispatched
+  aggregate is `Pending` using the **enable-before-read** protocol (R61-1):
+  `enable()` the waiter **before** the read, `await` only while an aggregate is
+  `Pending`, and **re-read after every wake-up** — `notify_waiters()` wakes only
+  already-registered waiters and stores no permit otherwise, so notifying after
+  every mutation is necessary but **not sufficient**. `record` is
+  **merge-if-present, drop-if-absent** (R61-2), so a late report over a retired
+  key creates **no** entry. Lock order `L_game` → registry mutex → channel mutex;
+  the registry mutex is released before any `push`, and no lock is held across
+  the enable, the read, or the `await`. The row is marked dispatched
   **only when every eligible recipient has reached a terminal outcome**
   (`Written` or `Disconnected`) **and none is `Failed`**, or when the eligible
   set is empty, followed by cleanup rule 6(a) — the marking worker removes that
@@ -1570,7 +1605,7 @@ the `game_commands` record (§8.2 step 11). Consequences:
 | Notification intent is atomic with the transition (rev. 11, D-12) | outbox rows inserted in the **same transaction** as the transition and command record (§8.2 step 11, §7.3d); `UNIQUE (game_id, version, kind)` + `CHECK (version <> 0 OR kind = 'event')` + FK to `games` (§7.3); version-0 rows exclusively `GameCreatedEvent` (repository-enforced, tested) |
 | One event row and one snapshot row per version at most | `UNIQUE (game_id, version, kind)` (§7.3) |
 | Terminal event delivered before same-version snapshot (rev. 11, AM-1) | two rows inserted in one transaction (§5.1/§8.2 step 11); head-only claim ordering delivers the event row before the snapshot row becomes head (§7.3d); no `SKIP LOCKED`, no cross-row locking. **Per-connection (Round 56):** the snapshot row is not claimed until the event row is dispatched, and dispatch requires every eligible connection to be terminal (§7.3d) — so no connection can observe the snapshot before its event |
-| No later snapshot written on a connection while an earlier terminal event for that connection is unresolved (Round 56, R57-1 corrected, Round 58 corrected, Round 59 corrected, Round 60 corrected) | head-only claim + the corrected barrier (§7.3d) + the per-connection delivery contract (§6.4): each connection's queue is FIFO, owned by one process, and after a write failure the writer applies the row-identity drain-continuation rule (R59-2) — continuing only onto a same-row reclaim duplicate or a legitimate successor, and effectively halting only when the queue is empty. **At most one outstanding outbox message per (physical connection, game subscription) channel (R58-1, wording corrected by R59-1, bound corrected by R60-2)** — normal operation holds at most one outstanding message per channel; the concurrent-worker reclaim overlap adds **same-row duplicates with no finite maximum** (the count equals the attempts made while prior attempts are outstanding; unbounded in the worst case); the barrier aggregates per `(row, connection)` (R59-3) through the shared `PairCompletionRegistry` (R60-1), so no later snapshot overtakes an unresolved event **regardless of the duplicate count** — the ordering argument is bound-independent, resting on head-only claim, exactly-once resolution, and a monotone order-independent merge |
+| No later snapshot written on a connection while an earlier terminal event for that connection is unresolved (Round 56, R57-1 corrected, Round 58 corrected, Round 59 corrected, Round 60 corrected, Round 61 corrected) | head-only claim + the corrected barrier (§7.3d) + the per-connection delivery contract (§6.4): each connection's queue is FIFO, owned by one process, and after a write failure the writer applies the row-identity drain-continuation rule (R59-2) — continuing only onto a same-row reclaim duplicate or a legitimate successor, and effectively halting only when the queue is empty. **At most one outstanding outbox message per (physical connection, game subscription) channel (R58-1, wording corrected by R59-1, bound corrected by R60-2)** — normal operation holds at most one outstanding message per channel; the concurrent-worker reclaim overlap adds **same-row duplicates with no finite maximum** (the count equals the attempts made while prior attempts are outstanding; unbounded in the worst case); the barrier aggregates per `(row, connection)` (R59-3) through the shared `PairCompletionRegistry` (R60-1) using the **enable-before-read** wake-up protocol (R61-1) and **merge-if-present / drop-if-absent** entry retirement (R61-2), so no later snapshot overtakes an unresolved event **regardless of the duplicate count** — the ordering argument is bound-independent, resting on head-only claim, exactly-once resolution, and a monotone order-independent merge |
 | Disconnected is terminal only for an actual physical disconnect (Round 58, R58-2) | the connection lifecycle removes the connection under `L_game` and resolves every queued and in-flight handle exactly once `Disconnected`; an unexpected writer cancellation/panic while registered resolves the in-flight handle `Failed` (non-terminal, blocks the mark) until lifecycle cleanup |
 | No stale snapshot replaces newer state (rev. 11, AM-2) | client contract §6.2: snapshot with `version < last_applied_version` is discarded |
 | No plaintext token in any outbox payload | payloads are versioned JSON of the `ServerMessage` payload (§7.3d); the v0 row carries only `{ creator_player_id, color }` (§9.6) |
@@ -4117,3 +4152,77 @@ applied in place below. No implementation is authorized by this recording.
   mechanism, and the §6.4 subscription-lifetime rule. The **M3.2 ↔ P3-M4
   boundary is unchanged** (the registry is M3.2 scope). **No P3-M3.2
   implementation authorized.** Round history: review-notes.md round 60 (§56).
+
+- **Round 61 corrections (2026-12-19 — documentation only, *within* rev. 11;
+  no revision bump; no owner decision changed).** Two races inside the Round 60
+  **contract detail** are closed in place, recorded in §6.4 (delivery contract),
+  §7.3d (barrier), and the §7.4 invariant row, and mirrored in ADR-0005 §13, the
+  roadmap P3-M3.2 gate, and
+  `plans/p3-m3.2-postgres-outbox.md` §2.9/§3.1/§3.3/§3.4/§6.2/§7.2/§8.3a/§9.2/§14:
+  - **R61-1 — the barrier wake-up protocol corrected.** The Round 60 claim that
+    "record **and** cleanup notify, so no terminal transition is missed" is
+    **necessary but not sufficient**. Exact `tokio::sync::Notify` semantics relied
+    on (verify against the Tokio version in `Cargo.lock`; IC-5):
+    `notify_waiters()` wakes **only waiters already registered** at the call
+    instant and performs **no wake-up and stores no permit** when none are
+    registered; `notify_one()` wakes at most one waiter and otherwise stores
+    **exactly one** permit; a `Notified` future is **not registered** until
+    polled or `Notified::enable()` is called, and `disable()` unregisters it. A
+    `record` or cleanup issued **between** a barrier's aggregate read and its
+    wait is therefore **lost**, and the barrier blocks until IC-9. The barrier now
+    uses an **enable-before-read** protocol: create and `enable()` the `Notified`
+    waiter **before** the aggregate read, `await` it only while the aggregate is
+    still `Pending`, and **re-read after every wake-up** — the notify is an
+    **edge hint** and the aggregate is the **authoritative state**.
+    `notify_waiters()` is **required**; `notify_one()` is **rejected** (one
+    stored permit cannot serve N barrier waiters — the R58-3 single-permit
+    channel argument does not transfer, because that notify has exactly one
+    consumer per channel while `changed` has N barrier waiters). No lock is held
+    across the enable, the read, or the `await`. Rejected alternatives recorded:
+    `notify_waiters()` alone (Round 60), `notify_one()` alone, a `watch`-based
+    generation counter (equivalent but adds a reactive field, a per-read
+    comparison, and a new invariant — **not adopted**), and tombstones.
+  - **R61-2 — entry retirement corrected.** The Round 60 rule 6(e) allowance that
+    a record racing a cleanup "may re-insert a terminal entry … removed when its
+    row is marked" is **false for a marked row**: a row is marked **exactly
+    once**, so cleanup (a) never runs again and a re-inserted entry would be a
+    **permanent orphan**. `record` is corrected to **merge-if-present,
+    drop-if-absent** (absent ⇒ dropped, no entry, no notify), and **registration
+    is the sole creator of entries**. Absence means the pair was already retired
+    by cleanup (a) (row marked) or cleanup (b) (connection unregistered), both of
+    which already notified, so dropping loses **no wake-up and no information**.
+    **No tombstones, no new field, no new lock, no lock-order change** — `record`
+    stays a registry-mutex **leaf** and retirement keeps `L_game` → registry
+    mutex. Each key is **created at most once and removed at most once** per
+    process lifetime (a marked row is never re-registered; a different row is a
+    different `version`/`kind` key; a reconnect is a **new physical identity** per
+    AM-4, hence a new `ConnectionId`), which **proves** the registry is bounded by
+    the number of **live** `(row, connection)` pairs. Rule 4's "absent ⇒
+    terminal" and the invariant "*absent + registered + undispatched* never
+    arises" remain sound.
+  - **R61-3 — twelve required interleaving tests** are added to the plan's test
+    matrix (§14, normative), each stating the expected registry state, barrier
+    result, mark result, and cleanup result: (1) notify between the aggregate read
+    and the would-be wait; (2) notify before waiter registration; (3) multiple
+    barrier waiters observing one terminal transition (distinguishing
+    `notify_waiters` from `notify_one`); (4) `Written` then stale `Failed` before
+    mark; (5) `Written` → mark → cleanup → delayed stale `Failed` (record dropped,
+    no orphan); (6) disconnect → cleanup → delayed writer/lifecycle report;
+    (7) record racing **row** retirement, both lock-acquisition orders;
+    (8) record racing **connection** retirement, both orders; (9) repeated late
+    reports (N = 3/8/20) never recreate entries, registry size == live pairs;
+    (10) a valid peer's `Written` visible until the mark decision; (11) no
+    snapshot overtakes an unresolved terminal event for duplicate counts 2/3/8,
+    no IC-9 timeout when all outcomes are known; (12) no handle or notification
+    silently lost (exactly one resolution per taken handle, every retirement
+    notifies, every wake re-reads, no `Notified` waiter left registered after
+    deciding).
+  **Cross-cutting content preserved verbatim:** OD-1, AM-1…AM-4 (§14A/§14B) —
+  both corrections are contract details of the Round 60 mechanism; the
+  aggregation rule (R59-3), the registry key and lattice (R60-1), the
+  registration rule, and the cleanup rules are unchanged in substance, only the
+  "re-insert" allowance is withdrawn and the wake-up protocol is made race-free.
+  **R13 single-instance / process-local limitation unchanged.** The **M3.2 ↔
+  P3-M4 boundary is unchanged**. **No new IC** is introduced: IC-9 still bounds
+  the barrier wait and its existing condition is preserved. **No P3-M3.2
+  implementation authorized.** Round history: review-notes.md round 61 (§57).
