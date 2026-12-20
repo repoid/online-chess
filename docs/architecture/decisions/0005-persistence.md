@@ -33,14 +33,26 @@
   (R61-2 — `record` is **merge-if-present, drop-if-absent**, registration is the
   sole creator of entries, so a late report over a retired key creates no
   orphan; each key is created at most once and removed at most once, which
-  proves the registry is bounded by live pairs); no revision bump, no owner
-  decision changed)
+   proves the registry is bounded by live pairs); no revision bump, no owner
+   decision changed.
+   **Round 62 corrections recorded within rev. 5 on 2026-12-19** — the R61-1
+   barrier wake-up protocol is corrected **within** the contract (no owner
+   decision changed): the `tokio::sync::Notify`/`Notified` semantics are
+   verified against **Tokio 1.54.2** (`Cargo.lock`); registration for
+   `notify_waiters()` happens at **creation** (not at `enable()`/poll);
+   `Notified::disable()` **does not exist** (drop unregisters); `Notified` is
+   `!Unpin` and **fused**; and the protocol is renamed **create-before-read**
+   (R62-1/R62-2), with corrected R61-3 test wording and a new
+   **implementation-level** test list (R62-3). The R61-1 race conclusion and the
+   R61-2 retirement rule are **preserved**; no revision bump, no owner decision
+   changed)
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15; rev. 4:
   2026-12-16; rev. 5: 2026-12-19; Round 56 corrections within rev. 5:
   2026-12-19; Round 57 corrections within rev. 5: 2026-12-19; Round 58
   corrections within rev. 5: 2026-12-19; Round 59 corrections within rev. 5:
   2026-12-19; Round 60 corrections within rev. 5: 2026-12-19; Round 61
-  corrections within rev. 5: 2026-12-19)
+  corrections within rev. 5: 2026-12-19; Round 62 corrections within rev. 5:
+  2026-12-19)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
@@ -942,12 +954,14 @@ enqueue **precede** the mark. The correct protocol is:
      aggregate for every captured `c ∈ E` from the `PairCompletionRegistry`
      (R60-1, rule 4 — an absent entry is terminal) and waiting on the registry's
      `changed` notify while any aggregate is `Pending`, using the
-     **enable-before-read** protocol (R61-1): `enable()` the waiter **before**
-     the read, `await` only while an aggregate is `Pending`, and **re-read after
+     **create-before-read** protocol (R61-1, corrected by R62-1/R62-2): create a
+     `Notified` waiter **before** the read (creation registers it for
+     `notify_waiters()`; `enable()` is optional), `await` only while an aggregate
+     is `Pending`, use a **fresh** future each iteration, and **re-read after
      every wake-up** — the notify is an **edge hint**, the aggregate the
      **authoritative state**; `notify_waiters()` is **required** and
      `notify_one()` is **rejected** (one stored permit cannot serve N barrier
-     waiters). No lock is held across the enable, the read, or the `await`.
+     waiters). No lock is held across the create, the read, or the `await`.
  7. `mark dispatched`, fenced on the token, followed by cleanup rule 6(a) —
     remove that row's registry entries for all connections under `L_game` and
     notify.
@@ -1121,23 +1135,26 @@ change, and no fourth public channel operation** are added.
     < Written`** and keeps the **max**, monotonically. Recording is therefore
     **order-independent (commutative)**, a stale `Failed` never lowers a peer's
     `Written`, and the aggregate the barrier reads equals the R59-3 rule exactly.
-4. **Barrier read (R61-1 corrected).** The barrier performs a short mutex read
-    of the aggregate for every captured `c ∈ E`, holds **no other lock**, and —
-    while any aggregate is `Pending` — waits on `changed` with no lock held
-    (bounded by IC-9) using the **enable-before-read** protocol: create and
-    `enable()` the `Notified` waiter **before** the read, `await` it only while
-    the aggregate is still `Pending`, and **re-read after every wake-up**. An
-    **absent entry is terminal**: unregistered ⇒ `Disconnected` (R58-2);
-    registered ⇒ a peer already marked the row, so cleanup (a) ran. The
-    combination "absent + registered + row undispatched" **never arises** (an
-    invariant asserted in tests, not handled as barrier behaviour). The Round 60
-    sentence "every mutation — record **and** cleanup — notifies, so no terminal
-    transition is missed" is **corrected**: notifying after every mutation is
-    **necessary but not sufficient**, because `notify_waiters()` wakes only
-    already-registered waiters and stores **no permit** otherwise. The barrier
-    must therefore register before it reads; the aggregate is the authoritative
-    state and the notify is only an edge hint. `notify_one()` alone is
-    **rejected** — one stored permit cannot serve N barrier waiters.
+ 4. **Barrier read (R61-1 corrected; R62-1/R62-2).** The barrier performs a short
+     mutex read of the aggregate for every captured `c ∈ E`, holds **no other
+     lock**, and — while any aggregate is `Pending` — waits on `changed` with no
+     lock held (bounded by IC-9) using the **create-before-read** protocol:
+     create a `Notified` waiter **before** the read (creation registers it for
+     `notify_waiters()`; `enable()` is optional), `await` it only while the
+     aggregate is still `Pending`, use a **fresh** future each iteration, and
+     **re-read after every wake-up**. An **absent entry is terminal**:
+     unregistered ⇒ `Disconnected` (R58-2); registered ⇒ a peer already marked
+     the row, so cleanup (a) ran. The combination "absent + registered + row
+     undispatched" **never arises** (an invariant asserted in tests, not handled
+     as barrier behaviour). The Round 60 sentence "every mutation — record
+     **and** cleanup — notifies, so no terminal transition is missed" is
+     **corrected**: notifying after every mutation is **necessary but not
+     sufficient**, because `notify_waiters()` wakes only already-registered
+     waiters and stores **no permit** otherwise, and a `Notified` created after
+     a notify never observes it. The barrier must therefore **create its
+     `Notified` before it reads**; the aggregate is the authoritative state and
+     the notify is only an edge hint. `notify_one()` alone is **rejected** — one
+     stored permit cannot serve N barrier waiters.
 5. **Attempt association.** The key is **attempt-agnostic** by design: all
    attempts for a `(row, connection)` merge into one entry. Per-attempt
    attribution stays in the durable `attempts` field (IC-10) and the claim-token
@@ -1175,55 +1192,71 @@ no revision bump; no owner decision changed).** Two races inside the Round 60
 mechanism are corrected. Both are contract details of the existing registry;
 OD-1 and AM-1…AM-4 are preserved verbatim.
 
-- **R61-1 — barrier wake-up protocol.** The Round 60 rule 4 claim that "every
-  mutation — record **and** cleanup — notifies, so no terminal transition is
-  missed" is **necessary but not sufficient**. Exact `tokio::sync::Notify`
-  semantics relied on (verify against the Tokio version in `Cargo.lock`; IC-5):
+- **R61-1 — barrier wake-up protocol (corrected by R62-1/R62-2, verified
+  against Tokio 1.54.2).** The Round 60 rule 4 claim that "every mutation —
+  record **and** cleanup — notifies, so no terminal transition is missed" is
+  **necessary but not sufficient**. Exact `tokio::sync::Notify` semantics,
+  **verified against Tokio 1.54.2** (the version pinned in `Cargo.lock`; the
+  IC-5 verification step for this protocol is discharged):
   `notify_waiters()` wakes **only waiters already registered** at the call
   instant and performs **no wake-up and stores no permit** when none are
   registered; `notify_one()` wakes at most one waiter and otherwise stores
-  **exactly one** permit (surplus calls while a permit is stored are no-ops); a
-  `Notified` future is **not registered** until polled or `Notified::enable()` is
-  called, and `disable()` unregisters it (an enabled unawaited `Notified` is
-  unregistered on drop). Consequently a `record` or a cleanup issued **between**
-  a barrier's aggregate read and its wait is **lost**, and the barrier blocks
-  until IC-9 expires. **Corrected protocol — enable before read, re-read after
-  every wake:**
+  **exactly one** permit (surplus calls while a permit is stored are no-ops);
+  **`Notify::notified()` registers the returned `Notified` for `notify_waiters()`
+  delivery at creation** — the future captures the `notify_waiters_calls` counter
+  and is guaranteed to receive a `notify_waiters()` wake-up as soon as it has been
+  created, even before it is polled or enabled (the R61 claim "not registered
+  until polled or `enable()`d" is **wrong** for `notify_waiters()`);
+  `Notified::enable(Pin<&mut Self>) -> bool` is **optional** and registers only
+  for `notify_one()`, has **no effect** on `notify_waiters()` delivery, and
+  requires `Pin<&mut Self>` because `Notified` is **`!Unpin`**; **`Notified` is
+  fused** (a completed future returns `Ready` on every later poll, so a loop must
+  use a **fresh** future each iteration); and **there is no `Notified::disable()`
+  in 1.54.2** — unregistration happens on **drop**. Consequently a `record` or a
+  cleanup issued **between** a barrier's aggregate read and the **creation** of
+  its `Notified` is **lost** (the future captures the already-incremented counter
+  and never observes it), and the barrier blocks until IC-9 expires. **Corrected
+  protocol — create before read, re-read after every wake (R62-2):**
 
   ```rust
-  let waiter = changed.notified();
-  waiter.as_mut().enable();           // (1) register BEFORE the read
   loop {
+      // (1) CREATE before the read: the future captures notify_waiters_calls now,
+      //     so every later notify_waiters() is observed at the next poll.
+      let notified = changed.notified();
+      tokio::pin!(notified);
+      // Optional: notified.as_mut().enable();  // registers for notify_one() only.
       let outcomes = /* short mutex read per c in E, no lock held */;
       if all_terminal(&outcomes) {    // (2) apply the barrier rule to the aggregate
-          waiter.as_mut().disable();  // (3) unregister; this barrier has decided
-          break;
+          break;                      // (3) drop unregisters (no disable() exists)
       }
-      waiter.await;                   // (4) wakes on the next record/cleanup notify
+      notified.as_mut().await;        // (4) wakes on the next record/cleanup notify
+      // (5) fresh future next iteration — a completed Notified is fused.
   }
   ```
 
-  Normative rules: **(1)** enable before read, so no notify can be issued between
-  the read and the registration; **(2)** a wake-up is an **edge hint** — the
-  barrier re-reads the aggregate after every wake and decides only from state,
-  so the **aggregate is authoritative** and a spurious wake is harmless;
-  **(3)** `notify_waiters()` is **required** and `notify_one()` is **rejected** —
-  several barrier waiters may be registered on one game's `changed` notify at
-  once (workers A and B both in the barrier under the reclaim overlap), and one
-  stored permit cannot serve N waiters; the Round 58 channel argument (a single
-  stored permit suffices, R58-3) **does not transfer** because that notify has
-  exactly one consumer per channel while `changed` has N barrier waiters;
-  **(4)** no lock is held across the enable, the read, or the await (rule 7,
-  unchanged); **(5)** cancellation is safe — dropping the enabled `Notified`
-  unregisters the waiter, and a notify issued with **no** registered waiter is
-  **not lost information**, because the barrier re-reads on entry and after every
-  wake; **(6)** every mutating path notifies — `record` with the key present,
-  cleanup (a) on mark, cleanup (b) on disconnect, and the R58-2 cancellation
-  classification — **except a dropped record** (R61-2, key absent: the
-  retirement already notified). Rejected alternatives: `notify_waiters()` alone
-  (Round 60, loses the wake-up); `notify_one()` alone (multi-waiter failure); a
-  `watch`-based generation counter (equivalent but adds a second reactive field,
-  a per-read comparison, and a new invariant — **not adopted**); tombstones.
+  Normative rules: **(1)** create the `Notified` before the read, because
+  `notify_waiters()` delivery is determined by the counter captured at creation
+  (R62-1); `enable()` is **optional** and registers only for `notify_one()`;
+  **(2)** a wake-up is an **edge hint** — the barrier re-reads the aggregate after
+  every wake and decides only from state, so the **aggregate is authoritative**
+  and a spurious wake is harmless; **(3)** `notify_waiters()` is **required** and
+  `notify_one()` is **rejected** — several barrier waiters may be created on one
+  game's `changed` notify at once (workers A and B both in the barrier under the
+  reclaim overlap), and one stored permit cannot serve N waiters; the Round 58
+  channel argument (a single stored permit suffices, R58-3) **does not transfer**
+  because that notify has exactly one consumer per channel while `changed` has N
+  barrier waiters; **(4)** no lock is held across the create, the read, or the
+  await (rule 7, unchanged); **(5)** cancellation is safe — dropping the
+  `Notified` unregisters the waiter (the `Drop` impl; no `disable()` exists), and
+  a notify issued with **no** created waiter is **not lost information**, because
+  the barrier re-reads on entry and after every wake; **(6)** every mutating path
+  notifies — `record` with the key present, cleanup (a) on mark, cleanup (b) on
+  disconnect, and the R58-2 cancellation classification — **except a dropped
+  record** (R61-2, key absent: the retirement already notified). Rejected
+  alternatives: `notify_waiters()` alone (Round 60, loses the wake-up);
+  `notify_one()` alone (multi-waiter failure); a `watch`-based generation counter
+  (equivalent but adds a second reactive field, a per-read comparison, and a new
+  invariant — **not adopted**); tombstones.
 
 - **R61-2 — entry retirement.** The Round 60 rule 6(e) allowance that a record
   racing a cleanup "may re-insert a terminal entry … removed by cleanup (a) when
@@ -1788,26 +1821,35 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
   **contract detail** are closed in place, all recorded in **§13** and mirrored
   in `multiplayer.md` rev. 11 §6.4/§7.3d/§7.4, the roadmap P3-M3.2 gate, and
   `docs/architecture/plans/p3-m3.2-postgres-outbox.md`:
-  - **R61-1 — the barrier wake-up protocol corrected.** The Round 60 rule 4
-    claim that "every mutation — record **and** cleanup — notifies, so no
-    terminal transition is missed and a waiting barrier always wakes" is
-    **necessary but not sufficient**. Exact `tokio::sync::Notify` semantics
-    relied on (verify against the Tokio version in `Cargo.lock`; IC-5):
+  - **R61-1 — the barrier wake-up protocol corrected (R62-1/R62-2 verified
+    against Tokio 1.54.2).** The Round 60 rule 4 claim that "every mutation —
+    record **and** cleanup — notifies, so no terminal transition is missed and a
+    waiting barrier always wakes" is **necessary but not sufficient**. Exact
+    `tokio::sync::Notify` semantics, **verified against Tokio 1.54.2** (`Cargo.lock`;
+    the IC-5 verification step for this protocol is discharged):
     `notify_waiters()` wakes **only waiters already registered** at the call
     instant and performs **no wake-up and stores no permit** when none are
     registered; `notify_one()` wakes at most one waiter and otherwise stores
-    **exactly one** permit; a `Notified` future is **not registered** until
-    polled or `Notified::enable()` is called, and `disable()` unregisters it.
-    A `record` or cleanup issued **between** a barrier's aggregate read and its
-    wait is therefore **lost**, and the barrier blocks until IC-9. The barrier
-    now uses an **enable-before-read** protocol: create and `enable()` the
-    `Notified` waiter **before** the aggregate read, `await` it only while the
-    aggregate is still `Pending`, and **re-read after every wake-up** — the
-    notify is an **edge hint** and the aggregate is the **authoritative state**.
+    **exactly one** permit; **`Notify::notified()` registers the returned
+    `Notified` for `notify_waiters()` delivery at creation** (the future captures
+    the `notify_waiters_calls` counter and is guaranteed to receive a
+    `notify_waiters()` wake-up as soon as it has been created, even before polled
+    or enabled — the R61 claim "not registered until polled or `enable()`d" is
+    **wrong** for `notify_waiters()`); `Notified::enable()` is **optional**,
+    registers only for `notify_one()`, and requires `Pin<&mut Self>` because
+    `Notified` is **`!Unpin`**; **`Notified` is fused**; and **there is no
+    `Notified::disable()` in 1.54.2** — unregistration happens on **drop**. A
+    `record` or cleanup issued **between** a barrier's aggregate read and the
+    **creation** of its `Notified` is therefore **lost**, and the barrier blocks
+    until IC-9. The barrier uses an **create-before-read** protocol: create the
+    `Notified` **before** the aggregate read (creation registers it for
+    `notify_waiters()`), `await` it only while the aggregate is still `Pending`,
+    use a **fresh** future each iteration, and **re-read after every wake-up** —
+    the notify is an **edge hint** and the aggregate is the **authoritative state**.
     `notify_waiters()` is **required** and `notify_one()` is **rejected** (one
     stored permit cannot serve N barrier waiters; the R58-3 single-permit channel
     argument does not transfer because that notify has exactly one consumer per
-    channel). No lock is held across the enable, the read, or the await.
+    channel). No lock is held across the create, the read, or the await.
     Rejected alternatives recorded: `notify_waiters()` alone (Round 60),
     `notify_one()` alone, a `watch`-based generation counter (equivalent but
     adds a reactive field, a per-read comparison, and a new invariant — **not
@@ -1855,7 +1897,66 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
   substance, only the "re-insert" allowance is withdrawn and the wake-up
   protocol is made race-free. **R13 single-instance/process-local limitation
   unchanged.** The **M3.2 ↔ P3-M4 boundary is unchanged**. **No new IC** is
-  introduced: IC-9 still bounds the barrier wait and its existing condition
-  ("the barrier must not hold `L_game` across the wait") is preserved. No code,
-  migration, dependency, protobuf, schema, or CI change; **no implementation
-  authorized**. Recorded in review-notes round 61 (§57).
+   introduced: IC-9 still bounds the barrier wait and its existing condition
+   ("the barrier must not hold `L_game` across the wait") is preserved. No code,
+   migration, dependency, protobuf, schema, or CI change; **no implementation
+   authorized**. Recorded in review-notes round 61 (§57).
+ - **Round 62 corrections (2026-12-19 — documentation only, *within* rev. 5;
+   no revision bump; no owner decision changed).** The Round 61 barrier wake-up
+   **protocol** had the right ordering objective but an invalid normative Rust
+   example and an incorrect description of `tokio::sync::Notify`. The exact API
+   is verified against **Tokio 1.54.2** (`Cargo.lock` pins `1.54.2`; the IC-5
+   verification step for this protocol is discharged), and all wording is
+   reconciled across §13 above, `multiplayer.md` rev. 11, the roadmap P3-M3.2
+   gate, and `docs/architecture/plans/p3-m3.2-postgres-outbox.md`:
+   - **R62-1 — the Tokio 1.54.2 `Notified` contract corrected.** `Notified` is
+     `!Unpin`, so `Notified::enable()` requires a `Pin<&mut Notified>`;
+     `changed.notified()` **creates** the future, and Tokio guarantees it
+     receives every `notify_waiters()` call made **after creation** even before
+     the future is polled or enabled; `Notified::enable()` registers the future
+     for `notify_one()` only and is **not required** for `notify_waiters()`
+     wake-ups; a completed `Notified` future is **fused** (later polls return
+     `Ready` immediately) so it cannot be reused as a new wait; and **no
+     `Notified::disable()` exists** — unregistration happens on **drop**. The
+     Round 61 claim that a `Notified` future "is not registered for
+     `notify_waiters()` until polled or enabled" and the R61-3 wording
+     "registers via `enable()`" are therefore **withdrawn**.
+   - **R62-2 — the protocol renamed "enable-before-read" → "create-before-read".**
+     The future must be **created** (`changed.notified()` + `tokio::pin!`)
+     **before** the aggregate read on every iteration; `enable()` may be
+     retained when the notification strategy also uses `notify_one()`, but it is
+     not required for `notify_waiters()`; a **fresh future per iteration** (or an
+     explicit documented reset of the pinned future) replaces polling a completed
+     future again; the authoritative aggregate is **re-read after every
+     wake-up**; and **no registry mutex or other lock is held across the create,
+     the read, or the await**. A notification before the read is harmless (the
+     read observes the terminal state and the iteration breaks without awaiting);
+     a notification between the read and the await is received because the future
+     was created before the read; and the next iteration cannot reuse a completed
+     future because it is fused. **The no-lost-wakeup guarantee is not weakened**
+     — Round 61's ordering objective is preserved.
+   - **R62-3 — test-wording corrections and a new implementation-level test
+     list.** The Round 61 R61-3 rows that said "registers via `enable()`" and
+     "disable()" are rewritten: a `Notified` created **before** the read drops its
+     future, and one created **after** the notify captures the post-notify counter
+     so the barrier reads `Written` and proceeds. **Ten planned-not-executed
+     implementation-level tests** are added to the plan §14: (1) notification
+     after creation but before the read; (2) notification after the read but
+     before the await; (3) multiple waiters awakened by one `notify_waiters()`;
+     (4) a wake-up followed by a second wait using a fresh future; (5) a
+     spurious/unrelated wake-up while the aggregate remains `Pending`; (6) a
+     terminal aggregate discovered on the next read without awaiting; (7)
+     cancellation while the waiter is enabled or awaiting; (8) no repeated
+     polling of a completed `Notified` future; (9) no lock held across the await;
+     (10) no IC-9 timeout when the aggregate is terminal and the notification is
+     delivered.
+   **Preserved:** OD-1 transactional outbox; AM-1…AM-4; R13
+   single-instance/process-local limitation; R59-3 shared pair aggregation; R60-1
+   `PairCompletionRegistry` ownership and monotone aggregation; R60-2 unbounded
+   overlap; R61-1's race **conclusion** (a notify between the read and the
+   would-be wait is lost); R61-2 merge-if-present/drop-if-absent retirement; the
+   existing lock order (`L_game` → registry mutex → channel mutex); and the
+   M3.2 ↔ P3-M4 boundary. **No new IC** is introduced — the Round 60 barrier
+   interface, the IC-9 wait bound, and the no-lock-across-await rule are
+   unchanged. No code, migration, dependency, protobuf, schema, or CI change;
+   **no implementation authorized**. Recorded in review-notes round 62 (§58).

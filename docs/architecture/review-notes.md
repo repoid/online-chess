@@ -5804,6 +5804,9 @@ review and approval of the corrected contract and implementation plan.**
   - A `Notified` future is **not registered** until it is polled or
     `Notified::enable()` is called; `disable()` unregisters it, and an enabled
     unawaited `Notified` is unregistered on drop.
+    *(Superseded by §58: `changed.notified()` registers for `notify_waiters()`
+    **at creation**; `enable()` registers for `notify_one()` only; and there is
+    no `disable()` — drop unregisters. See §58.2.)*
 - **Interleaving.** A barrier reads the aggregate (`Pending`), then a `record`
   (or a cleanup) runs and notifies **before** the barrier's `Notified` is
   created/registered. The notification is discarded, and the barrier awaits a
@@ -5877,6 +5880,11 @@ loop {
     waiter.await;                   // (4) wakes on the next record/cleanup notify
 }
 ```
+
+*(Superseded by §58: `Notified` is `!Unpin`, so `waiter.as_mut().enable()` needs
+a pinned future; `waiter.await` consumes it; a completed future is fused; and
+`disable()` does not exist in Tokio 1.54.2 — see §58.5 for the corrected
+create-before-read form.)*
 
 Normative rules, recorded in plan §3.1/§3.3/§7.2/§9.2 and ADR-0005 §13:
 1. `enable()` the waiter **before** the aggregate read.
@@ -6008,6 +6016,9 @@ verification against the Tokio version in `Cargo.lock` (**IC-5**).
   If a different Tokio version has different registration semantics, the
   enable-before-read ordering must be re-checked; it is expected to hold for all
   `Notify` versions since `enable()` has existed since `Notify`'s introduction.
+  *(Superseded by §58: this verification is **discharged** — the semantics were
+  checked against the pinned **Tokio 1.54.2** source, and the create-before-read
+  ordering holds on that version.)*
 - The two corrections are clarifications within the existing contract; if the
   owner considers either a change to an existing decision's semantics, it should
   be re-approved as a new amendment. Recorded here as within the existing
@@ -6016,6 +6027,234 @@ verification against the Tokio version in `Cargo.lock` (**IC-5**).
   it is made or pre-committed here.
 
 **Round 61 complete. Documentation only, recorded within rev. 11 / rev. 5 with
+no revision bump and no owner decision changed. No implementation was
+performed. P3-M3.2 implementation remains unauthorized pending the owner's
+review and approval of the corrected contract and implementation plan.**
+
+---
+
+## 58. Round 62 (2026-12-19) — P3-M3.2 Tokio `Notified` future lifecycle corrected (documentation only)
+
+> Numbering convention (carried from §55/§56/§57): §49 = Round 50, §50 =
+> Round 52, §51 = Round 55, §52 = Round 56, §53 = Round 57, §54 = Round 58,
+> §55 = Round 59, §56 = Round 60, §57 = Round 61, **§58 = Round 62**.
+
+### 58.1 Scope and baseline
+
+- Baseline verified before editing: `HEAD` == `origin/main` ==
+  `b9027c57bdb54401e527f487c019456b20921857` (Round 61 commit), working tree
+  clean. Branch `main`.
+- Documentation only. One **contract-detail correction inside the Round 61
+  barrier wake-up protocol**: the normative Rust example and the described
+  `tokio::sync::Notify` lifecycle were invalid. No Rust, migrations, schema,
+  dependency, `.proto`, or CI change.
+- **No owner decision changed.** OD-1 (Option A, transactional outbox) and
+  AM-1…AM-4 are preserved verbatim. **R13 single-instance / process-local is
+  unchanged.** The **M3.2 ↔ P3-M4 boundary is unchanged**. The aggregation rule
+  (R59-3), the registry key and outcome lattice (R60-1), the unbounded
+  overlap bound (R60-2), R61-1's race **conclusion**, R61-2
+  merge-if-present / drop-if-absent retirement, the registration rule, the
+  cleanup rules, and the lock order are **unchanged in substance**; only the
+  notification-future lifecycle wording is corrected.
+- Recorded as an **in-revision reconciliation** ("Round 62 corrections,
+  2026-12-19") within ADR-0005 rev. 5, multiplayer.md rev. 11, and roadmap
+  rev. 11 — following the Round 50/56/57/58/59/60/61 precedent. **No revision
+  bumps.**
+- Rationale for not requiring a new owner decision: *how* a `Notified` future
+  is created, pinned, enabled, awaited, and released was never an owner
+  decision — it was a Round 61 *contract detail* recorded in plan §3.3/§7.2/§9.2
+  and ADR-0005 §13. The owner decision surface (OD-1, AM-1…AM-4, D-1…D-12) is
+  untouched.
+
+### 58.2 Defect — the Round 61 notification example was not valid (R62-1)
+
+- **Gap.** The Round 61 protocol had the right **ordering objective** (create the
+  waiter before the read, re-read after every wake-up) but its normative Rust
+  example and its description of `tokio::sync::Notify` were wrong:
+  - `waiter` was **not pinned**, yet `waiter.as_mut().enable()` requires
+    `Pin<&mut Notified>` — `Notified` is **`!Unpin`**.
+  - `waiter.await` **consumes** the future, and the same future was then used
+    again on the next iteration **without reset or recreation**.
+  - A completed `Notified` future is **fused**: later polls return `Ready`
+    immediately, so a reused future would spin instead of waiting.
+  - The document claimed a `Notified` future is "**not registered** until polled
+    or `Notified::enable()` is called" and that `disable()` unregisters it. Both
+    are wrong for `notify_waiters()`.
+- **Verified semantics (Tokio 1.54.2, pinned in `Cargo.lock`; IC-5 discharged):**
+  - `changed.notified()` **creates** the `Notified` future. Tokio guarantees it
+    receives every `notify_waiters()` call made **after creation**, even before
+    the future is polled or enabled.
+  - `Notified::enable(self: Pin<&mut Self>) -> bool` registers the future for
+    **`notify_one()` only**, is optional, and has **no effect** on
+    `notify_waiters()` wake-ups.
+  - `Notified` is **`!Unpin`**; it must be pinned before `enable()` or polling.
+  - A completed `Notified` future is **fused**.
+  - **`Notified::disable()` does not exist** — unregistration happens on
+    **drop**.
+- **Consequence if left unfixed.** The example would not compile (`enable()` on
+  an unpinned `!Unpin` future), and the loop would either not compile or spin on
+  a fused future. The guarantee that a terminal transition is never missed would
+  be asserted on an invalid mechanism.
+
+### 58.3 Approaches evaluated
+
+- **(A) Pin the future once and reset it with `Pin::set` between iterations** —
+  valid: `pinned.set(changed.notified())` re-creates the inner future. Kept as
+  an allowed alternative, but the per-iteration fresh future is simpler and has
+  no reset-ordering trap.
+- **(B) Create a fresh pinned future on every iteration (selected)** — matches
+  the candidate shape in the Round 62 brief, compiles against Tokio 1.54.2, and
+  closes the race: creation happens before the read, so any notify after
+  creation is received.
+- **(C) Replace `Notify` with a `watch` generation counter** — equivalent but
+  adds a reactive field, a per-read comparison, and a new invariant. **Not
+  adopted** (already rejected in Round 61).
+- **(D) Keep `enable()` as mandatory** — rejected as a *requirement*: it is not
+  needed for `notify_waiters()`. Retained as an **optional** call when the
+  notification strategy also uses `notify_one()`.
+
+### 58.4 R62-1 — the corrected Tokio 1.54.2 contract
+
+- `changed.notified()` **creates** the future; registration for
+  `notify_waiters()` happens **at creation**.
+- `Notified::enable()` requires `Pin<&mut Notified>`, registers for
+  `notify_one()` only, and is **optional** for `notify_waiters()`.
+- A completed future is **fused** — never reused as a new wait.
+- There is **no `disable()`**; dropping the future unregisters the waiter.
+- **The no-lost-wakeup guarantee is not weakened**: Round 61's ordering
+  objective is preserved, only the mechanism description is corrected.
+
+### 58.5 R62-2 — the protocol renamed "enable-before-read" → "create-before-read"
+
+```rust
+loop {
+    let notified = changed.notified();   // (1) CREATE before the read
+    tokio::pin!(notified);               // (2) pin: Notified is !Unpin
+    notified.as_mut().enable();          // (3) optional; notify_one() only
+
+    let outcomes = read_pair_aggregates();   // (4) authoritative read, no lock held
+
+    if all_terminal(&outcomes) {
+        break;                               // (5) drop unregisters this waiter
+    }
+
+    notified.as_mut().await;                 // (6) fresh future each iteration
+}
+```
+
+Normative rules, recorded in plan §3.1/§3.3/§7.2/§9.2 and ADR-0005 §13:
+
+1. **Create** the `Notified` (and `tokio::pin!` it) **before** the aggregate read
+   on **every** iteration.
+2. `enable()` is retained only when the notification strategy also uses
+   `notify_one()`; it is **not required** for `notify_waiters()`.
+3. **Re-read the authoritative aggregate after every wake-up** — the notify is an
+   **edge hint**, the aggregate is the **authoritative state**; a spurious wake
+   is harmless.
+4. Use a **fresh future per iteration** (or explicitly reset the pinned future);
+   never poll a completed future as if it were a new wait.
+5. `notify_waiters()` is **required**; `notify_one()` is **rejected** — one
+   stored permit cannot serve N barrier waiters.
+6. **No registry mutex or other lock is held across the create, the read, or the
+   await.**
+7. **Cancellation is safe:** dropping the `Notified` unregisters the waiter
+   (there is no `disable()`); a notify issued with no created waiter is **not
+   lost information**, because the barrier re-reads on entry and after every
+   wake.
+
+Why the race is closed:
+
+- A notification **before the aggregate read** is harmless — the read already
+  observes the terminal state, so the iteration breaks without awaiting.
+- A notification **between the read and the await** is **received**, because the
+  future was created before the read and Tokio guarantees post-creation
+  `notify_waiters()` delivery.
+- The **next iteration cannot reuse a completed future**, because it is fused;
+  a fresh future is created before the next read.
+
+### 58.6 R62-3 — test-wording corrections and new implementation-level tests
+
+- The Round 61 R61-3 item (2) is rewritten from "notify before waiter
+  registration" to "**notification after future creation but before the
+  aggregate read**"; the plan §14 rows that said "registers via `enable()`" and
+  "`disable()`" are rewritten (a `Notified` created **before** the read drops its
+  future; one created **after** the notify captures the post-notify counter, so
+  the barrier reads `Written` and proceeds).
+- **Ten planned-not-executed implementation-level tests** added to plan §14
+  (normative; **not** claimed as executed):
+  1. Notification after future creation but before the aggregate read.
+  2. Notification after the aggregate read but before the await.
+  3. Multiple waiters awakened by one `notify_waiters()` call.
+  4. A wake-up followed by a second wait using a fresh future.
+  5. A spurious or unrelated wake-up while the aggregate remains `Pending`.
+  6. A terminal aggregate discovered on the next read without awaiting.
+  7. Cancellation while the waiter is enabled or awaiting.
+  8. No repeated polling of a completed `Notified` future.
+  9. No lock held across the await.
+  10. No IC-9 timeout when the aggregate becomes terminal and the notification
+      is delivered.
+
+### 58.7 Files changed
+
+- `docs/architecture/plans/p3-m3.2-postgres-outbox.md` — header (Round 62
+  corrections paragraph); **§2.10** (new, Round 62 recording conventions); §3.1
+  step 6 (create-before-read); §3.3 rule 4 and rule 7; **§3.3 "Notification
+  protocol" rewritten** with the verified Tokio 1.54.2 semantics, the
+  create-before-read example, and seven normative rules; summary barrier bullet;
+  §8.3a case 11; §9.2; §14 (R61-3 rows 1–2 corrected; **new "R62-3
+  implementation-level barrier tests"** table); §16 (R61-1 bullet corrected, IC-5
+  discharged, no new IC); rejected-alternatives bullet.
+- `docs/architecture/decisions/0005-persistence.md` — status block + Date (Round
+  62 note, within rev. 5); §13 dispatcher step 6; §13 registry rule 4; §13
+  **Round 61 corrections block** with the corrected R61-1 Rust snippet and rules;
+  revision-history **Round 61 R61-1 sub-bullet rewritten** and **new Round 62
+  corrections entry**.
+- `docs/architecture/multiplayer.md` — header + Date (Round 62 note, within
+  rev. 11); §6.4 (Barrier read bullet rewritten); §7.3d (create-before-read);
+  §7.4 (invariant row); revision history (**Round 61 R61-1 bullet corrected,
+  R61-3 item (2) corrected, new Round 62 entry**).
+- `docs/architecture/implementation-roadmap.md` — P3-M3 status block (Round 62
+  paragraph); **Gate (Round 62)**; M3.2 scope additions (create-before-read wait
+  loop, ten R62-3 tests); the Round 61 gate text corrected; revision-history row.
+
+### 58.8 Verification performed
+
+- Tokio **1.54.2** confirmed pinned in `Cargo.lock`; the `Notified` contract was
+  verified against the crate **source** (`src/sync/notify.rs`): `!Unpin`,
+  `notified()`, `notify_one()`, `notify_waiters()`, `impl Notified`, `enable()`,
+  the `Future` impl, and the `Drop` impl. **No `disable()` method exists.**
+- The candidate loop shape was compiled against `tokio = "=1.54.2"` in a
+  scratch crate and confirmed compile-valid, including `tokio::pin!` + `as_mut()`
+  and the `Pin::set` reset alternative. Both shapes were also **executed**: a
+  `notify_waiters()` issued after the barrier reached its `await` wakes it, the
+  re-read observes the terminal aggregate, and the barrier returns **without**
+  hitting the wait bound. This is the mechanism check behind discharging the
+  barrier IC-5 step; it is **not** a claim that any P3-M3.2 test suite ran.
+- Consistency greps over the five touched files for `enable-before-read`,
+  `disable()`, `not registered`, `registers via enable()`, and
+  "register before". Remaining hits are historical Round 61 text quoted and then
+  explicitly marked **withdrawn/corrected**, plus unrelated "not registered"
+  uses referring to connection registration rather than `Notified` registration.
+- Confirmation that **no owner decision text changed**: OD-1, AM-1…AM-4, and
+  D-1…D-12 verified unchanged; R13 process-local limitation preserved; the
+  **M3.2 ↔ P3-M4 boundary unchanged**.
+- Confirmation that no schema, database, dependency, protobuf, or runtime change
+  was made; the three-operation channel interface, the lock order, and the
+  barrier interface are unchanged.
+
+### 58.9 Remaining open items
+
+- **IC-1…IC-14** remain open (unchanged from Rounds 56–61). **No new IC is
+  introduced** by R62-1/R62-2/R62-3. The Round 61 IC-5 verification step for the
+  barrier protocol is **discharged** by this round (Tokio 1.54.2 verified);
+  IC-9 still bounds the barrier wait and its existing condition ("the barrier
+  must not hold `L_game` across the wait") is preserved.
+- The ten R62-3 implementation-level tests are **planned, not executed** — they
+  become acceptance criteria only when P3-M3.2 implementation is authorized.
+- Multi-instance safety remains a **P4 limitation** (R13); no owner decision on
+  it is made or pre-committed here.
+
+**Round 62 complete. Documentation only, recorded within rev. 11 / rev. 5 with
 no revision bump and no owner decision changed. No implementation was
 performed. P3-M3.2 implementation remains unauthorized pending the owner's
 review and approval of the corrected contract and implementation plan.**
