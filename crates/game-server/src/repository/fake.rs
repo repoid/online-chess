@@ -58,7 +58,7 @@ use uuid::Uuid;
 use crate::registry::CommandAck;
 use crate::{conv, error as err, tokens};
 
-use super::transition::{ack_version, apply, ids_of};
+use super::transition::{ack_version, apply, ids_of, Applied};
 use super::{CommitResult, CreateGameRequest, CreatedGame, GameRepository, RepoError, Transition};
 
 /// One `game_commands` row (§7.3), in-memory form.
@@ -298,7 +298,10 @@ impl FakeGameRepository {
             return Err(RepoError::Rejected(err::game_not_found()));
         };
         let now = self.now();
-        let ack = apply(&mut record, actor, &command, &now)?;
+        // The fake persists no notification intent and no snapshot: it
+        // exercises the §8.2 pipeline and the type contract only, so it
+        // keeps just the ack (§5.1 outbox rows are adapter work).
+        let Applied { ack, .. } = apply(&mut record, actor, &command, &now)?;
         // D-6 defensive invariant: the ack's version always equals the
         // persisted resulting_version.
         if ack_version(&ack) != record.version {

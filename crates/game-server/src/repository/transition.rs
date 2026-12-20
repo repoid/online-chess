@@ -3,11 +3,14 @@
 //!
 //! [apply] runs the candidate-transition computation (§8.2 step 10)
 //! against the locked record — the same ordering, the same subcodes, the
-//! same accepted-no-op semantics as the registry's mutating pipeline. It
-//! performs no I/O and takes no locks: the adapter owns the transaction
-//! boundary (§14A D-9), calling [apply] under its row lock and persisting
-//! the returned ack atomically with the transition, move rows, command
-//! record, and notification intent.
+//! same accepted-no-op semantics as the registry's mutating pipeline — and
+//! returns an [Applied]: the ack to return, the event envelope to persist
+//! as notification intent (§4.4/§5.1), and whether the post-transition
+//! state is terminal, which additionally persists a snapshot at the same
+//! version (§5.1 step 11, AM-1). It performs no I/O and takes no locks: the
+//! adapter owns the transaction boundary (§14A D-9), calling [apply] under
+//! its row lock and persisting the returned data atomically with the
+//! transition, move rows, command record, and notification intent.
 //!
 //! [ack_version] reports the version an ack carries (§4.4) and [ids_of]
 //! extracts `(game_id, command_id)` from the mutating commands; both are
@@ -16,14 +19,45 @@
 
 use chess_core::{ChessGame, ChessMove, DrawClaimEvaluation, DrawClaimRule};
 use chess_models::{
-    Color, Command, CommandId, GameId, GameMove, GameRecord, GameResult, GameVersion,
-    LifecycleState, MoveAcceptance, PendingDrawOffer, PlayerId, PlayerSeat,
+    Color, Command, CommandId, GameEvent, GameEventEnvelope, GameId, GameMove, GameRecord,
+    GameResult, GameVersion, LifecycleState, MoveAcceptance, PendingDrawOffer, PlayerId,
+    PlayerSeat,
 };
 
 use crate::registry::CommandAck;
 use crate::{conv, error as err, tokens};
 
 use super::RepoError;
+
+/// The result of a successful transition (§8.2 step 10). Mirrors the
+/// registry's internal `Applied`: the ack to return, the event envelope to
+/// persist as notification intent (§4.4/§5.1), and whether the
+/// post-transition state is terminal — in which case the adapter additionally
+/// persists a snapshot at the same version (§5.1 step 11, AM-1).
+///
+/// `event` is `None` exactly for a failed draw claim: a processed command
+/// with a negative evaluation (§5.6) carries no transition, no version bump,
+/// and therefore no notification intent.
+pub(crate) struct Applied {
+    pub ack: CommandAck,
+    pub event: Option<GameEventEnvelope>,
+    pub finished: bool,
+}
+
+/// Build the [Applied] for a successful transition: the ack, the event
+/// envelope stamped with the *post-transition* `game_id` and `version`
+/// (§4.4), and whether the game is now terminal (§5.1 step 11).
+fn accepted(record: &GameRecord, ack: CommandAck, event: GameEvent) -> Applied {
+    Applied {
+        ack,
+        event: Some(GameEventEnvelope {
+            game_id: record.game_id,
+            version: record.version,
+            event,
+        }),
+        finished: record.lifecycle_state == LifecycleState::Finished,
+    }
+}
 
 /// Steps 4–8 of §8.2 against the locked record, mirroring
 /// [GameRegistry](crate::GameRegistry)::apply_mutating exactly: the
@@ -33,7 +67,7 @@ pub(crate) fn apply(
     actor: PlayerId,
     command: &Command,
     now: &str,
-) -> Result<CommandAck, RepoError> {
+) -> Result<Applied, RepoError> {
     match command {
         Command::JoinGame { .. } => apply_join(record, actor, command, now),
         Command::RespondDrawOffer { .. } => apply_respond_draw_offer(record, actor, command, now),
@@ -63,7 +97,7 @@ fn apply_join(
     actor: PlayerId,
     command: &Command,
     now: &str,
-) -> Result<CommandAck, RepoError> {
+) -> Result<Applied, RepoError> {
     let Command::JoinGame {
         invitation_token,
         command_id,
@@ -99,10 +133,17 @@ fn apply_join(
     });
     record.lifecycle_state = LifecycleState::Ready;
     bump(record, now);
-    Ok(CommandAck::CommandAccepted {
-        command_id: *command_id,
-        version: record.version,
-    })
+    Ok(accepted(
+        record,
+        CommandAck::CommandAccepted {
+            command_id: *command_id,
+            version: record.version,
+        },
+        GameEvent::GameJoined {
+            player_id: actor,
+            color,
+        },
+    ))
 }
 
 /// §5.5 RespondDrawOffer — gated on a pending offer whose offerer is the
@@ -112,7 +153,7 @@ fn apply_respond_draw_offer(
     actor: PlayerId,
     command: &Command,
     now: &str,
-) -> Result<CommandAck, RepoError> {
+) -> Result<Applied, RepoError> {
     let Command::RespondDrawOffer {
         command_id,
         expected_version,
@@ -142,10 +183,14 @@ fn apply_respond_draw_offer(
         record.result = Some(GameResult::Draw);
         record.finished_at = Some(now.to_string());
     }
-    Ok(CommandAck::CommandAccepted {
-        command_id: *command_id,
-        version: record.version,
-    })
+    Ok(accepted(
+        record,
+        CommandAck::CommandAccepted {
+            command_id: *command_id,
+            version: record.version,
+        },
+        GameEvent::DrawOfferResponded { accepted: *accept },
+    ))
 }
 
 /// §5.5 CancelDrawOffer — the offerer withdraws their own pending offer.
@@ -154,7 +199,7 @@ fn apply_cancel_draw_offer(
     actor: PlayerId,
     command: &Command,
     now: &str,
-) -> Result<CommandAck, RepoError> {
+) -> Result<Applied, RepoError> {
     let Command::CancelDrawOffer {
         command_id,
         expected_version,
@@ -178,10 +223,16 @@ fn apply_cancel_draw_offer(
     // transaction as the version bump.
     record.pending_draw_offer = None;
     bump(record, now);
-    Ok(CommandAck::CommandAccepted {
-        command_id: *command_id,
-        version: record.version,
-    })
+    Ok(accepted(
+        record,
+        CommandAck::CommandAccepted {
+            command_id: *command_id,
+            version: record.version,
+        },
+        GameEvent::DrawOfferCancelled {
+            offerer_player_id: actor,
+        },
+    ))
 }
 
 /// Steps 6–8 for the seat-holding commands — mirrors the registry's
@@ -192,7 +243,7 @@ fn apply_seated(
     color: Color,
     command: &Command,
     now: &str,
-) -> Result<CommandAck, RepoError> {
+) -> Result<Applied, RepoError> {
     match command {
         Command::StartGame {
             command_id,
@@ -209,10 +260,14 @@ fn apply_seated(
             check_version(record, *expected_version)?;
             record.lifecycle_state = LifecycleState::Active;
             bump(record, now);
-            Ok(CommandAck::CommandAccepted {
-                command_id: *command_id,
-                version: record.version,
-            })
+            Ok(accepted(
+                record,
+                CommandAck::CommandAccepted {
+                    command_id: *command_id,
+                    version: record.version,
+                },
+                GameEvent::GameStarted,
+            ))
         }
         Command::MakeMove {
             command_id,
@@ -264,7 +319,14 @@ fn apply_seated(
                 san,
                 fen,
             };
-            Ok(CommandAck::MoveAccepted(acceptance))
+            // §4.4: a terminal move still publishes MoveApplied; the caller
+            // additionally persists the post-transition snapshot at the
+            // same version.
+            Ok(accepted(
+                record,
+                CommandAck::MoveAccepted(acceptance.clone()),
+                GameEvent::MoveApplied(acceptance),
+            ))
         }
         Command::ClaimDraw {
             command_id,
@@ -289,23 +351,32 @@ fn apply_seated(
                     record.result = Some(GameResult::Draw);
                     record.finished_at = Some(now.to_string());
                     bump(record, now);
-                    Ok(CommandAck::DrawClaimResult {
-                        command_id: *command_id,
-                        version: record.version,
-                        granted: true,
-                        reason: draw_reason(rule_core).to_string(),
-                    })
+                    Ok(accepted(
+                        record,
+                        CommandAck::DrawClaimResult {
+                            command_id: *command_id,
+                            version: record.version,
+                            granted: true,
+                            reason: draw_reason(rule_core).to_string(),
+                        },
+                        GameEvent::DrawClaimGranted { rule: *rule },
+                    ))
                 }
                 // §5.6: a failed or inadmissible claim is a processed
                 // command with a negative evaluation — recorded and
-                // acked, but no transition, no version bump (D-6: the
-                // recorded resulting_version is the unchanged version).
+                // acked, but no transition, no version bump, no event
+                // (D-6: the recorded resulting_version is the unchanged
+                // version; the outbox carries no row for it).
                 DrawClaimEvaluation::FailedCurrentPosition { .. }
-                | DrawClaimEvaluation::Inadmissible { .. } => Ok(CommandAck::DrawClaimResult {
-                    command_id: *command_id,
-                    version: record.version,
-                    granted: false,
-                    reason: "not_claimable".to_string(),
+                | DrawClaimEvaluation::Inadmissible { .. } => Ok(Applied {
+                    ack: CommandAck::DrawClaimResult {
+                        command_id: *command_id,
+                        version: record.version,
+                        granted: false,
+                        reason: "not_claimable".to_string(),
+                    },
+                    event: None,
+                    finished: false,
                 }),
                 // Unreachable: the server never claims with an intended move.
                 DrawClaimEvaluation::FailedIntendedMoveLegal { .. } => {
@@ -333,10 +404,16 @@ fn apply_seated(
             // invariant at the single write point).
             set_pending_offer(record, actor, record.version)?;
             bump(record, now);
-            Ok(CommandAck::CommandAccepted {
-                command_id: *command_id,
-                version: record.version,
-            })
+            Ok(accepted(
+                record,
+                CommandAck::CommandAccepted {
+                    command_id: *command_id,
+                    version: record.version,
+                },
+                GameEvent::DrawOffered {
+                    offerer_player_id: actor,
+                },
+            ))
         }
         Command::Resign {
             command_id,
@@ -357,10 +434,17 @@ fn apply_seated(
             // the same transaction as the version bump.
             record.pending_draw_offer = None;
             bump(record, now);
-            Ok(CommandAck::CommandAccepted {
-                command_id: *command_id,
-                version: record.version,
-            })
+            Ok(accepted(
+                record,
+                CommandAck::CommandAccepted {
+                    command_id: *command_id,
+                    version: record.version,
+                },
+                GameEvent::GameResigned {
+                    resigned_by: actor,
+                    result,
+                },
+            ))
         }
         Command::CancelGame {
             command_id,
@@ -374,10 +458,16 @@ fn apply_seated(
             record.result = Some(GameResult::Cancelled);
             record.finished_at = Some(now.to_string());
             bump(record, now);
-            Ok(CommandAck::CommandAccepted {
-                command_id: *command_id,
-                version: record.version,
-            })
+            Ok(accepted(
+                record,
+                CommandAck::CommandAccepted {
+                    command_id: *command_id,
+                    version: record.version,
+                },
+                GameEvent::GameCancelled {
+                    cancelled_by: actor,
+                },
+            ))
         }
         _ => Err(RepoError::Rejected(err::internal())),
     }
