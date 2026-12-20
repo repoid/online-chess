@@ -284,5 +284,7 @@ pub trait GameRepository: Send + Sync {
     ) -> impl std::future::Future<Output = Result<CommitResult, RepoError>> + Send;
 }
 
+pub(crate) mod transition;
+
 #[cfg(test)]
 mod fake;
