@@ -46,13 +46,28 @@
    **implementation-level** test list (R62-3). The R61-1 race conclusion and the
    R61-2 retirement rule are **preserved**; no revision bump, no owner decision
    changed)
+   **Round 63 corrections recorded within rev. 5 on 2026-12-19** — the
+   completion barrier's **wait condition** is corrected: it is
+   **"any aggregate is non-terminal (`Pending` or `Failed`)"** (`N ≠ ∅`), not
+   "the aggregate is `Pending`". A `Failed` aggregate is non-terminal
+   (R56-1), so a barrier that stopped awaiting on it would abandon the row
+   before an **overlapping retry** could merge `Written` into the same entry.
+   §13 now defines the four-state barrier machine (satisfied / waiting on
+   `Pending` / waiting on `Failed` / wait bound exceeded) and states the mark
+   predicate as a **single** condition (`N = ∅`) instead of "every terminal
+   **and** none `Failed`". Registration over an existing `Failed` entry is a
+   **no-op** — never reset to `Pending` (distinct from the `record` path,
+   R61-2). The outcome lattice, R59-3 aggregation, R60-1 ownership, R60-2,
+   R61-1/R61-2 and the R62 create-before-read protocol are **unchanged**; only
+   the predicate that decides when the barrier stops waiting is corrected.
+   No revision bump, no owner decision changed, no new IC.
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15; rev. 4:
   2026-12-16; rev. 5: 2026-12-19; Round 56 corrections within rev. 5:
   2026-12-19; Round 57 corrections within rev. 5: 2026-12-19; Round 58
   corrections within rev. 5: 2026-12-19; Round 59 corrections within rev. 5:
   2026-12-19; Round 60 corrections within rev. 5: 2026-12-19; Round 61
   corrections within rev. 5: 2026-12-19; Round 62 corrections within rev. 5:
-  2026-12-19)
+  2026-12-19; Round 63 corrections within rev. 5: 2026-12-19)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
@@ -953,15 +968,21 @@ enqueue **precede** the mark. The correct protocol is:
   6. await per-connection completions with **no lock held**, reading the pair
      aggregate for every captured `c ∈ E` from the `PairCompletionRegistry`
      (R60-1, rule 4 — an absent entry is terminal) and waiting on the registry's
-     `changed` notify while any aggregate is `Pending`, using the
-     **create-before-read** protocol (R61-1, corrected by R62-1/R62-2): create a
-     `Notified` waiter **before** the read (creation registers it for
-     `notify_waiters()`; `enable()` is optional), `await` only while an aggregate
-     is `Pending`, use a **fresh** future each iteration, and **re-read after
-     every wake-up** — the notify is an **edge hint**, the aggregate the
-     **authoritative state**; `notify_waiters()` is **required** and
-     `notify_one()` is **rejected** (one stored permit cannot serve N barrier
-     waiters). No lock is held across the create, the read, or the `await`.
+     `changed` notify while **any aggregate is non-terminal (`Pending` or
+     `Failed`, R63 — the wait condition is `N ≠ ∅`, §7.2 of the plan)**, using
+     the **create-before-read** protocol (R61-1, corrected by R62-1/R62-2):
+     create a `Notified` waiter **before** the read (creation registers it for
+     `notify_waiters()`; `enable()` is optional), `await` only while **some
+     aggregate is still non-terminal**, use a **fresh** future each iteration,
+     and **re-read after every wake-up** — the notify is an **edge hint**, the
+     aggregate the **authoritative state**; `notify_waiters()` is **required**
+     and `notify_one()` is **rejected** (one stored permit cannot serve N barrier
+     waiters). No lock is held across the create, the read, or the `await`. A
+     `Failed` aggregate therefore does **not** end the wait (R63-1): the barrier
+     stays in state 3 and waits, bounded by IC-9, for an overlapping attempt's
+     `record` to merge `Written`/`Disconnected` into the same entry. On IC-9
+     expiry the worker aborts **without marking** and the row stays undispatched
+     and reclaimable.
  7. `mark dispatched`, fenced on the token, followed by cleanup rule 6(a) —
     remove that row's registry entries for all connections under `L_game` and
     notify.
@@ -986,11 +1007,15 @@ enqueue itself. Crash windows are therefore: intent committed but unclaimed
 (undispatched, reclaimable after lease expiry) and enqueued but unmarked
 (re-claimed, re-enqueued, duplicate delivery tolerated).
 
-**Completion boundary (normative; M3.2 ↔ P3-M4).** A row is `dispatched` only
-when **every** eligible physical connection has reported a **terminal**
-completion — `Written` or `Disconnected` — **and none has reported a
-retryable `Failed` completion**, and never merely because an in-memory
-connection queue accepted the message.
+**Completion boundary (normative; M3.2 ↔ P3-M4; predicate collapsed by R63-2).**
+A row is `dispatched` only when **every** eligible physical connection has
+reported a **terminal** completion — `Written` or `Disconnected` — **and none has
+reported a retryable `Failed` completion**, and never merely because an
+in-memory connection queue accepted the message. Under the lattice
+`Pending < Failed < Disconnected < Written` the two clauses are **the same**
+condition: `Failed` is non-terminal, so "every `c ∈ E` terminal" is exactly
+"`N = ∅`" and already excludes `Failed`. The Round 56 phrasing is retained above
+as historical text; **R63-2** reduces it to one predicate.
 
 The eligible set is **recomputed under the per-game lock at dispatch** as
 `E = { c : c registered AND W_c < V }`, and is a **fixed set captured at that
@@ -1135,14 +1160,17 @@ change, and no fourth public channel operation** are added.
     < Written`** and keeps the **max**, monotonically. Recording is therefore
     **order-independent (commutative)**, a stale `Failed` never lowers a peer's
     `Written`, and the aggregate the barrier reads equals the R59-3 rule exactly.
- 4. **Barrier read (R61-1 corrected; R62-1/R62-2).** The barrier performs a short
-     mutex read of the aggregate for every captured `c ∈ E`, holds **no other
-     lock**, and — while any aggregate is `Pending` — waits on `changed` with no
-     lock held (bounded by IC-9) using the **create-before-read** protocol:
-     create a `Notified` waiter **before** the read (creation registers it for
-     `notify_waiters()`; `enable()` is optional), `await` it only while the
-     aggregate is still `Pending`, use a **fresh** future each iteration, and
-     **re-read after every wake-up**. An **absent entry is terminal**:
+ 4. **Barrier read (R61-1 corrected; R62-1/R62-2; wait predicate corrected by
+     R63).** The barrier performs a short mutex read of the aggregate for every
+     captured `c ∈ E`, holds **no other lock**, and — while **any aggregate is
+     non-terminal (`Pending` or `Failed`, i.e. `N ≠ ∅`)** — waits on `changed`
+     with no lock held (bounded by IC-9) using the **create-before-read**
+     protocol: create a `Notified` waiter **before** the read (creation registers
+     it for `notify_waiters()`; `enable()` is optional), `await` it only while
+     **some aggregate is still non-terminal**, use a **fresh** future each
+     iteration, and **re-read after every wake-up**. It marks **only** when
+     `N = ∅`; a `Failed` aggregate leaves it waiting in state 3 for an
+     overlapping attempt's merge (R63-1). An **absent entry is terminal**:
      unregistered ⇒ `Disconnected` (R58-2); registered ⇒ a peer already marked
      the row, so cleanup (a) ran. The combination "absent + registered + row
      undispatched" **never arises** (an invariant asserted in tests, not handled
@@ -1226,13 +1254,22 @@ OD-1 and AM-1…AM-4 are preserved verbatim.
       tokio::pin!(notified);
       // Optional: notified.as_mut().enable();  // registers for notify_one() only.
       let outcomes = /* short mutex read per c in E, no lock held */;
-      if all_terminal(&outcomes) {    // (2) apply the barrier rule to the aggregate
+      // (2) break iff N = empty: every c in E is Written or Disconnected.
+      //     Non-terminal means Pending OR Failed (R63-1); the predicate is one
+      //     condition, not two (R63-2), because Failed is non-terminal.
+      if outcomes.iter().all(|o| matches!(o, Written | Disconnected)) {
           break;                      // (3) drop unregisters (no disable() exists)
       }
       notified.as_mut().await;        // (4) wakes on the next record/cleanup notify
       // (5) fresh future next iteration — a completed Notified is fused.
+      // (6) IC-9 bounds BOTH waiting states (Pending and Failed).
   }
   ```
+
+  *(R63-1/R63-2: the loop body and the create-before-read ordering are unchanged
+  from R62-2. Only the break predicate is spelled out, and the wait condition it
+  guards is `N ≠ ∅` — **not** "the aggregate is `Pending`". See plan §7.2,
+  "Barrier state machine (normative, R63)".)*
 
   Normative rules: **(1)** create the `Notified` before the read, because
   `notify_waiters()` delivery is determined by the counter captured at creation
@@ -1843,7 +1880,9 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
     **creation** of its `Notified` is therefore **lost**, and the barrier blocks
     until IC-9. The barrier uses an **create-before-read** protocol: create the
     `Notified` **before** the aggregate read (creation registers it for
-    `notify_waiters()`), `await` it only while the aggregate is still `Pending`,
+    `notify_waiters()`), `await` it only while the aggregate is still `Pending`
+    *(superseded by R63-1: the wait predicate is `N ≠ ∅` — any aggregate
+    non-terminal, `Pending` **or** `Failed`);
     use a **fresh** future each iteration, and **re-read after every wake-up** —
     the notify is an **edge hint** and the aggregate is the **authoritative state**.
     `notify_waiters()` is **required** and `notify_one()` is **rejected** (one
@@ -1960,3 +1999,49 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
    interface, the IC-9 wait bound, and the no-lock-across-await rule are
    unchanged. No code, migration, dependency, protobuf, schema, or CI change;
    **no implementation authorized**. Recorded in review-notes round 62 (§58).
+ - **Round 63 corrections (2026-12-19 — documentation only, *within* rev. 5;
+   no revision bump; no owner decision changed).** The completion barrier's
+   **wait condition** was stated inconsistently with the Round 56 rule that
+   `Failed` is **non-terminal**. Several descriptions said the barrier awaits
+   "only while the aggregate is still `Pending`"; under that wording a barrier
+   observing `Failed` would **exit the loop** with a non-satisfied state and
+   abandon the row **before an overlapping retry** could merge `Written` into the
+   same entry. Reconciled across §13 above, `multiplayer.md` rev. 11, the
+   roadmap P3-M3.2 gate, and `docs/architecture/plans/p3-m3.2-postgres-outbox.md`:
+   - **R63-1 — barrier wait predicate.** The wait condition is **"any aggregate
+     is non-terminal (`Pending` or `Failed`)"**, i.e. `N = {c ∈ E : A(c) ∈
+     {Pending, Failed}}` is non-empty (`N ≠ ∅`) — **not** "the aggregate is
+     `Pending`". §13 now defines four mutually exclusive states: **(1)
+     satisfied** (`E` empty, or `N = ∅`) ⇒ attempt the fenced mark; **(2)
+     waiting on `Pending`** ⇒ do not mark, keep waiting, bounded by IC-9;
+     **(3) waiting on `Failed`** ⇒ do not mark, **keep waiting**, bounded by
+     IC-9, for an overlapping attempt's `record` to merge
+     `Written`/`Disconnected` into the **same** entry (lattice max), which moves
+     that connection from `N` to `T` and notifies `changed`; **(4) wait bound
+     exceeded (IC-9)** ⇒ `resolve_all(Failed)` on queued handles, then abort the
+     cycle **without marking** — the row stays undispatched and reclaimable, and
+     **no `Failed` aggregate is treated as a successful terminal completion**.
+   - **R63-2 — one predicate, not two.** "Every eligible connection terminal
+     (`Written`/`Disconnected`)" and "none has reported a retryable `Failed`"
+     are the **same** condition under the lattice
+     `Pending < Failed < Disconnected < Written`: `Failed` is non-terminal, so
+     `N = ∅` already excludes it. The "Completion boundary" paragraph below is
+     restated as a single predicate. The Round 56 phrasing is retained as
+     historical text.
+   - **R63-3 — no `Failed → Pending` reset.** Registration over an existing
+     entry is a **no-op** (rule 1): over `Failed` it leaves `Failed`; over a
+     terminal outcome it preserves it. This is **distinct** from the `record`
+     path (R61-2: merge-if-present, drop-if-absent). A retry never erases a
+     prior outcome, and a stale re-registration cannot mask a peer's `Written`.
+   **Preserved:** OD-1 transactional outbox; AM-1…AM-4; R13
+   single-instance/process-local limitation; the outcome lattice and monotone
+   merge (R59-3, R60-1 rules 1–3); R60-1 ownership and key shape; R60-2 unbounded
+   overlap and bound-independent correctness; R61-1 wake-up race conclusion and
+   R61-2 retirement; the R62 **create-before-read** protocol (only its wait
+   **predicate** changes); the existing lock order (`L_game` → registry mutex →
+   channel mutex); and the M3.2 ↔ P3-M4 boundary. **No new IC** is introduced —
+   IC-9 still bounds the barrier wait, its existing condition ("the barrier must
+   not hold `L_game` across the wait") is preserved, and no lock is held across
+   the create, the read, or the `await`. No code, migration, dependency,
+   protobuf, schema, or CI change; **no implementation authorized**. Recorded in
+   review-notes round 63 (§59).
