@@ -15,7 +15,7 @@ CREATE TABLE games (
   invitation_token_encrypted    BYTEA NULL,
   pending_draw_offer_player_id          UUID NULL,
   pending_draw_offer_created_at_version BIGINT NULL,
-  CHECK ((lifecycle_state = 'finished') = (result IS NOT NULL)),
+  CHECK ((lifecycle_state IN ('finished', 'archived')) = (result IS NOT NULL)),
   CHECK ((pending_draw_offer_player_id IS NULL) = (pending_draw_offer_created_at_version IS NULL))
 );
 

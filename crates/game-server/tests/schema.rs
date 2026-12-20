@@ -141,6 +141,96 @@ async fn games_lifecycle_result_check() {
 }
 
 #[tokio::test]
+async fn games_finished_with_result_accepted() {
+    let Some((pool, schema)) = fresh_pool().await else {
+        skip_note();
+        return;
+    };
+
+    sqlx::query(
+        "INSERT INTO games (id, lifecycle_state, initial_fen, created_at, updated_at, invitation_token_hash, result) \
+         VALUES ($1, 'finished', $2, now(), now(), decode(repeat('00', 32), 'hex'), 'draw')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(START_FEN)
+    .execute(&pool)
+    .await
+    .expect("finished with result accepted");
+
+    drop_schema(&pool, &schema).await;
+}
+
+#[tokio::test]
+async fn games_archived_with_result_accepted() {
+    let Some((pool, schema)) = fresh_pool().await else {
+        skip_note();
+        return;
+    };
+
+    sqlx::query(
+        "INSERT INTO games (id, lifecycle_state, initial_fen, created_at, updated_at, invitation_token_hash, result) \
+         VALUES ($1, 'archived', $2, now(), now(), decode(repeat('00', 32), 'hex'), 'white_win')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(START_FEN)
+    .execute(&pool)
+    .await
+    .expect("archived with retained result accepted");
+
+    drop_schema(&pool, &schema).await;
+}
+
+#[tokio::test]
+async fn games_archived_without_result_rejected() {
+    let Some((pool, schema)) = fresh_pool().await else {
+        skip_note();
+        return;
+    };
+
+    let err = sqlx::query(
+        "INSERT INTO games (id, lifecycle_state, initial_fen, created_at, updated_at, invitation_token_hash, result) \
+         VALUES ($1, 'archived', $2, now(), now(), decode(repeat('00', 32), 'hex'), NULL)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(START_FEN)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        sqlstate(&err).as_deref(),
+        Some("23514"),
+        "archived without result must fail"
+    );
+
+    drop_schema(&pool, &schema).await;
+}
+
+#[tokio::test]
+async fn games_non_terminal_with_result_rejected() {
+    let Some((pool, schema)) = fresh_pool().await else {
+        skip_note();
+        return;
+    };
+
+    let err = sqlx::query(
+        "INSERT INTO games (id, lifecycle_state, initial_fen, created_at, updated_at, invitation_token_hash, result) \
+         VALUES ($1, 'active', $2, now(), now(), decode(repeat('00', 32), 'hex'), 'white_win')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(START_FEN)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        sqlstate(&err).as_deref(),
+        Some("23514"),
+        "non-terminal state with result must fail"
+    );
+
+    drop_schema(&pool, &schema).await;
+}
+
+#[tokio::test]
 async fn invitation_token_hash_length_check() {
     let Some((pool, schema)) = fresh_pool().await else {
         skip_note();
