@@ -91,8 +91,10 @@ pub struct GameRecord {
     pub initial_fen: String,
     /// The §7.3 `game_players` rows: one seat per seated player.
     pub seats: Vec<PlayerSeat>,
-    /// §7.3 `games.result`; `None` unless the game is finished (§7.4:
-    /// `Finished ⇔ result IS NOT NULL`).
+    /// §7.3 `games.result`; `None` unless the game is in a terminal lifecycle
+    /// state (§7.4, owner-approved **OD-12**:
+    /// `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL`; archival
+    /// retains the result recorded at `Finished`).
     pub result: Option<GameResult>,
     /// §7.3 `games.result_reason`, when the writer recorded one.
     pub result_reason: Option<String>,

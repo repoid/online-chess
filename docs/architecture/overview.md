@@ -8,7 +8,12 @@
 > (Round 49 persistence amendments, ADR-0005 rev. 4), and in Round 55 to
 > multiplayer.md rev. 11 / roadmap rev. 11 / ADR-0005 rev. 5 (P3-M3.2
 > transactional-outbox contract finalization — **documentation and plan only;
-> P3-M3.2 implementation remains unauthorized**), see §10 approval status)
+> P3-M3.2 implementation remains unauthorized**); and in **Round 65** the
+> **OD-12 lifecycle/result invariant amendment** (`lifecycle_state IN (Finished,
+> Archived) ⇔ result IS NOT NULL`) recorded **within multiplayer.md rev. 11 /
+> ADR-0005 rev. 5 with no revision bump** — **documentation only; no
+> `Finished → Archived` transition is implemented and P3-M3.2 remains
+> unauthorized**), see §10 approval status)
 > Date: 2026-12-13 (rev. 4: 2026-12-14 — records the owner-approved
 > Phase 2 decisions of multiplayer.md §14) · Rust toolchain: 1.100.1 · Dioxus: 0.7.10
 > Companions: [multiplayer.md](multiplayer.md) rev. 11,
@@ -300,8 +305,8 @@ Core concepts (wire shapes live in `chess-protocol`; DTOs in
 | `GameHistory` | **Position history** managed with the game: Zobrist hash per ply over the normalized `RepetitionKey` (placement + side to move + castling availability + en-passant availability only where a legal en-passant capture exists — multiplayer.md §5.6), halfmove clock, move list. *A current board position alone is NOT sufficient* — repetition rules require prior-position hashes |
 | `Move` | Facade move; wire form UCI (+promotion); SAN derived (display only — the durable authoritative move record is UCI, multiplayer.md §7.5) |
 | `version` | **One monotonic per-game `u64`**, starting at 0, +1 per accepted mutating command. The resync anchor, ack watermark, and optimistic-concurrency token (multiplayer.md §6.1; replaces the former three-version scheme) |
-| `LifecycleState` | `WaitingForPlayers` / `Ready` / `Active` / `Finished` / `Archived` — exactly five states; cancellation maps to `Finished` with `result = cancelled` (no separate state) |
-| `GameResult` | `white_win` / `black_win` / `draw` / `cancelled`; invariant `Finished ⇔ result IS NOT NULL` (DB `CHECK`, multiplayer.md §7.4) |
+| `LifecycleState` | `WaitingForPlayers` / `Ready` / `Active` / `Finished` / `Archived` — exactly five states; cancellation maps to `Finished` with `result = cancelled` (no separate state). `Archived` is a **post-finish** transition that **retains** the result recorded at `Finished` (multiplayer.md §14C **OD-12**) |
+| `GameResult` | `white_win` / `black_win` / `draw` / `cancelled` (enum unchanged); invariant `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL` (DB `CHECK`, multiplayer.md §7.4; **OD-12**, multiplayer.md §14C) |
 | `PlayerSeat` | White / Black only, bound to an authenticated `PlayerId`. **No spectators** in the initial release (multiplayer.md §13). Multiple devices per player share one logical subscription `(game_id, player_id)` (§6.4) |
 | `GameRecord` | Persisted game: lifecycle state, `initial_fen`, `current_version`, result, seats, ordered UCI moves, command records (multiplayer.md §7.3) |
 
@@ -510,8 +515,9 @@ Repository traits in `game-server` (`GameRepository` §7.2;
 `UserRepository`/`SessionRepository` arrive with P5); adapters chosen by
 validated config. PostgreSQL: SQLx migrations are the single source of
 truth; §7.4 constraints (unique seats per game, unique
-`(game_id, player_id, command_id)`, ply constraint, `Finished ⇔ result IS
-NOT NULL`); `commit_transition` implements the §8.2 transaction sequence
+`(game_id, player_id, command_id)`, ply constraint, `lifecycle_state IN
+(Finished, Archived) ⇔ result IS NOT NULL` — **OD-12**, multiplayer.md §14C);
+`commit_transition` implements the §8.2 transaction sequence
 **at READ COMMITTED isolation** (idempotency lookup → row lock →
 **post-lock idempotency re-lookup** →
 membership/lifecycle/legality/expected-version checks → candidate transition
@@ -521,7 +527,10 @@ corruption detected on load ⇒ **quarantine with the file preserved
 byte-for-byte** (§7.7). Retention: finished games are retained
 indefinitely — **no automatic archival or deletion**; manual archival only
 later if operational evidence justifies it (owner-approved decision #3,
-2026-12-14, §7.8/§14).
+2026-12-14, §7.8/§14). Archival **retains** the result recorded at `Finished`
+and never creates, clears, or changes a result (**OD-12**, multiplayer.md
+§14C, owner-approved 2026-12-20); no `Finished → Archived` transition is
+implemented.
 
 **Durability guarantee (stated exactly):** a command is acknowledged
 (`CommandAck`) only **after its transaction commits** (§8.2 step 12), and

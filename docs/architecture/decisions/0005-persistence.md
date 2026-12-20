@@ -61,13 +61,26 @@
    R61-1/R61-2 and the R62 create-before-read protocol are **unchanged**; only
    the predicate that decides when the barrier stops waiting is corrected.
    No revision bump, no owner decision changed, no new IC.
+   **Round 65 amendment recorded within rev. 5 on 2026-12-20** — one new
+   owner decision, **OD-12** (`multiplayer.md` §14C): the lifecycle/result
+   invariant becomes `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT
+   NULL`. `Finished` requires a result; the non-terminal states require
+   `result IS NULL`; **archival is a post-finish transition that retains the
+   original result** and never creates, clears, or changes one; the `result`
+   enum is unchanged. Applied in the §8 enforcement-model restatement and the
+   §8 retention section. Recorded **within rev. 5 with no revision bump**,
+   following the Round 56–63 precedent. **OD-1, AM-1…AM-4, D-1…D-12 and §14
+   decisions #1–#7 are preserved verbatim.** Documentation and constraint
+   reconciliation only; **no `Finished → Archived` transition is implemented
+   and no implementation is authorized.**
 - **Date:** 2026-12-08 (rev. 2: 2026-12-13; rev. 3: 2026-12-15; rev. 4:
   2026-12-16; rev. 5: 2026-12-19; Round 56 corrections within rev. 5:
   2026-12-19; Round 57 corrections within rev. 5: 2026-12-19; Round 58
   corrections within rev. 5: 2026-12-19; Round 59 corrections within rev. 5:
   2026-12-19; Round 60 corrections within rev. 5: 2026-12-19; Round 61
-  corrections within rev. 5: 2026-12-19; Round 62 corrections within rev. 5:
-  2026-12-19; Round 63 corrections within rev. 5: 2026-12-19)
+  corrections within rev. 5:   2026-12-19; Round 62 corrections within rev. 5:
+  2026-12-19; Round 63 corrections within rev. 5: 2026-12-19; **Round 65
+  amendment (OD-12) within rev. 5: 2026-12-20**)
 - **Supersedes:** rev. 1 (2026-12-08) — file-first MVP with `events.jsonl`
   append log, `record.json`, `UserRepository`/`SessionRepository`/
   `MatchmakerRepository`, and a Redis ephemeral role.
@@ -396,7 +409,10 @@ dispatched_at IS NULL` are normative in `multiplayer.md` §7.3 (rev. 11), with
 the delivery protocol in §7.3d.
 
 Enforcement model (unchanged from `multiplayer.md` §7.4, restated):
-`Finished ⇔ result` `CHECK`; unique seats; `UNIQUE (game_id, ply)`;
+`lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL` `CHECK`
+(**OD-12**, `multiplayer.md` §14C, owner-approved 2026-12-20 — archival is a
+post-finish transition that **retains** the result recorded at `Finished`);
+unique seats; `UNIQUE (game_id, ply)`;
 compare-and-swap version update (defensive safeguard);
 `UNIQUE (game_id, player_id, command_id)` and `UNIQUE (player_id, command_id)`
 as DB constraints with the §8.4 `23505` rollback-and-retry recovery; history
@@ -630,7 +646,9 @@ canonical SHA-256 digest, consistent with `invitation_token_hash`:
   guarantee** (single-process limitation below).
 - **Corruption handling:** on load, validate the format-version header,
   strict-parse the JSON, and check structural invariants (seat uniqueness,
-  ply uniqueness/contiguity, version consistency, `Finished ⇔ result`).
+  ply uniqueness/contiguity, version consistency, `result` non-`NULL` exactly
+  when the lifecycle is `Finished` or `Archived` — **OD-12**, `multiplayer.md`
+  §14C).
   **Load fails; the file is preserved byte-for-byte; the game is
   quarantined** (no session created); a structured report (game id, path,
   failing check, expected-vs-actual) is logged. Recovery code **never**
@@ -663,7 +681,12 @@ canonical SHA-256 digest, consistent with `invitation_token_hash`:
   automated** in the initial release (owner-approved decision #3,
   2026-12-14 — `multiplayer.md` §7.8/§14: retain finished games
   indefinitely; **no automatic archival or deletion**; manual archival may
-  be considered later only if operational evidence justifies it).
+  be considered later only if operational evidence justifies it). Archival
+  **retains** the result recorded at `Finished` — it never creates, clears, or
+  changes a result (**OD-12**, `multiplayer.md` §14C, owner-approved
+  2026-12-20), so a retained row stays consistent with the §7.4 `CHECK` and
+  with the pruning rule above. **No `Finished → Archived` transition is
+  implemented.**
 - File-adapter `create_requests` index entries are never deleted (same
   indefinite-retention rule); orphan game documents are quarantined, not
   deleted (§7).
@@ -2045,3 +2068,32 @@ SQLSTATE/constraint-name surface) gates the P3-M4 design.
    the create, the read, or the `await`. No code, migration, dependency,
    protobuf, schema, or CI change; **no implementation authorized**. Recorded in
    review-notes round 63 (§59).
+ - **Round 65 amendment (2026-12-20 — documentation only, *within* rev. 5;
+   no revision bump; one new owner decision, OD-12).** The lifecycle/result
+   invariant is **amended** by owner approval: a game holds a non-`NULL` result
+   **exactly when** its lifecycle is `Finished` **or** `Archived` —
+   `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL`
+   (`multiplayer.md` **§14C**). `Finished` requires a result; the non-terminal
+   states (`WaitingForPlayers`, `Ready`, `Active`) require `result IS NULL`;
+   **archival is a post-finish transition that retains the original result** —
+   it never creates, clears, or changes a result; the `result` enum is
+   unchanged (`white_win`, `black_win`, `draw`, `cancelled`). A SQL `CHECK`
+   enforces the relationship and the application transition logic preserves it.
+   - **Applied in place here:** the §8 enforcement-model restatement (the
+     `CHECK` now covers both terminal states) and §8 Retention (archival
+     retains the result recorded at `Finished`); the §7 file-adapter corruption
+     check is restated in the same terms.
+   - **Consistency with delivered code:** the corrected `CHECK` was already
+     committed and pushed in `d8d617c` in `crates/game-server/migrations/
+     0001_init.sql` (line 18), with four real-PostgreSQL tests in
+     `crates/game-server/tests/schema.rs`. This entry reconciles the documents
+     to that delivered constraint; **no migration is rewritten, no second
+     migration is added, and no history is reset, amended, or force-pushed.**
+   **Preserved:** OD-1 (transactional outbox) and AM-1…AM-4 verbatim; D-1…D-12
+   and §14 decisions #1–#7 unchanged; the §13 outbox/barrier contract and the
+   Round 56–63 corrections; owner decision #3 (no automatic archival or
+   deletion, §8 above); the §7.6 pruning rule; the §7 single-process limitation;
+   and the M3.2 ↔ P3-M4 boundary. **No `Finished → Archived` transition is
+   implemented**; no code, dependency, protobuf, or CI change beyond the
+   already-committed migration correction. **No implementation authorized;
+   P3-M3.2 is not claimed complete.** Recorded in review-notes round 65 (§60).

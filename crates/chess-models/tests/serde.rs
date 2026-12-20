@@ -328,9 +328,10 @@ fn game_record_round_trips_through_json() {
 
 #[test]
 fn game_record_finished_variant_round_trips_and_carries_no_token() {
-    // §7.4: Finished ⇔ result IS NOT NULL; the record still carries only
-    // the digest and (here) no encrypted envelope — never a plaintext
-    // token.
+    // §7.4 / OD-12: Finished and Archived both require a result
+    // (lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL); the
+    // record still carries only the digest and (here) no encrypted envelope —
+    // never a plaintext token.
     let mut record = sample_record();
     record.version = GameVersion(12);
     record.lifecycle_state = LifecycleState::Finished;

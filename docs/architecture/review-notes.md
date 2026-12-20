@@ -6523,3 +6523,172 @@ rewritten to match.
 no revision bump and no owner decision changed. No implementation was
 performed. P3-M3.2 implementation remains unauthorized pending the owner's
 review and approval of the corrected contract and implementation plan.**
+
+## 60. Round 65 (2026-12-20) — Owner-approved amendment **OD-12**: lifecycle/result invariant reconciled to `Finished | Archived` (documentation only)
+
+> Numbering convention (carried from §55/§56/§57/§58/§59): §49 = Round 50, §50 =
+> Round 52, §51 = Round 55, §52 = Round 56, §53 = Round 57, §54 = Round 58,
+> §55 = Round 59, §56 = Round 60, §57 = Round 61, §58 = Round 62, §59 = Round 63,
+> **§60 = Round 65**.
+>
+> **Round 64 gap (recorded here for the first time).** Round 64 (2026-12-19,
+> commit `2cefb63` "docs: correct R61-3 test 11 barrier predicate to Round 63
+> (Round 64)") was a **documentation-only correction to
+> `docs/architecture/plans/p3-m3.2-postgres-outbox.md`** (12 insertions,
+> 1 deletion) that **never received a review-notes section** — it is recorded
+> only inside the plan itself. No section number was reserved for it, so this
+> section is **§60 = Round 65**, not Round 64. The gap is documented here and is
+> **not back-filled** with a separate section; the numbering convention is
+> extended above rather than renumbered.
+
+### 60.1 Scope and baseline
+
+- Baseline verified before editing: `HEAD` == `origin/main` ==
+  `d8d617ce87ae880c1581d5777a63f8418bb6e1db` ("P3-M3.2 — M1 Schema Review
+  Correction"), working tree clean (`git status --porcelain`, `git diff`,
+  `git diff --cached`, and `git ls-files --others --exclude-standard` all empty).
+  Branch `main`.
+- **Documentation and constraint reconciliation only.** No new milestone is
+  authorized; **no `Finished → Archived` transition is implemented**; M2 and
+  M4–M9 remain unauthorized and untouched.
+- **One new owner decision: OD-12** (§60.2). **OD-1, AM-1…AM-4, D-1…D-12, and
+  the §14 decisions #1–#7 are preserved verbatim.**
+- Recorded as an **in-revision amendment** ("Round 65 owner-approved amendment
+  (OD-12), 2026-12-20") within multiplayer.md rev. 11 and ADR-0005 rev. 5, with
+  **no revision bump** — following the Round 50/56/57/58/59/60/61/62/63
+  precedent of recording corrections inside an accepted revision.
+- The implementation plan `docs/architecture/plans/p3-m3.2-postgres-outbox.md`
+  **required no change**: a targeted search found no lifecycle/result invariant
+  statement in it (its `lifecycle` matches concern connection lifecycle, not the
+  game lifecycle/result relationship). This is recorded here so the absence is
+  deliberate, not an oversight.
+
+### 60.2 The amendment — OD-12 (owner-approved 2026-12-20)
+
+- **OD-12.** The lifecycle/result invariant is
+  **`lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL`**:
+  - `Finished` **requires** a result.
+  - The non-terminal states `WaitingForPlayers`, `Ready`, and `Active` **require
+    `result IS NULL`**.
+  - **Archival is a post-finish transition that retains the original result** —
+    it never creates, clears, or changes the result, and writes only
+    `lifecycle_state` and `archived_at`.
+  - The `result` enum is **unchanged** (`white_win`, `black_win`, `draw`,
+    `cancelled`).
+  - A SQL `CHECK` constraint enforces the relationship, and the application
+    transition logic must preserve it.
+- **Status: approved by the owner on 2026-12-20** and **applied in place** to
+  the documents. It is a **new** decision, not a restatement of an earlier one.
+- **Not implemented.** The amendment is recorded as a contract change only; the
+  `Finished → Archived` transition itself remains deferred (archival is a
+  post-finish operation with no automated trigger in the initial scope).
+
+### 60.3 Identifier gap — OD-2…OD-11 were never issued
+
+- A repository-wide search for owner-decision identifiers found **only `OD-1`**
+  in the entire documentation set. **OD-2 through OD-11 were never issued.**
+- The identifier **OD-12** is therefore a genuine new decision, and the gap is
+  **recorded, not filled retroactively**: no OD-2…OD-11 entries are back-filled
+  in the §51.2 OD/AM register or in §14A, so the numbering does not imply twelve
+  prior decisions.
+
+### 60.4 Sites reconciled
+
+- **`docs/architecture/multiplayer.md` rev. 11** — §5.1 state table (`Archived`
+  row now states that archival retains the result recorded at `Finished`) plus a
+  new "Result lifecycle invariant (OD-12 — owner-approved 2026-12-20, §14C)"
+  paragraph; §5.3 invariant restatement; §7.3 DDL `CHECK` replaced with
+  `CHECK ((lifecycle_state IN ('finished', 'archived')) = (result IS NOT NULL))`
+  with an explanatory comment; §7.4 invariant table extended to three rows; §7.7
+  corruption check reworded; §7.8 archival-retains-result statement; §8.3
+  transaction-safety table row; **new §14C** recording the amendment; §15
+  revision-history entry; header status and Date lines.
+- **`docs/architecture/decisions/0005-persistence.md` rev. 5** — §7 file-adapter
+  corruption invariants; §8 enforcement model; §8 retention note; header status
+  and Date lines; revision-history entry.
+- **`docs/architecture/overview.md` rev. 4** — §4 domain-model rows
+  (`LifecycleState`, `GameResult`); §8 persistence invariant; §8 retention /
+  owner-decision note; header status line.
+- **`docs/architecture/implementation-roadmap.md` rev. 11** — header status
+  block; new **Gate (Round 65)** in the P3-M3.2 gate chain; revision-history row.
+- **Comment-only code reconciliations** (no behavior change):
+  `crates/chess-models/src/record.rs` (`GameRecord::result` doc comment) and
+  `crates/chess-models/tests/serde.rs` (test comment) now state the OD-12
+  invariant instead of `Finished ⇔ result IS NOT NULL`.
+
+### 60.5 Consistency with the delivered code
+
+- The delivered migration **already matches OD-12**. Commit `d8d617c` changed
+  `crates/game-server/migrations/0001_init.sql` line 18 from
+  `CHECK ((lifecycle_state = 'finished') = (result IS NOT NULL))` to
+  `CHECK ((lifecycle_state IN ('finished', 'archived')) = (result IS NOT NULL))`
+  (1 insertion, 1 deletion) and appended four real-PostgreSQL tests to
+  `crates/game-server/tests/schema.rs` (90 insertions):
+  `games_finished_with_result_accepted`, `games_archived_with_result_accepted`,
+  `games_archived_without_result_rejected`, and
+  `games_non_terminal_with_result_rejected`. The 83-line migration was audited
+  in full: no unrelated changes, no rewrite, and **no second migration added**.
+- Commit `1b90092` (the preservation/audit work) touched three files —
+  `crates/game-server/src/repository/fake.rs`,
+  `crates/game-server/src/repository/transition.rs`, and
+  `crates/game-server/tests/pg_probe.rs` — 228 insertions, 56 deletions.
+- `crates/game-server/src/repository/transition.rs` **already treats `Finished`
+  and `Archived` as terminal** (its terminal-state rejection arms reference both
+  states) and implements **no `Finished → Archived` transition**; it was **not
+  modified** in this round. The same is true of `crates/game-server/src/registry/
+  mod.rs`, `crates/game-server/src/repository/mod.rs`,
+  `crates/chess-models/src/game.rs`, and `crates/game-server/src/conv.rs`.
+- **Baseline discrepancy (reported, not resolved by amending).** The task
+  description expected `1b90092` to be the pushed preservation/audit commit and
+  the migration/tests to be part of the pending work. In fact `HEAD` and
+  `origin/main` were both already at **`d8d617c`**, which contains the migration
+  correction and the four tests, with `1b90092` as its parent. A single commit
+  containing "migration + tests + reconciled docs" is therefore **not literally
+  achievable without `git commit --amend`**, which is out of scope. The round
+  was committed as **documentation + comment-only reconciliation** on top of
+  `d8d617c`, and this discrepancy is recorded here rather than silently absorbed.
+
+### 60.6 Verification
+
+Real PostgreSQL 19 via the `pg-test-forward` container port (host `5433` →
+`code-memory-postgres`); the password is redacted in this record.
+
+1. `DATABASE_URL='postgres://code_memory:<password>@127.0.0.1:5433/online_chess_test' cargo test -p game-server --test schema`
+   → **15 passed; 0 failed; 0 ignored; exit code 0**. The four new tests pass,
+   and the pre-existing `games_lifecycle_result_check` still passes against the
+   corrected `CHECK`.
+2. `cargo clippy -p game-server --all-targets` → **exit code 0**, warnings only:
+   19 dead-code warnings in the `game-server` library and manifest warnings for
+   the unused `sqlx` and `serde_json` dependencies (both pre-existing, with the
+   suggestion to move `sqlx` to `[dev-dependencies]`). No errors.
+3. `cargo fmt --all --check` → **exit code 1**, with a **single** diff at
+   `crates/game-server/tests/pg_probe.rs:77` (missing trailing newline) —
+   **pre-existing** and **deliberately not modified** in this round, so the
+   failure is unchanged from the baseline.
+
+### 60.7 Preserved and not changed
+
+- **Preserved verbatim:** OD-1 (Option A, transactional outbox); AM-1…AM-4;
+  D-1…D-12; the §14 decisions #1–#7; the `result` enum; the lifecycle state set
+  (`WaitingForPlayers`, `Ready`, `Active`, `Finished`, `Archived`); the
+  single-transaction persist ordering; the M3.2 ↔ P3-M4 boundary; the outcome
+  lattice and the Round 56–63 barrier/registry contract.
+- **Not changed:** the migration file (beyond the already-delivered `CHECK`),
+  `crates/game-server/src/repository/transition.rs`, any protocol or `.proto`
+  file, any dependency or manifest, any CI configuration, and the leftover probe
+  schemas in `online_chess_test` (not cleaned).
+- **No new IC** is introduced.
+- **P3-M3.2 is not claimed complete** and **remains NOT AUTHORIZED**; M2 and
+  M4–M9 remain unauthorized.
+
+### 60.8 Round history
+
+Round 65 complete. **Documentation and constraint reconciliation only**,
+recorded **within multiplayer.md rev. 11 / ADR-0005 rev. 5 with no revision
+bump**. One new owner decision (**OD-12**) was approved by the owner on
+2026-12-20 and applied in place; no prior decision was altered. The delivered
+migration and its tests already satisfy OD-12 and were verified against real
+PostgreSQL. **No `Finished → Archived` transition is implemented. No code,
+dependency, migration, schema, `.proto`, or CI change beyond comment-only
+reconciliations.** P3-M3.2 implementation remains unauthorized pending the
+owner's review and approval of the corrected contract and implementation plan.

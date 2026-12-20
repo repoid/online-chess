@@ -64,6 +64,21 @@
 > only the predicate that decides when the barrier stops waiting is corrected.
 > **No new IC** (IC-9 already bounds the wait and governs both waiting states)
 > and no owner decision changed**
+> **Round 65 owner-approved amendment within rev. 11 (OD-12)** — the
+> lifecycle/result invariant is **amended**: a game holds a non-`NULL` result
+> **exactly when** its lifecycle is `Finished` **or** `Archived`
+> (`lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL`). `Finished`
+> requires a result; the non-terminal states (`WaitingForPlayers`, `Ready`,
+> `Active`) require `result IS NULL`; **archival is a post-finish transition
+> that retains the original result** — it never creates, clears, or changes a
+> result. The `result` enum is unchanged (`white_win`, `black_win`, `draw`,
+> `cancelled`). The SQL `CHECK` constraint (§7.3) enforces the relationship and
+> the application transition logic preserves it (§7.4, §7.7, §7.8, §8.3); see
+> §5.1, §5.3 and **§14C**. **No `Finished → Archived` transition is implemented**
+> here; archival remains deferred (§7.8). Recorded **within rev. 11 with no
+> revision bump**; **OD-1, AM-1…AM-4, D-1…D-12 and §14 decisions #1–#7 are
+> preserved verbatim**. **Documentation and constraint reconciliation only —
+> P3-M3.2 remains unauthorized and is not claimed complete.**
 > (awaiting owner approval
 > of the architecture as a whole; the seven §14 owner decisions were
 > **approved 2026-12-14**; ADR-0003 rev. 3, ADR-0006 rev. 4, ADR-0009 rev. 2,
@@ -72,7 +87,7 @@
 > §14A **D-12** (transactional outbox notification intent) and the §14B
 > amendments **AM-1…AM-4** were **approved 2026-12-19** (Round 55); **no
 > implementation authorized by this document**)
-> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19; Round 57 corrections within rev. 11: 2026-12-19; Round 58 corrections within rev. 11: 2026-12-19; Round 59 corrections within rev. 11: 2026-12-19; Round 60 corrections within rev. 11: 2026-12-19; Round 61 corrections within rev. 11: 2026-12-19; Round 62 corrections within rev. 11: 2026-12-19; Round 63 corrections within rev. 11: 2026-12-19)
+> Date: 2026-12-13 (rev. 4: 2026-12-14; rev. 5: 2026-12-14; rev. 6: 2026-12-14; rev. 7: 2026-12-15; rev. 8: 2026-12-15; rev. 9: 2026-12-15; rev. 10: 2026-12-16; rev. 11: 2026-12-19; Stage 2.9 amendments within rev. 8: 2026-12-15; Round 45 status amendments within rev. 9: 2026-12-15; Round 50 reconciliation within rev. 10: 2026-12-16; Round 55 outbox decisions within rev. 11: 2026-12-19; **Round 56 corrections within rev. 11: 2026-12-19; Round 57 corrections within rev. 11: 2026-12-19; Round 58 corrections within rev. 11: 2026-12-19; Round 59 corrections within rev. 11: 2026-12-19; Round 60 corrections within rev. 11: 2026-12-19; Round 61 corrections within rev. 11: 2026-12-19; Round 62 corrections within rev. 11: 2026-12-19; Round 63 corrections within rev. 11: 2026-12-19; **Round 65 owner-approved amendment (OD-12) within rev. 11: 2026-12-20**)
 > Companions: [overview.md](overview.md),
 > [implementation-roadmap.md](implementation-roadmap.md),
 > [decisions/0003-crate-layout.md](decisions/0003-crate-layout.md),
@@ -704,13 +719,26 @@ stateDiagram-v2
 \* stalemate and checkmate are detected by chess-core when a move is applied;
 `Finished` carries the result chess-core produces.
 
+**Result lifecycle invariant (OD-12 — owner-approved 2026-12-20, §14C):** a
+game has a non-`NULL` result **exactly when** its lifecycle is `Finished`
+**or** `Archived` — `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT
+NULL`. `Finished` requires a result; the non-terminal states
+(`WaitingForPlayers`, `Ready`, `Active`) require `result IS NULL`; and
+**archival is a post-finish transition that retains the original result** — it
+never creates a new result, clears a result, or changes a result. The `result`
+enum is unchanged (`white_win`, `black_win`, `draw`, `cancelled`). The SQL
+constraint enforces the relationship (§7.3/§7.4) and the application
+transition logic must preserve the same invariant. Archival is **not automated
+and not implemented** in the initial release (§7.8); only the required
+semantics are specified here.
+
 | State | Meaning | Allowed commands |
 |---|---|---|
 | `WaitingForPlayers` | created, 0–1 seats | `JoinGame`, `CancelGame`* |
 | `Ready` | 2 seats, not started | `StartGame`, `CancelGame`* |
 | `Active` | in progress | all mutating game commands |
 | `Finished` | terminal result recorded | `RequestSync`, `Ping` only |
-| `Archived` | retained for history (deferred operation) | `RequestSync`, `Ping` only |
+| `Archived` | retained for history (deferred operation); **retains** the result recorded at `Finished` (OD-12) | `RequestSync`, `Ping` only |
 
 \* Cancellation is modelled as `Resign`-like application outcome mapping to
 `Finished` with `result = cancelled` (§5.3); there is no separate
@@ -758,8 +786,10 @@ persisted, version unchanged.
 | Automatic draw | fivefold / 75-move / dead position detected by chess-core on move application | `draw` | mover |
 
 `result` values: `white_win`, `black_win`, `draw`, `cancelled`. The
-lifecycle invariant `Finished ⇔ result IS NOT NULL` holds for all of them
-(§7.4). Chess-rule outcomes (mate, stalemate, automatic draws) originate in
+lifecycle invariant `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT
+NULL` holds for all of them (§7.4; **OD-12**, §14C — owner-approved
+2026-12-20): the enum itself is unchanged, and an `Archived` game retains the
+result recorded when it reached `Finished`. Chess-rule outcomes (mate, stalemate, automatic draws) originate in
 **chess-core**; application outcomes (resignation, draw agreement,
 cancellation) originate in **game-server** and are never inferred from
 chess-core.
@@ -1373,7 +1403,9 @@ games(
   invitation_token_encrypted    BYTEA NULL,      -- AES-256-GCM envelope of the raw token; recovery-only, §8.8 (Stage 2.7; envelope §8.8, Stage 2.8)
   pending_draw_offer_player_id          UUID NULL,  -- rev. 4 / ADR-0005 §12: offerer seat of the durable pending draw offer
   pending_draw_offer_created_at_version BIGINT NULL, -- game version immediately before the offer-creation bump (§5.5 rule 10)
-  CHECK ((lifecycle_state = 'finished') = (result IS NOT NULL)),
+  CHECK ((lifecycle_state IN ('finished', 'archived')) = (result IS NOT NULL)),
+                                                   -- OD-12 (§14C): a result is required in exactly the two
+                                                   -- terminal states; archival retains the finished result
   CHECK ((pending_draw_offer_player_id IS NULL) = (pending_draw_offer_created_at_version IS NULL)),
   -- rev. 4 / ADR-0005 §12: the offerer must be a seated player. Expressed as a
   -- composite FK to game_players(game_id, player_id) [game_players already
@@ -1647,8 +1679,9 @@ the `game_commands` record (§8.2 step 11). Consequences:
 
 | Invariant | Enforcement |
 |---|---|
-| `lifecycle_state = Finished ⇔ result IS NOT NULL` | `CHECK` constraint on `games` + transaction logic (§8.2 step 10) |
-| No result before finish | same `CHECK` |
+| `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL` | `CHECK ((lifecycle_state IN ('finished','archived')) = (result IS NOT NULL))` on `games` + transaction logic (§8.2 step 10); **OD-12**, §14C |
+| Non-terminal states carry no result (`WaitingForPlayers`, `Ready`, `Active`) | same `CHECK` |
+| Archival retains the result recorded at `Finished` — it never creates, clears, or changes a result | `CHECK` above (an `Archived` row without a result is rejected) + the post-finish rejection in §5.1; the archival transition writes `lifecycle_state` and `archived_at` only |
 | Move indices unique & ordered per game | `UNIQUE (game_id, ply)`; `ply` allocated as `move_count + 1` under the game-row lock (§8.2 step 10) |
 | Game version monotonic | compare-and-swap `UPDATE ... WHERE current_version = expected` (§8.2 step 11) |
 | Seats unique; a player cannot hold both seats | `UNIQUE (game_id, color)`, `UNIQUE (game_id, player_id)` |
@@ -1764,7 +1797,8 @@ the `game_commands` record (§8.2 step 11). Consequences:
   process only.
 - **Corruption detection:** on load, validate the format-version header,
   strict-parse the JSON, and check structural invariants (seat uniqueness,
-  ply uniqueness/contiguity, version consistency, `Finished ⇔ result`,
+  ply uniqueness/contiguity, version consistency, `result` non-`NULL` exactly
+  when the lifecycle is `Finished` or `Archived` (OD-12, §14C),
   pending-offer pair set/cleared together and offerer seated — rev. 4).
 - **Recovery on corruption:** load **fails**, the file is **preserved
   byte-for-byte**, the game is **quarantined** (no session created), and a
@@ -1799,7 +1833,9 @@ guarantee (§8.8) survives for the life of the record (§7.3 retention). Archiva
 (`Finished → Archived`) is an operational transition that exists in the
 lifecycle but is **not automated** in the initial release; when automation is
 added it must respect §7.6 (no pruning within the retry window) and the
-owner-approval gate.
+owner-approval gate. Archival **retains** the result recorded at `Finished`
+and never creates, clears, or changes a result (**OD-12**, §14C), so a
+retained row remains self-consistent with the §7.4 `CHECK`.
 
 ---
 
@@ -1917,7 +1953,7 @@ publication happen only after the commit (§8.5).
 | Unique seats / one player per seat | DB unique constraints (§7.4). |
 | Idempotency | DB unique constraint + step-2 early lookup + **step-5 post-lock re-lookup** — the re-lookup makes concurrent identical retries replay-safe instead of `STALE_VERSION` (§8.4); the constraint is the final backstop against concurrent duplicate insertion. |
 | History ↔ version | single transaction inserts the move row and the version bump together (step 11). |
-| Finished ⇔ result | `CHECK` constraint + step-10 logic (the candidate transition is computed from the locked state; result and lifecycle persist atomically with it). |
+| `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL` (OD-12) | `CHECK` constraint + step-10 logic (the candidate transition is computed from the locked state; result and lifecycle persist atomically with it, and an archival transition preserves the recorded result rather than clearing it). |
 
 ### 8.4 Concurrency analysis (why app-level checks alone are insufficient)
 
@@ -3662,6 +3698,51 @@ applied in place below. No implementation is authorized by this recording.
 
 ---
 
+## 14C. Round 65 owner-approved amendment (OD-12 — lifecycle/result invariant)
+
+Recorded 2026-12-20 (Round 65; review-notes.md **§60**). Like §14B this is a
+contract **amendment**, recorded **within rev. 11 with no revision bump**,
+following the Round 50/56/57/58/59/60/61/62/63 in-revision precedent. Unlike
+§14B it introduces a **new owner-approved decision** rather than restating an
+existing one: the identifier **OD-12** is taken because **OD-1** is the only
+other entry in the register and `OD-2`…`OD-11` were never issued (the gap is
+recorded in review-notes.md §60 and is not filled retroactively). **OD-1,
+AM-1…AM-4, D-1…D-12, and the §14 decisions #1–#7 are unchanged and preserved
+verbatim.** No implementation is authorized by this recording.
+
+- **OD-12 — lifecycle/result invariant.** A game holds a non-`NULL` result
+  **exactly when** its lifecycle is `Finished` **or** `Archived`:
+  `lifecycle_state IN (Finished, Archived) ⇔ result IS NOT NULL`.
+  - `Finished` **requires** a result (§5.3).
+  - The non-terminal states — `WaitingForPlayers`, `Ready`, `Active` — **require**
+    `result IS NULL`.
+  - **Archival is a post-finish transition that retains the original result.**
+    It never creates a new result, never clears a result, and never changes a
+    result; it moves the lifecycle `Finished → Archived` and stamps
+    `archived_at` (§7.8). A retained `Archived` row therefore still satisfies
+    the §7.3 `CHECK`.
+  - The **result enum is unchanged**: `white_win`, `black_win`, `draw`,
+    `cancelled` (§5.3). No new subcode, no new lifecycle state, no new
+    transition other than the deferred archival (§5.1).
+  - A **SQL constraint enforces** the relationship (§7.3 `games` `CHECK`), and
+    the **application transition logic must preserve** the same invariant
+    (§7.4, §8.2 step 10, §8.3).
+- **Applied in place:** §5.1 (invariant paragraph and the `Archived`
+  state-table row), §5.3 (result values), §7.3 (`games` `CHECK`), §7.4
+  (invariant table), §7.7 (file-adapter corruption check), §7.8 (retention and
+  archival), §8.3 (transaction-safety table); mirrored in `overview.md` §4 and
+  §8 and in ADR-0005.
+- **Not changed:** the §5.1 state machine and its transitions, the §4.3 command
+  surface, the §4 protocol, the §5.3 result taxonomy, and §7.8 owner decision
+  #3 (no automatic archival or deletion). Archival remains **not automated and
+  not implemented** in the initial release.
+- **Approval status:** **approved** — owner decision recorded 2026-12-20
+  (Round 65). **No implementation authorized** by this approval; **no
+  `Finished → Archived` transition is implemented here**, and P3-M3.2 remains
+  gated by the roadmap entry.
+
+---
+
 ## 15. Revision history
 
 - **rev. 1** — original multiplayer proposal (per-game session actors,
@@ -4413,3 +4494,33 @@ applied in place below. No implementation is authorized by this recording.
   lock is held across the create, the read, or the `await`. No code, migration,
   dependency, protobuf, schema, or CI change; **no P3-M3.2 implementation
   authorized**. Round history: review-notes.md round 63 (§59).
+
+- **Round 65 owner-approved amendment (2026-12-20 — documentation only,
+  *within* rev. 11; no revision bump).** One new owner decision is recorded:
+  **OD-12 — the lifecycle/result invariant** (`lifecycle_state IN (Finished,
+  Archived) ⇔ result IS NOT NULL`); see **§14C**. Recorded within rev. 11
+  following the Round 50/56…63 in-revision precedent. **OD-1, AM-1…AM-4,
+  D-1…D-12, and §14 decisions #1–#7 are preserved verbatim.**
+  - **Amended:** the invariant gains `Archived` as a second result-bearing
+    state. `Finished` still requires a result; the non-terminal states
+    (`WaitingForPlayers`, `Ready`, `Active`) still require `result IS NULL`;
+    **archival is a post-finish transition that retains the original result**
+    and never creates, clears, or changes one; the `result` enum is unchanged.
+  - **Applied in place:** §5.1 (invariant paragraph and the `Archived`
+    state-table row), §5.3 (result values), §7.3 (`games` `CHECK`), §7.4
+    (invariant table), §7.7 (file-adapter corruption check), §7.8
+    (retention/archival), §8.3 (transaction-safety table). Mirrored in
+    `overview.md` §4/§8, ADR-0005, and the roadmap gate note.
+  - **Consistency with delivered code:** the corrected `CHECK` was already
+    committed and pushed in `d8d617c` (`crates/game-server/migrations/
+    0001_init.sql` line 18, plus four real-PostgreSQL tests in
+    `crates/game-server/tests/schema.rs`). This round reconciles the documents
+    to that delivered constraint; **no migration is rewritten, no second
+    migration is added, and no history is reset, amended, or force-pushed.**
+  - **Preserved:** the §5.1 state machine and transitions, the §4.3 command
+    surface, the §4 protocol, the §5.3 result taxonomy, §7.8 owner decision #3
+    (no automatic archival or deletion), and every Round 55–63 outbox/barrier
+    correction. **No `Finished → Archived` transition is implemented**; no code,
+    dependency, protobuf, schema, or CI change beyond the already-committed
+    migration correction. **P3-M3.2 remains unauthorized and is not claimed
+    complete.** Round history: review-notes.md round 65 (§60).
