@@ -19,9 +19,9 @@
 
 use chess_core::{ChessGame, ChessMove, DrawClaimEvaluation, DrawClaimRule};
 use chess_models::{
-    Color, Command, CommandId, GameEvent, GameEventEnvelope, GameId, GameMove, GameRecord,
-    GameResult, GameVersion, LifecycleState, MoveAcceptance, PendingDrawOffer, PlayerId,
-    PlayerSeat,
+    ClaimableDraws, Color, Command, CommandId, GameEvent, GameEventEnvelope, GameId, GameMove,
+    GameRecord, GameResult, GameSnapshot, GameVersion, LifecycleState, MoveAcceptance,
+    PendingDrawOffer, PlayerId, PlayerSeat,
 };
 
 use crate::registry::CommandAck;
@@ -564,7 +564,7 @@ fn require_not_started(record: &GameRecord) -> Result<(), RepoError> {
 /// Rebuild the authoritative position from the record (§7.5): the UCI
 /// list replayed from `initial_fen`. SAN is never read. A corrupt row is
 /// a persistence failure, not a client fault.
-fn reconstruct(record: &GameRecord) -> Result<ChessGame, RepoError> {
+pub(crate) fn reconstruct(record: &GameRecord) -> Result<ChessGame, RepoError> {
     let mut moves = Vec::with_capacity(record.moves.len());
     for row in &record.moves {
         let parsed = ChessMove::parse_uci(&row.uci).map_err(|_| {
@@ -574,6 +574,40 @@ fn reconstruct(record: &GameRecord) -> Result<ChessGame, RepoError> {
     }
     ChessGame::reconstruct_from_fen(&record.initial_fen, &moves)
         .map_err(|error| RepoError::Persistence(format!("record reconstruction failed: {error}")))
+}
+
+/// The §6.2 snapshot of a stored record — the adapter-facing projection
+/// used for the terminal notification intent (§5.1 step 11, AM-1) and for
+/// the registration snapshot (§8.1 AM-4). `claimable_draws` is computed
+/// only while the game is `Active` (mirrors the registry's aggregate
+/// snapshot): a finished or not-yet-started game reports the default.
+pub(crate) fn snapshot(record: &GameRecord) -> Result<GameSnapshot, RepoError> {
+    let chess = reconstruct(record)?;
+    let claimable_draws = if record.lifecycle_state == LifecycleState::Active {
+        let rules = chess.claimable_draws();
+        ClaimableDraws {
+            threefold_repetition: rules.contains(&DrawClaimRule::ThreefoldRepetition),
+            fifty_move: rules.contains(&DrawClaimRule::FiftyMove),
+        }
+    } else {
+        ClaimableDraws::default()
+    };
+    Ok(GameSnapshot {
+        game_id: record.game_id,
+        version: record.version,
+        lifecycle_state: record.lifecycle_state,
+        initial_fen: record.initial_fen.clone(),
+        current_fen: chess.to_fen(),
+        seats: record.seats.clone(),
+        side_to_move: crate::conv::color_from_core(chess.side_to_move()),
+        halfmove_clock: chess.halfmove_clock(),
+        move_count: chess.move_count() as u32,
+        result: record.result,
+        pending_draw_offer: record.pending_draw_offer,
+        claimable_draws,
+        created_at: record.created_at.clone(),
+        updated_at: record.updated_at.clone(),
+    })
 }
 
 /// The version an ack reports (§4.4: every ack carries it).
